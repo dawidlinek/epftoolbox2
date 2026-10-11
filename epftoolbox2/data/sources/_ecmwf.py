@@ -599,21 +599,41 @@ class EcdsJobs:
         return self._client.submit(collection, request).request_id
 
     def state(self, job_id: str) -> Tuple[str, str]:
-        """("pending" | "successful" | "failed", error message)."""
+        """("pending" | "successful" | "failed" | "gone", message). "gone": ECDS no longer knows the job (its
+        results expired or it was deleted), so its runs have to be requested again."""
         remote = self._client.get_remote(job_id)
-        status = remote.status
+        try:
+            status = remote.status
+        except requests.HTTPError as error:
+            if _http_status(error) == 404:
+                return "gone", str(error)
+            raise
         if status in ("accepted", "running"):
             return "pending", ""
         if status == "successful":
             return "successful", ""
+        if status in ("dismissed", "deleted"):
+            return "gone", f"ECDS job state {status!r}"
         try:
             remote.results_ready
         except Exception as error:  # ProcessingFailedError carries the server's message
             return "failed", str(error)
         return "failed", f"ECDS job state {status!r}"
 
-    def download(self, job_id: str, target: str) -> None:
-        self._client.get_remote(job_id).download(target)
+    def download(self, job_id: str, target: str) -> bool:
+        """Download the job's results to `target`; False if they are gone (expired) and the job must be redone."""
+        try:
+            self._client.get_remote(job_id).download(target)
+        except requests.HTTPError as error:
+            if _http_status(error) in (404, 410):
+                return False
+            raise
+        return True
+
+
+def _http_status(error: requests.HTTPError) -> Optional[int]:
+    response = getattr(error, "response", None)
+    return getattr(response, "status_code", None)
 
 
 def is_permanent_failure(message: str) -> bool:

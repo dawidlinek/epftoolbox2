@@ -114,6 +114,20 @@ ECDS queues requests and works through **one request per account at a time**; a 
 - records submitted requests in `store_dir/jobs.json`: a fetch that stops (or a second process) leaves them there, and the next fetch collects them instead of requesting again;
 - waits for queued requests it needs (logging every 10 minutes). A failed request is requested again after a day, its rows marked as not settled meanwhile. When ECMWF reports the data lost (a damaged MARS tape) its rows are NaN and settled, so a cached pipeline keeps them; after a week the source may ask again, if the pipeline cache for that period is cleared.
 
+At most 12 requests per archive and location are queued at a time; later months are requested as earlier ones finish, so a multi-year backfill doesn't flood the account's queue.
+
+### If a long download breaks
+
+Nothing already downloaded is lost, and nothing is requested twice:
+
+- **Stopped while waiting** (Ctrl-C, a closed laptop, a crash in another part of the pipeline, a killed job): every run that arrived is already in `store_dir`, and every queued request is in `store_dir/jobs.json` and keeps running on ECDS. Run the same pipeline again: it collects the finished requests, waits for the rest and requests the remaining months.
+- **Network or ECDS errors while waiting**: polling carries on through short outages (about 10 minutes); a longer one stops the fetch with the error, and a rerun picks up as above.
+- **A request ECDS no longer has** (results expired while the pipeline was down, or deleted): it is requested again.
+- **A different configuration** (more columns, a longer horizon): runs stored with fewer fields or steps are downloaded again for the new configuration; requests queued for the old one still finish and are stored.
+- **`DataPipeline`'s own cache** is written per source, after that source's fetch returns, so the ECMWF source's progress lives in `store_dir` until then; other sources that finished are cached as usual.
+
+Keep `store_dir` between runs. The default `.cache/ecmwf` is relative to the working directory (or, for a pipeline loaded from YAML, to the YAML file), so rerun from the same place or set an absolute path.
+
 A 2006-2026 backtest is about 240 monthly requests: a day when the queue is quiet, weeks when it is busy. Start long downloads early, or split them over several pipeline runs; the store keeps what has arrived.
 
 Open Data downloads whole global fields (about 0.8 MB each), only the ones needed: 6 variables to `d+7` are about 160 MB per run. Throttling (HTTP 429 or 503, or an HTTP 200 whose body is "Too Many Requests") is retried with backoff on the other mirror.

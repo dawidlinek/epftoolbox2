@@ -23,6 +23,11 @@ EXTENDED_LAG = ECDS_EMBARGO
 MAX_HOURLY_HORIZON = 14  # control run to 360 h; d+14 ends at most 358 h after D 00 UTC in Europe
 MAX_HORIZON = 43  # last S2S daily window (day 45 of a run from D-2)
 POLL_S = 30.0
+# Jobs kept queued on ECDS per archive and location: enough to keep the account's single slot busy without
+# submitting a whole multi-year backfill at once (later months are requested as earlier ones finish).
+MAX_QUEUED_JOBS = 12
+# Consecutive failed polls (network or ECDS errors, about POLL_S apart) tolerated while waiting for queued jobs.
+MAX_POLL_ERRORS = 20
 
 
 def _positions_by(instants: pd.DatetimeIndex) -> Dict[pd.Timestamp, np.ndarray]:
@@ -279,7 +284,13 @@ class EcmwfForecastSource(DataSource):
         filled = result.notna().any(axis=1).to_numpy()
         keep = int(np.flatnonzero(filled)[-1]) + 1 if filled.any() else 0
         result, unsettled = result.iloc[:keep], unsettled[:keep]
-        self._report_coverage(result, ~unsettled & np.asarray(cutoff[:keep] <= now))
+        # The hour skipped in spring has no value on the target day: NaN by design (see shift_local_days).
+        no_target = pd.DataFrame(False, index=result.index, columns=result.columns)
+        for lead in self._hourly_leads:
+            gap = np.asarray(shift_local_days(result.index, tz, lead).isna())
+            for column in self.columns:
+                no_target[f"{column}_d+{lead}"] = gap
+        self._report_coverage(result, ~unsettled & np.asarray(cutoff[:keep] <= now), no_target)
         if self.prefix:
             result.columns = [f"{self.prefix}_{column}" for column in result.columns]
         if unsettled.any():
@@ -535,28 +546,39 @@ class EcmwfForecastSource(DataSource):
         def stored() -> Dict[pd.Timestamp, pd.DataFrame]:
             return {i: t for i in inits if (t := store.read(archive, point, i, max_step, params)) is not None}
 
-        self._collect_jobs(archive, point)
-        missing = [i for i in inits if i not in stored()]
-        if missing:
-            self._submit_missing(archive, point, missing, params, max_step)
-
-        last_note = 0.0
+        # Runs a finished job didn't contain: asked for again by a later fetch, not by this one.
+        absent = self._collect_jobs(archive, point)
+        last_note, errors = 0.0, 0
         while True:
             tables = stored()
-            pending, _, lost = self._covered_by_jobs(archive, point, params, max_step)
-            waiting = {i for i in inits if i not in tables and i in pending}
-            if not waiting & set(wait_for):
+            missing = [i for i in inits if i not in tables]
+            if missing:
+                self._submit_missing(archive, point, [i for i in missing if i not in absent], params, max_step)
+            pending, retry, lost = self._covered_by_jobs(archive, point, params, max_step)
+            # Runs still to come in this fetch: queued, or not requested yet because of MAX_QUEUED_JOBS.
+            waiting = {i for i in missing if i in wait_for and i not in retry | lost | absent}
+            if not waiting:
                 # Everything not stored may still arrive (queued, failed for now, or not in a download yet),
                 # except what ECMWF reported lost.
-                return tables, {i for i in inits if i not in tables and i not in lost}
+                return tables, {i for i in missing if i not in lost}
             if time.time() - last_note > 600:
+                queued = len(waiting & pending)
                 self.logger.info(
-                    f"{self._label}: waiting for {len(waiting & set(wait_for))} {archive} runs in queued ECDS "
-                    "requests; ECDS works through one request per account at a time, which can take hours"
+                    f"{self._label}: waiting for {len(waiting)} {archive} runs ({queued} in queued ECDS requests, "
+                    "the rest requested as those finish); ECDS works through one request per account at a time, "
+                    f"which can take hours. Stopping is safe: the requests stay queued in {self.store_dir} and the "
+                    "next fetch collects them."
                 )
                 last_note = time.time()
             self._sleep(POLL_S)
-            self._collect_jobs(archive, point)
+            try:
+                absent |= self._collect_jobs(archive, point)
+                errors = 0
+            except (requests.RequestException, OSError) as error:
+                errors += 1
+                if errors > MAX_POLL_ERRORS:
+                    raise
+                self.logger.warning(f"{self._label}: checking ECDS failed ({error}); trying again")
 
     def _job_entries(self, archive: str, point: str):
         for job_id, entry in self._store.jobs().items():
@@ -586,10 +608,12 @@ class EcmwfForecastSource(DataSource):
         month, and for S2S per kind of field)."""
         pending, retry, lost = self._covered_by_jobs(archive, point, params, max_step)
         todo = [i for i in missing if i not in pending | retry | lost]
-        if not todo:
+        queued = sum(1 for _, entry in self._job_entries(archive, point) if entry["state"] == "pending")
+        if not todo or queued >= MAX_QUEUED_JOBS:
             return
         jobs, now = self._ecds_jobs(), self._now()
-        for collection, request, chosen, month_inits in self._requests_for(archive, todo, params, max_step):
+        requests_ = self._requests_for(archive, todo, params, max_step)
+        for collection, request, chosen, month_inits in requests_[: MAX_QUEUED_JOBS - queued]:
             job_id = jobs.submit(collection, request)
             self.logger.info(
                 f"{self._label}: requested {collection} {request['year']}-{request['month']} "
@@ -610,10 +634,12 @@ class EcmwfForecastSource(DataSource):
                 },
             )
 
-    def _collect_jobs(self, archive: str, point: str) -> None:
+    def _collect_jobs(self, archive: str, point: str) -> Set[pd.Timestamp]:
         """Store the runs of finished jobs; keep failures for a day before they may be retried, or a week when
-        ECMWF reports the data lost (e.g. a damaged MARS tape)."""
+        ECMWF reports the data lost (e.g. a damaged MARS tape). Returns the runs a finished job didn't contain
+        and that are too recent to be called missing for good."""
         store, now = self._store, self._now()
+        absent: Set[pd.Timestamp] = set()
         for job_id, entry in list(self._job_entries(archive, point)):
             if entry["state"] == "failed":
                 if pd.Timestamp(entry["retry_after"]) <= now:
@@ -621,6 +647,10 @@ class EcmwfForecastSource(DataSource):
                 continue
             state, message = self._ecds_jobs().state(job_id)
             if state == "pending":
+                continue
+            if state == "gone":
+                self.logger.warning(f"{self._label}: ECDS no longer has job {job_id}; its runs will be requested again")
+                store.update_job(job_id, None)
                 continue
             if state == "failed":
                 permanent = ec.is_permanent_failure(message)
@@ -635,7 +665,10 @@ class EcmwfForecastSource(DataSource):
                 continue
             target = store.root / f"{job_id}.grib"
             try:
-                self._ecds_jobs().download(job_id, str(target))
+                if not self._ecds_jobs().download(job_id, str(target)):
+                    self.logger.warning(f"{self._label}: results of ECDS job {job_id} expired; requesting them again")
+                    store.update_job(job_id, None)
+                    continue
                 decoded = self._decode_file(str(target), entry["cells"])
             finally:
                 target.unlink(missing_ok=True)
@@ -644,18 +677,22 @@ class EcmwfForecastSource(DataSource):
                 table = decoded.get(init)
                 if table is None:
                     if init + ECDS_EMBARGO + pd.Timedelta(days=7) > now:
-                        continue  # may just not be in the archive yet: ask again next time
+                        absent.add(init)  # may just not be in the archive yet: ask again next time
+                        continue
                     table = pd.DataFrame(columns=ec.TABLE_COLUMNS)  # the archive doesn't have it
                 store.write(archive, point, init, entry["max_step"], entry["params"], table)
             store.update_job(job_id, None)
+        return absent
 
     # -- coverage ----------------------------------------------------------------
 
-    def _report_coverage(self, result: pd.DataFrame, settled: np.ndarray) -> None:
+    def _report_coverage(self, result: pd.DataFrame, settled: np.ndarray, no_target: pd.DataFrame) -> None:
+        """Warn (or raise under `strict`) about missing values in settled rows, other than hours that don't exist."""
         rows = result[settled]
         if rows.empty:
             return
-        missing = rows.isna().mean()
+        expected = no_target[settled]
+        missing = (rows.isna() & ~expected).sum() / (~expected).sum().clip(lower=1)
         incomplete = missing[missing > 0]
         if incomplete.empty:
             return

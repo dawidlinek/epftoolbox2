@@ -7,9 +7,11 @@ from unittest.mock import Mock
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 from epftoolbox2.data.sources import EcmwfForecastSource
 from epftoolbox2.data.sources import _ecmwf as ec
+from epftoolbox2.data.sources import ecmwf as ecmwf_module
 from epftoolbox2.information_set import source_rules
 from epftoolbox2.pipelines import DataPipeline
 
@@ -77,20 +79,31 @@ class FakeEcds:
     `fail` fails every job with that message, or only the months in a {"YYYY-MM": message} dict; `absent` lists
     run days ("YYYY-MM-DD") a successful download leaves out."""
 
-    def __init__(self, delay=0, fail=None, absent=()):
+    def __init__(self, delay=0, fail=None, absent=(), gone=(), expired=(), poll_errors=0):
         self.requests = []
         self.delay = delay
         self.fail = fail
         self.absent = set(absent)
+        self.gone = set(gone)  # job ids ECDS reports as unknown
+        self.expired = set(expired)  # job ids whose results can no longer be downloaded
+        self.poll_errors = poll_errors  # this many state() calls raise a network error first
         self.polls = {}
+        self.downloaded = set()
+        self.queued_at_submit = []
 
     def submit(self, collection, request):
+        self.queued_at_submit.append(len(self.requests) - len(self.downloaded))
         job_id = f"job{len(self.requests)}"
         self.requests.append((collection, request))
         self.polls[job_id] = 0
         return job_id
 
     def state(self, job_id):
+        if self.poll_errors:
+            self.poll_errors -= 1
+            raise requests.ConnectionError("connection reset by peer")
+        if job_id in self.gone:
+            return "gone", "404 job not found"
         self.polls[job_id] = self.polls.get(job_id, 0) + 1
         _, request = self.requests[int(job_id[3:])]
         fail = self.fail.get(f"{request['year']}-{request['month']}") if isinstance(self.fail, dict) else self.fail
@@ -99,6 +112,9 @@ class FakeEcds:
         return ("successful", "") if self.polls[job_id] > self.delay else ("pending", "")
 
     def download(self, job_id, target):
+        if job_id in self.expired:
+            return False
+        self.downloaded.add(job_id)
         collection, request = self.requests[int(job_id[3:])]
         archive = "s2s" if collection == "s2s-forecasts" else "tigge"
         hour = request["time"][:2]
@@ -108,6 +124,7 @@ class FakeEcds:
             if f"{request['year']}-{request['month']}-{day}" not in self.absent
         ]
         Path(target).write_text(json.dumps([{"archive": archive, "init": i} for i in inits]))
+        return True
 
 
 def make_source(tmp_path, now, ecds=None, od_missing=(), **kwargs):
@@ -608,6 +625,66 @@ class TestBackends:
         df = source.fetch(start, end)
         assert len(ecds.requests) == 2 and "settled_until" not in df.attrs  # now known to be absent for good
 
+    # -- a long download that breaks halfway ------------------------------------------------------------------
+
+    def test_interrupted_wait_resumes_without_requesting_again(self, tmp_path, opendata):
+        ecds = FakeEcds(delay=5)
+        start, end = pd.Timestamp("2025-01-09 23:00", tz="UTC"), pd.Timestamp("2025-02-02 23:00", tz="UTC")
+        first = build(tmp_path, opendata, self.NOW, ecds=ecds, horizon=1, backend="tigge")
+
+        def killed(seconds):
+            raise KeyboardInterrupt
+
+        first._sleep = killed
+        with pytest.raises(KeyboardInterrupt):
+            first.fetch(start, end)
+        assert len(ecds.requests) == 2  # January and February, recorded in jobs.json
+        second = build(tmp_path, opendata, self.NOW, ecds=ecds, horizon=1, backend="tigge")
+        df = second.fetch(start, end)
+        assert len(ecds.requests) == 2 and df.notna().all().all()
+
+    def test_stored_runs_survive_a_crash(self, tmp_path, opendata):
+        start, end = pd.Timestamp("2025-01-09 23:00", tz="UTC"), pd.Timestamp("2025-01-12 23:00", tz="UTC")
+        build(tmp_path, opendata, self.NOW, horizon=1, backend="tigge").fetch(start, end)
+        broken = FakeEcds(fail="should not be asked")
+        df = build(tmp_path, opendata, self.NOW, ecds=broken, horizon=1, backend="tigge").fetch(start, end)
+        assert broken.requests == [] and df.notna().all().all()
+
+    def test_a_job_ecds_forgot_is_requested_again(self, tmp_path, opendata):
+        ecds = FakeEcds(gone={"job0"})
+        source = build(tmp_path, opendata, self.NOW, ecds=ecds, horizon=1, backend="tigge")
+        df = source.fetch(pd.Timestamp("2025-01-09 23:00", tz="UTC"), pd.Timestamp("2025-01-11 23:00", tz="UTC"))
+        assert len(ecds.requests) == 2 and df.notna().all().all()
+
+    def test_expired_results_are_requested_again(self, tmp_path, opendata):
+        ecds = FakeEcds(expired={"job0"})
+        source = build(tmp_path, opendata, self.NOW, ecds=ecds, horizon=1, backend="tigge")
+        df = source.fetch(pd.Timestamp("2025-01-09 23:00", tz="UTC"), pd.Timestamp("2025-01-11 23:00", tz="UTC"))
+        assert len(ecds.requests) == 2 and df.notna().all().all()
+
+    def test_polling_survives_short_network_errors(self, tmp_path, opendata):
+        ecds = FakeEcds(delay=1, poll_errors=3)
+        source = build(tmp_path, opendata, self.NOW, ecds=ecds, horizon=1, backend="tigge")
+        df = source.fetch(pd.Timestamp("2025-01-09 23:00", tz="UTC"), pd.Timestamp("2025-01-11 23:00", tz="UTC"))
+        assert df.notna().all().all()
+
+    def test_polling_gives_up_on_a_lasting_outage_and_resumes_later(self, tmp_path, opendata):
+        ecds = FakeEcds(poll_errors=ecmwf_module.MAX_POLL_ERRORS + 1)
+        start, end = pd.Timestamp("2025-01-09 23:00", tz="UTC"), pd.Timestamp("2025-01-11 23:00", tz="UTC")
+        with pytest.raises(requests.ConnectionError):
+            build(tmp_path, opendata, self.NOW, ecds=ecds, horizon=1, backend="tigge").fetch(start, end)
+        df = build(tmp_path, opendata, self.NOW, ecds=ecds, horizon=1, backend="tigge").fetch(start, end)
+        assert len(ecds.requests) == 1 and df.notna().all().all()
+
+    def test_a_long_backfill_keeps_a_limited_number_of_requests_queued(self, tmp_path, opendata):
+        ecds = FakeEcds(delay=1)
+        source = build(tmp_path, opendata, self.NOW, ecds=ecds, horizon=1, backend="tigge")
+        df = source.fetch(pd.Timestamp("2023-12-31 23:00", tz="UTC"), pd.Timestamp("2025-03-01", tz="UTC"))
+        assert len(ecds.requests) == 15  # one per month
+        assert max(ecds.queued_at_submit) < ecmwf_module.MAX_QUEUED_JOBS
+        missing = df.index[df.isna().any(axis=1)].tz_convert(TZ)
+        assert list(missing) == [pd.Timestamp("2024-03-30 02:00", tz=TZ)]  # d+1 would be the skipped hour
+
     def test_unreleased_runs_are_unsettled_under_tigge(self, tmp_path, opendata):
         source = build(tmp_path, opendata, self.NOW, horizon=1, backend="tigge")
         df = source.fetch(pd.Timestamp("2026-10-07 22:00", tz="UTC"), pd.Timestamp("2026-10-10 22:00", tz="UTC"))
@@ -620,6 +697,11 @@ class TestBackends:
         source = build(tmp_path, opendata, self.NOW, ecds=ecds, horizon=20, backend="tigge")
         df = source.fetch(pd.Timestamp("2005-01-01", tz="UTC"), pd.Timestamp("2005-01-03", tz="UTC"))
         assert df.empty and ecds.requests == []
+
+    def test_skipped_spring_hour_is_not_reported_missing(self, tmp_path, opendata):
+        source = build(tmp_path, opendata, self.NOW, horizon=2, backend="tigge", strict=True)
+        df = source.fetch(pd.Timestamp("2025-03-27", tz="UTC"), pd.Timestamp("2025-04-02", tz="UTC"))
+        assert df.isna().sum().sum() == 2  # 02:00 on 29 March (d+2) and 30 March (d+1) point at 31 March 02:00
 
     def test_strict_raises_on_missing_settled_values(self, tmp_path, opendata):
         source = build(
