@@ -154,7 +154,7 @@ class TestDataPipelineSerializationFidelity:
         pd.testing.assert_frame_equal(a, b)
 
     def test_every_registered_component_round_trips(self, tmp_path):
-        from epftoolbox2.data.sources import EntsoeSource, OpenMeteoSource
+        from epftoolbox2.data.sources import EcmwfForecastSource, EntsoeSource, OpenMeteoSource
         from epftoolbox2.data.transformers import TimezoneTransformer
         from epftoolbox2.data.validators import EdaValidator
         from epftoolbox2.pipelines.data_pipeline import COMPONENT_REGISTRY
@@ -182,6 +182,21 @@ class TestDataPipelineSerializationFidelity:
                 lat=50.06,
                 lon=19.94,
                 freq="15min",
+            ),
+            "EcmwfForecastSource": EcmwfForecastSource(
+                54.35,
+                18.65,
+                horizon=20,
+                columns=["temperature_2m", "wind_direction_10m"],
+                run="12",
+                extended_from=10,
+                backend="tigge",
+                neighbourhood=0,
+                timezone="Europe/Warsaw",
+                prefix="gdn",
+                api_key="dummy",
+                store_dir=str(tmp_path / "ecmwf_store"),
+                strict=True,
             ),
             "TimezoneTransformer": TimezoneTransformer("Europe/Berlin", daily_columns=["a"]),
             "ResampleTransformer": ResampleTransformer("15min", agg={"a": "sum"}, fill=None),

@@ -273,6 +273,7 @@ def default_rules() -> Dict[str, Availability]:
 def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
     """Rules for the columns a DataPipeline's sources emit, following their prefixes and column choices."""
     from .data.sources.calendar import CalendarSource
+    from .data.sources.ecmwf import EcmwfForecastSource
     from .data.sources.entsoe import EntsoeSource
     from .data.sources.open_meteo import OpenMeteoSource
 
@@ -303,7 +304,32 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
             rule = _weather_availability(source)
             for name in _weather_column_names(source):
                 rules[name] = rule
+        elif isinstance(source, EcmwfForecastSource):
+            rule = _ecmwf_availability(source)
+            for name in _ecmwf_column_names(source):
+                rules[name] = rule
     return rules
+
+
+def _ecmwf_column_names(source: Any) -> List[str]:
+    """The unshifted column names an EcmwfForecastSource emits (each is also emitted as `{name}_d+{i}`)."""
+    prefix = f"{source.prefix}_" if getattr(source, "prefix", "") else ""
+    return [f"{prefix}{variable}" for variable in source.columns]
+
+
+def _ecmwf_availability(source: Any) -> Availability:
+    """An EcmwfForecastSource column is known `delay` after D at `run`:00 UTC, whatever its `_d+k`: its hourly
+    leads come from that run (ECMWF Open Data publishes the 00 UTC run at about 07:40 UTC, checked 2026-10-09),
+    its S2S leads from a run released 48 hours after it started, at least 2 days before that cutoff, so they are
+    known earlier still. The delay is the one used for ECMWF IFS on Open-Meteo (`publication_delay_hours`)."""
+    from .data.sources.open_meteo import publication_delay_hours
+
+    delay_h = publication_delay_hours("ecmwf_ifs")
+    return Availability.weather_cutoff(
+        getattr(source, "run", "00"),
+        f"{delay_h}h",
+        note="ECMWF: known after the run's publication delay; S2S leads come from a run released before that",
+    )
 
 
 def _weather_column_names(source: Any) -> List[str]:
@@ -329,8 +355,10 @@ def _weather_column_names(source: Any) -> List[str]:
 def _source_market_zones(sources: Iterable[Any]) -> Dict[str, str]:
     """Rule key -> the market zone of the source whose rule it is, for rules that only mean something on an index
     in that zone. An OpenMeteoSource's cutoff is `run`:00 UTC of the local market day D, so the issue day D of a row
-    is a day of the market's zone: on an index in another zone (UTC, say) a row can belong to another day D.
+    is a day of the market's zone: on an index in another zone (UTC, say) a row can belong to another day D. The
+    same holds for an EcmwfForecastSource.
     Rules that carry their own zone and convert exactly (the week-ahead load rule, calendar columns) need none."""
+    from .data.sources.ecmwf import EcmwfForecastSource
     from .data.sources.open_meteo import OpenMeteoSource
 
     zones: Dict[str, str] = {}
@@ -338,6 +366,9 @@ def _source_market_zones(sources: Iterable[Any]) -> Dict[str, str]:
         zone = getattr(source, "market_timezone", None)
         if isinstance(source, OpenMeteoSource) and zone:
             for name in _weather_column_names(source):
+                zones[name] = zone
+        elif isinstance(source, EcmwfForecastSource) and zone:
+            for name in _ecmwf_column_names(source):
                 zones[name] = zone
     return zones
 

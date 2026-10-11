@@ -48,6 +48,11 @@ Repository = "https://github.com/dawidlinek/epftoolbox2"
 Issues = "https://github.com/dawidlinek/epftoolbox2/issues"
 
 [project.optional-dependencies]
+# EcmwfForecastSource: ECDS (TIGGE, S2S) requests and GRIB decoding.
+ecmwf = [
+    "ecmwf-datastores-client>=0.4.0",
+    "eccodes>=2.37.0",
+]
 dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
