@@ -24,6 +24,16 @@ used from then on, same-day or older, but never for the day it prices). This con
 the training-target boundary above: don't conflate the two, and don't move either as a side effect of the
 other.
 
+`information_set` compares instants: every time is minutes elapsed since midnight of D in the data zone
+(`_Context.origin`), never wall-clock minutes, which are ambiguous in the repeated autumn hour and not elapsed time
+across a switch. Rule times (publication time, `as_of`, delivery day) are wall-clock times of the rule's own zone,
+converted at the instant they denote. Shifts apply outermost first (`_shift_rows`, also for the day an `as_of` or
+`weather_cutoff` value is read from): a `d` shift keeps the row's wall-clock time and occurrence, an `h`/`min` shift,
+a period length and a delay are elapsed time. A naive index (DSTNormalizeTransformer) is shifted on its own wall
+clock, as LagTransformer does, and its averaged repeated slot counts as the second hour. `violations` checks a repeated
+autumn hour at its second occurrence, the row the model forecasts from. Violations are shown as data-zone wall clock,
+with the UTC offset inside the repeated hour.
+
 ## Scaling
 `StandardScaler` is fitted per task on training rows only. Columns that are binary 0/1 are not scaled; the mask is computed once per `(period, horizon)` from the **first** test day's window (`_precompute_scalable_masks`) and reused for all days. The target is standardised, which is why `OLSModel` uses `fit_intercept=False` (centering plus one-hot dummies carry the level).
 
@@ -37,6 +47,3 @@ other.
   - **Spring:** the missing hour has no test row on the switch day. The hour-2 forecast is built from the previous day's row but labelled with the switch day's dates, so its `actual` belongs to a different target; for `hz=1` it's dropped.
 - Forecasts disappear silently: `_fit_one_numpy` returns `None` on NaN predictors, too few rows, or `ValueError` from the fit; a crashing day is only `print`ed in `BaseModel.run`. `ModelResultRef.count` reports planned tasks, not produced ones.
 - `_worker_init` sets `OMP_NUM_THREADS`/`MKL_NUM_THREADS` after fork, when BLAS is already initialised in the parent — probably no effect. `threadpoolctl` (installed with scikit-learn) is the reliable way.
-- `epftoolbox2/information_set.py` compares availability in data-zone (or rule-zone) wall-clock minutes, not UTC instants, which breaks right at a DST switch in two ways, both pinned in `tests/test_known_issues.py`:
-  - **Issue time inside the data zone's repeated autumn hour** (`_issue_minutes`/`_from_zone`, around `perturb_unknown`): a New York index with issue time 01:30 on 2024-11-03 (05:30Z, the earliest reading of that ambiguous wall time) lets a `weather_cutoff` value known at 06:00Z through unperturbed, because 06:00Z converts to New York wall-clock "01:00", read as earlier than the issue's own "01:30" without ever comparing the actual UTC instants.
-  - **Wall-clock arithmetic for realised values on a DST index** (`_available_array`'s `realised`/`weather_run` branches, `point + step + delay`): a Warsaw index with issue time 03:30 on the 2024-03-31 spring-forward day (01:30Z) treats `load_actual` at 01:00 CET as known, even though it is truly known only at 02:00Z (00:00Z + 1h step + 1h delay), after the issue. The same wall-clock addition applies to `weather_run` delays and `h` shifts. Fix direction: compare UTC instants throughout, not data-zone wall-clock minutes.
