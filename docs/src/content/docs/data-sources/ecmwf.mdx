@@ -20,7 +20,7 @@ For every row of local day D, `{variable}_d+i` is the forecast for the **same lo
 pip install 'epftoolbox2[ecmwf]'
 ```
 
-The extra installs `ecmwf-datastores-client` and `eccodes` (GRIB decoding). On a Python build without an eccodes binary wheel, such as free-threaded 3.14t, also install the ecCodes library itself (`apt install libeccodes0`, `brew install eccodes`).
+The extra installs `ecmwf-datastores-client`, `eccodes` (GRIB decoding) and, on Linux and macOS, `eccodeslib`, the ecCodes library itself (the Windows wheels of `eccodes` include it). Free-threaded builds such as 3.14t have no `eccodeslib` wheel, so the extra doesn't install there: install the ecCodes library from your system (`apt install libeccodes0`, `brew install eccodes`), then `pip install ecmwf-datastores-client eccodes`.
 
 TIGGE and S2S need a free ECMWF account: log in at [ecds.ecmwf.int](https://ecds.ecmwf.int), accept the **TIGGE** and **S2S** licences on the datasets' Download tabs (once), and put your API token in `ECMWF_DATASTORES_KEY` (or `~/.ecmwfdatastoresrc`, or pass `api_key`). Open Data needs no account, so `backend="opendata"` with `horizon < extended_from` runs without one.
 

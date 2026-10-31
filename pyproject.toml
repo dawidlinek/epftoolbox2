@@ -49,9 +49,14 @@ Issues = "https://github.com/dawidlinek/epftoolbox2/issues"
 
 [project.optional-dependencies]
 # EcmwfForecastSource: ECDS (TIGGE, S2S) requests and GRIB decoding.
+# eccodes needs the ecCodes C library: its Windows wheels bundle it, elsewhere it comes from eccodeslib. eccodes
+# declares eccodeslib only in its pure-Python wheel, not in the metadata uv locks from, so it is listed here.
+# eccodeslib 2.48.2 is its last release with CPython 3.10 wheels; there are none for free-threaded builds (3.14t).
 ecmwf = [
     "ecmwf-datastores-client>=0.4.0",
     "eccodes>=2.37.0",
+    "eccodeslib>=2.48.2; platform_system != 'Windows' and python_version >= '3.11'",
+    "eccodeslib>=2.47,<2.48.3; platform_system != 'Windows' and python_version < '3.11'",
 ]
 dev = [
     "pytest>=7.4.0",

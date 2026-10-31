@@ -107,16 +107,18 @@ def canonical(param: str, units: str, values: np.ndarray) -> np.ndarray:
 def import_eccodes():
     """`eccodes`, or an ImportError that says how to get it.
 
-    The package installs everywhere, but needs the ecCodes C library, which its binary wheels bundle for CPython
-    3.10-3.14 and not for free-threaded builds; there `import eccodes` raises RuntimeError, not ImportError.
+    The package installs everywhere, but needs the ecCodes C library: its Windows wheels bundle it, on Linux and
+    macOS it comes from the `eccodeslib` wheel, which free-threaded builds don't have. Without the library
+    `import eccodes` raises RuntimeError, not ImportError.
     """
     try:
         import eccodes  # noqa: PLC0415
     except (ImportError, RuntimeError, OSError) as error:
         raise ImportError(
-            "EcmwfForecastSource needs eccodes to read GRIB files: pip install 'epftoolbox2[ecmwf]'. On a Python "
-            "build without an eccodes binary wheel (e.g. free-threaded 3.14t), also install the ecCodes library "
-            f"itself (apt install libeccodes0, brew install eccodes). Import failed with: {error}"
+            "EcmwfForecastSource needs eccodes to read GRIB files: pip install 'epftoolbox2[ecmwf]'. On free-threaded "
+            "Python (e.g. 3.14t), which has no eccodeslib wheel, install the ecCodes library itself (apt install "
+            "libeccodes0, brew install eccodes) and pip install ecmwf-datastores-client eccodes. Import failed "
+            f"with: {error}"
         ) from error
     return eccodes
 
