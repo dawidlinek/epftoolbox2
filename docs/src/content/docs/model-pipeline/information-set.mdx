@@ -70,7 +70,7 @@ one calendar day back. There is no built-in default rule for weather columns, a 
 name alone doesn't say whether it's a forecast or an observed value. A `DataPipeline`'s sources refine the
 check: `with_source_rules()` (called automatically by `Workflow`) teaches it about a `CalendarSource(prefix=...)`,
 overrides the default week-ahead rule for an `EntsoeSource`'s own columns, and assigns a rule to exactly the
-columns an `OpenMeteoSource` emits:
+columns an `OpenMeteoSource` or `EcmwfForecastSource` emits:
 
 - An `EntsoeSource` with `"load"` in `type` gets its own `load_forecast_daily_min`/`_max` rule (prefixed the
   same way as its other columns), evaluated in the source's own bound market zone (`EntsoeSource._daily_zone`)
@@ -85,11 +85,15 @@ columns an `OpenMeteoSource` emits:
   flagged, while `temperature_2m_d+1_d-1` comes from D-1's run. This is a conservative, model-side estimate of the run's real-world publication lag (ICON 4.5h, GFS 6.5h, ECMWF IFS 9h,
   JMA 9.6h, 10h for an unknown model): `OpenMeteoSource` itself has no notion of issue time or delay, only of
   the nominal cutoff `run`.
+- An `EcmwfForecastSource` gets the same rule with the ECMWF IFS delay, known 9h after `source.run`:00 UTC on the
+  issue day: its hourly leads come from that run, its S2S leads from a run released before it, see
+  [Choosing `run`](/epftoolbox2/data-sources/ecmwf/#choosing-run).
 
 `run` and `model` are read with `getattr` and default when a source doesn't set them, so this works with any
 `OpenMeteoSource`-like object.
 
-An `OpenMeteoSource` column cut each local day D of its market zone off at D's own run. The check and the probe
+An `OpenMeteoSource` or `EcmwfForecastSource` column cut each local day D of its market zone off at D's own run. The
+check and the probe
 read a row's issue day D from the data's index, so they need the index in that zone. On a UTC index (a pipeline
 without `TimezoneTransformer`) the row at 22:00Z in summer belongs to the next day of `Europe/Warsaw`, whose run is
 published only the next morning, and the check would read the wrong run. `check()`, `violations()` and
@@ -129,8 +133,9 @@ pipeline = ModelPipeline(information_set=info)
     Availability.as_of("09:00", "Europe/Brussels")             # known at a fixed time on the issue day D;
                                                                 # a leading `_d+k` doesn't change that, a
                                                                 # shift after it moves the day
-    Availability.weather_cutoff(run="00", delay="9.6h")        # OpenMeteoSource: known `delay` after `run`:00
-                                                                # UTC on the issue day D; used by source_rules
+    Availability.weather_cutoff(run="00", delay="9.6h")        # OpenMeteoSource, EcmwfForecastSource: known `delay`
+                                                                # after `run`:00 UTC on the issue day D; used by
+                                                                # source_rules
     ```
   </TabItem>
   <TabItem label="Rule keys">

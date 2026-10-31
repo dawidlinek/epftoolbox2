@@ -79,7 +79,7 @@ The archives store 6-hourly steps (TIGGE has nothing finer; Open Data's 3-hourly
 
 ## Backends
 
-TIGGE releases a run 48 hours after it starts and has no real-time access; Open Data has the run about 7.5 hours after it starts (the 00 UTC run at 07:34-07:40 UTC, checked 2026-10-09) but keeps only the last four days on data.ecmwf.int, plus an AWS mirror: temperature, wind, pressure and precipitation from 2024-02-29, dew point, cloud cover and radiation from about 2025 (absent on 2024-03-01, present on 2025-04-01). Both carry the same run: for 2026-09-22, 09-24 and 10-08 at Warsaw (steps 0-360 h) they agreed within 0.4 K, 0.25 m/s and about 5 % in accumulated precipitation, and cloud cover within 3 percentage points as a 3×3 mean (checked on 2026-10-08; a single grid point differed by up to 24 points where a cloud edge passed).
+TIGGE releases a run 48 hours after it starts and has no real-time access; Open Data has the run about 7.5 hours after it starts (the 00 UTC run at 07:34-07:40 UTC, checked 2026-10-09) but keeps only the last four days on data.ecmwf.int, plus an AWS mirror: temperature, wind, pressure and precipitation from 2024-02-29, dew point, cloud cover and radiation from about 2025 (absent on 2024-03-01, present on 2025-04-01). Both carry the same run: for 2026-09-22, 09-24 and 10-08 at Warsaw (steps 0-360 h) they agreed within 0.4 K, 0.25 m/s and about 5 % in accumulated precipitation, and cloud cover within 3 percentage points as a 3×3 mean (checked on 2026-10-08; a single grid point differed by up to 24 points where a cloud edge passed). The runs of 2026-09-15 to 09-18 (steps 0-108 h, 3×3 mean) stayed within 0.09 K, 0.1 m/s per wind component and about 6 % in the 108-hour precipitation total (checked on 2026-10-30).
 
 | `backend` | Hourly leads from | Use |
 |---|---|---|
@@ -105,9 +105,15 @@ The daily windows are UTC days; `d+i` gets the window of the calendar date D+i, 
 
 The source fixes the run nominally, D at `run`:00 UTC; when that run is actually published is checked by the [Information Set](/epftoolbox2/model-pipeline/information-set/). Its rule for these columns is the one for ECMWF IFS on Open-Meteo: known **9 hours** after the run, whatever the `d+i`. The S2S leads come from a run released before that. With `run="00"` this means 09:00 UTC, before an 11:45 CET or CEST issue time all year.
 
+Without this rule the check would reject these columns as unknown (`unknown="raise"`), and declaring them static would hide a run that isn't out yet. With the defaults it rejects none of the source's own columns. It rejects:
+
+- `run="12"` with an 11:45 issue time: the run is known at 21:00 UTC, after the issue;
+- an issue time before 09:00 UTC with `run="00"`;
+- a shift that moves forward after the lead, such as `warsaw_temperature_2m_d+1_d+1`, which holds a value from D+1's run. `warsaw_temperature_2m_d+1_d-1` comes from D-1's run and passes.
+
 ## Downloads and the store
 
-ECDS queues requests and works through **one request per account at a time**; a request waits from minutes to several hours (2 h 13 min and 2 h 52 min for two small TIGGE requests on 2026-10-10, about a minute for S2S the same day). The source therefore:
+ECDS queues requests and works through **one request per account at a time**; a request waits from minutes to several hours (2 h 13 min and 2 h 52 min for two small TIGGE requests on 2026-10-10, about a minute for S2S the same day). Your own large requests count too: on 2026-10-30 a 4-run TIGGE request waited 23 hours behind a month of ensemble members from the same account, then ran in 27 seconds. An S2S request ran straight away while that TIGGE request was running. The source therefore:
 
 - requests TIGGE and S2S **one month at a time** (S2S in up to three requests per month, one per kind of field), for a small area around the location;
 - keeps every decoded run in `store_dir`, one file per run, so a run is downloaded once, whatever ranges are fetched later; adding variables or a longer horizon downloads those runs again;
