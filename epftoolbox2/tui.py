@@ -18,6 +18,14 @@ from rich.text import Text
 
 console = Console()
 
+
+def _fuel_series_ids() -> list:
+    """The FuelSource series ids, read from its catalogue when the TUI is imported."""
+    from epftoolbox2.data.sources._fuel import CATALOGUE
+
+    return sorted(CATALOGUE)
+
+
 # ---------------------------------------------------------------------------
 # Param schemas
 # ---------------------------------------------------------------------------
@@ -458,6 +466,68 @@ PARAM_SCHEMAS: dict[str, list[dict]] = {
             "kind": "text",
         },
     ],
+    "FuelSource": [
+        {
+            "name": "series",
+            "description": "Series to fetch (each as known at the issue time on D; see the FuelSource docs page)",
+            "required": True,
+            "default": None,
+            "kind": "multiselect",
+            "choices": _fuel_series_ids(),
+        },
+        {
+            "name": "issue_time",
+            "description": "Issue time HH:MM in the market zone (not later than the model's issue time)",
+            "required": False,
+            "default": "11:45",
+            "kind": "text",
+        },
+        {
+            "name": "timezone",
+            "description": "Market time zone (blank = inherit DataPipeline.timezone)",
+            "required": False,
+            "default": None,
+            "kind": "text",
+        },
+        {
+            "name": "freq",
+            "description": "Row spacing (1h, 15min, or 1D for daily rows)",
+            "required": False,
+            "default": "1h",
+            "kind": "text",
+        },
+        {
+            "name": "prefix",
+            "description": "Column prefix (columns are prefix_series)",
+            "required": False,
+            "default": "fuel",
+            "kind": "text",
+        },
+        {
+            "name": "age",
+            "description": "Also emit prefix_series_age (days since the value's period)?",
+            "required": False,
+            "default": True,
+            "kind": "confirm",
+        },
+        {
+            "name": "max_age",
+            "description": "Staleness limit in days for all series (blank = each series' default)",
+            "required": False,
+            "default": None,
+            "kind": "int",
+        },
+        {
+            "name": "release",
+            "description": (
+                'Release-model overrides as JSON, e.g. {"the_gas": {"days_after": 1, "time": "11:00"}} '
+                "(blank = the conservative defaults; tighten only with measured first-seen times)"
+            ),
+            "required": False,
+            "default": None,
+            "kind": "json",
+        },
+    ],
     "EnergyChartsSource": [
         {
             "name": "country",
@@ -662,6 +732,94 @@ PARAM_SCHEMAS: dict[str, list[dict]] = {
             "description": "Convert to this IANA timezone first (blank = index is already local)",
             "required": False,
             "default": None,
+            "kind": "text",
+        },
+    ],
+    "FuelCostTransformer": [
+        {
+            "name": "gas",
+            "description": "Gas price column (e.g. fuel_the_gas); blank = no gas cost",
+            "required": False,
+            "default": None,
+            "kind": "text",
+        },
+        {
+            "name": "gas_unit",
+            "description": "Unit of the gas column",
+            "required": False,
+            "default": "EUR/MWh",
+            "kind": "select",
+            "choices": ["EUR/MWh", "USD/MMBtu"],
+        },
+        {
+            "name": "coal",
+            "description": "Coal price column (e.g. fuel_api2_front); blank = no coal cost",
+            "required": False,
+            "default": None,
+            "kind": "text",
+        },
+        {
+            "name": "coal_unit",
+            "description": "Unit of the coal column",
+            "required": False,
+            "default": "USD/t",
+            "kind": "select",
+            "choices": ["USD/t", "EUR/t"],
+        },
+        {
+            "name": "carbon",
+            "description": "EUA price column in EUR/t (e.g. fuel_eua_auction); blank = fuel costs only",
+            "required": False,
+            "default": None,
+            "kind": "text",
+        },
+        {
+            "name": "usd_rate",
+            "description": "USD per EUR column (e.g. fuel_ecb_usd), needed with a USD unit",
+            "required": False,
+            "default": None,
+            "kind": "text",
+        },
+        {
+            "name": "gas_efficiency",
+            "description": "Net efficiency of a gas plant",
+            "required": False,
+            "default": 0.5,
+            "kind": "float",
+        },
+        {
+            "name": "coal_efficiency",
+            "description": "Net efficiency of a coal plant",
+            "required": False,
+            "default": 0.38,
+            "kind": "float",
+        },
+        {
+            "name": "gas_emission_factor",
+            "description": "Gas emission factor, tCO2 per MWh thermal",
+            "required": False,
+            "default": 0.202,
+            "kind": "float",
+        },
+        {
+            "name": "coal_emission_factor",
+            "description": "Coal emission factor, tCO2 per MWh thermal",
+            "required": False,
+            "default": 0.341,
+            "kind": "float",
+        },
+        {
+            "name": "coal_energy",
+            "description": "MWh thermal per tonne of the coal price basis (API2: 6.978)",
+            "required": False,
+            "default": 6.978,
+            "kind": "float",
+        },
+        {
+            "name": "prefix",
+            "description": "Output column prefix",
+            "required": False,
+            "default": "fuel",
             "kind": "text",
         },
     ],
@@ -1486,6 +1644,7 @@ _SOURCES = [
     "EpftoolboxBenchmarkSource",
     "PseSource",
     "EnergyChartsSource",
+    "FuelSource",
 ]
 _TRANSFORMERS = [
     "TimezoneTransformer",
@@ -1496,6 +1655,7 @@ _TRANSFORMERS = [
     "DailyStatsTransformer",
     "LambdaTransformer",
     "ImputeTransformer",
+    "FuelCostTransformer",
 ]
 _VALIDATORS = [
     "EdaValidator",

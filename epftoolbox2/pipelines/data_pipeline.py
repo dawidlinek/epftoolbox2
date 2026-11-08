@@ -52,6 +52,7 @@ COMPONENT_REGISTRY = {
         "EpftoolboxBenchmarkSource": "epftoolbox2.data.sources.benchmark",
         "PseSource": "epftoolbox2.data.sources.pse",
         "EnergyChartsSource": "epftoolbox2.data.sources.energy_charts",
+        "FuelSource": "epftoolbox2.data.sources.fuel",
     },
     "transformers": {
         "TimezoneTransformer": "epftoolbox2.data.transformers.timezone",
@@ -62,6 +63,7 @@ COMPONENT_REGISTRY = {
         "DailyStatsTransformer": "epftoolbox2.data.transformers.daily_stats",
         "LambdaTransformer": "epftoolbox2.data.transformers.lambda_transformer",
         "ImputeTransformer": "epftoolbox2.data.transformers.impute",
+        "FuelCostTransformer": "epftoolbox2.data.transformers.fuel_cost",
     },
     "validators": {
         "EdaValidator": "epftoolbox2.data.validators.eda",
@@ -176,6 +178,7 @@ class DataPipeline:
         from epftoolbox2.data.sources.benchmark import EpftoolboxBenchmarkSource
         from epftoolbox2.data.sources.calendar import CalendarSource
         from epftoolbox2.data.sources.entsoe import EntsoeSource
+        from epftoolbox2.data.sources.fuel import FuelSource
         from epftoolbox2.data.sources.open_meteo import OpenMeteoSource
 
         for transformer in self.transformers:
@@ -185,7 +188,7 @@ class DataPipeline:
                 )
 
         for source in self.sources:
-            if isinstance(source, (OpenMeteoSource, CalendarSource)):
+            if isinstance(source, (OpenMeteoSource, CalendarSource, FuelSource)):
                 _bind_timezone(source, source.timezone, self.timezone, f"{type(source).__name__}.timezone", owner=self)
                 # A source built with `locations` fetches through its own private per-location instances (see
                 # OpenMeteoBase._configure_locations); their own `timezone` was copied from this source's at

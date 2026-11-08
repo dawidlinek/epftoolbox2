@@ -794,6 +794,7 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
     from .data.sources.calendar import CalendarSource
     from .data.sources.energy_charts import EnergyChartsSource
     from .data.sources.entsoe import EntsoeSource
+    from .data.sources.fuel import FuelSource
     from .data.sources.open_meteo import OpenMeteoSource
     from .data.sources.pse import PseSource
 
@@ -833,6 +834,8 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
                 rules[name] = rule
         elif isinstance(source, PseSource):
             rules.update(_pse_rules(source))
+        elif isinstance(source, FuelSource):
+            rules.update(fuel_rules(source))
         elif isinstance(source, EpftoolboxBenchmarkSource):
             # The files are local wall-clock time, and `index_timezone` only labels that clock (one hour off the true
             # instants in summer). So a row's delivery day is the day on that same clock: the file's 23:00 on D is
@@ -934,15 +937,45 @@ def _weather_column_names(source: Any) -> List[str]:
     return names
 
 
+def fuel_rules(source: Any) -> Dict[str, Availability]:
+    """The rules of a FuelSource's columns: each value (and its `_age`) on the rows of the market's local day D is the
+    newest observation released by the source's `issue_time` on D, so it is published at that time on the row's own
+    day (`published(issue_time, 0)`, in the market zone). Unlike `as_of`, this moves with every day shift: `x_d-1`
+    is known on D-1, and `x_d+1` (a LagTransformer lead) only at the issue time on D+1, so it is refused. The note
+    names the release model the column was built with; the vintage is the provider's."""
+    zone = source.market_timezone
+    rules: Dict[str, Availability] = {}
+    for spec in source.series_specs():
+        release = source.release_of(spec.id)
+        note = (
+            f"FuelSource {spec.id} ({spec.description}): newest value released by {source.issue_time} {zone} on D; "
+            f"release model: {release.describe()}" + (f" ({release.note})" if release.note else "")
+        )
+        rule = Availability.published(source.issue_time, 0, timezone=zone, note=note, vintage=spec.vintage)
+        name = source.column_name(spec.id)
+        rules[name] = rule
+        if source.age:
+            rules[f"{name}_age"] = rule
+    return rules
+
+
 def _source_market_zones(sources: Iterable[Any]) -> Dict[str, str]:
     """Rule key -> the market zone of the source whose rule it is, for rules that only mean something on an index
     in that zone. An OpenMeteoSource's cutoff is `run`:00 UTC of the local market day D, so the issue day D of a row
     is a day of the market's zone: on an index in another zone (UTC, say) a row can belong to another day D.
     Rules that carry their own zone and convert exactly (the week-ahead load rule, calendar columns) need none."""
+    from .data.sources.fuel import FuelSource
     from .data.sources.open_meteo import OpenMeteoSource
 
     zones: Dict[str, str] = {}
     for source in sources:
+        if isinstance(source, FuelSource):
+            # Each row of the market's local day D holds D's value: on an index in another zone a row can belong to
+            # another D than the one its value was built for.
+            zone = source.market_timezone
+            for name in fuel_rules(source):
+                zones[name] = zone
+            continue
         zone = getattr(source, "market_timezone", None)
         if isinstance(source, OpenMeteoSource) and zone:
             for name in _weather_column_names(source):
@@ -1150,15 +1183,24 @@ class InformationSet:
         self.use_defaults = use_defaults
         self._source_rules: Dict[str, Rule] = {}
         self._source_zones: Dict[str, str] = {}
+        # A transformer's row-wise outputs and the columns each is computed from (`derived_columns()`, see `resolve`).
+        self._derived: Dict[str, Tuple[str, ...]] = {}
 
     # -- configuration --------------------------------------------------------
 
     def with_source_rules(self, sources: Iterable[Any]) -> "InformationSet":
-        """A copy that also knows the columns of these data sources (prefixes, Open-Meteo variables)."""
+        """A copy that also knows the columns of these data sources (prefixes, Open-Meteo variables).
+
+        Transformers may be passed too: one with a `derived_columns()` method (FuelCostTransformer) declares outputs
+        computed row by row from other columns, which `resolve` then judges through those columns."""
         sources = list(sources)
         out = self.copy()
         out._source_rules = {**self._source_rules, **{k: _as_rule(v) for k, v in source_rules(sources).items()}}
         out._source_zones = {**self._source_zones, **_source_market_zones(sources)}
+        for component in sources:
+            derived = getattr(component, "derived_columns", None)
+            if callable(derived):
+                out._derived.update({name: tuple(inputs) for name, inputs in derived().items()})
         return out
 
     def copy(self) -> "InformationSet":
@@ -1172,6 +1214,7 @@ class InformationSet:
         )
         out._source_rules = dict(self._source_rules)
         out._source_zones = dict(self._source_zones)
+        out._derived = dict(self._derived)
         return out
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1209,9 +1252,23 @@ class InformationSet:
         so `generation_solar_forecast_day_max` is judged by `generation_*_forecast`, not caught by `generation_*`. Either
         way the value is read at its slot or the day's last slot, and the built-from column's source zone guard applies.
         An exact rule on a shifted name (`x_h05_d+1`) describes that very column, as for any other column.
+
+        A transformer's row-wise output (`derived_columns()` of a transformer given to `with_source_rules`, e.g.
+        `fuel_gas_cost`) is likewise judged by a user's rule on its own name if there is one, and otherwise by the latest
+        of its inputs, each read with the output's own suffixes (`fuel_gas_cost_d-1` by `fuel_the_gas_d-1`, ...).
         """
         chain = parse_predictor(name)
         base, shifts = chain[-1]
+        if base in self._derived:
+            user = _find_rule(name, chain, self.rules, "rules")
+            if user is not None:
+                return user
+            suffix = name[len(base) :]
+            inputs = [self.resolve(f"{column}{suffix}") for column in self._derived[base]]
+            latest = self._latest_input(inputs)
+            if latest is None:
+                return ResolvedColumn(name, base, shifts, None)
+            return replace(latest, name=name)
         column = _built_from_name(base)
         if column is None:
             for layer, rules in self._layers():
@@ -1225,6 +1282,54 @@ class InformationSet:
         source = self.resolve(column)
         ruling = source if user is None else user
         return ResolvedColumn(name, base, shifts, ruling.rule, ruling.key, ruling.layer, source)
+
+    def _latest_input(self, inputs: List[ResolvedColumn]) -> Optional[ResolvedColumn]:
+        """The input of a row-wise derived column that is known last on every row, or None when that can't be told.
+
+        An input without a rule is returned as it is (the check then asks for that column's rule). Inputs whose timing is
+        the same (the rule without its note and class, the shifts, the zone guard and what each was built from) are known
+        together; plain `as_of` rules of one zone with the same shifts are ordered by their time. Any other mix has no
+        latest input that holds on every row, so the derived column gets no rule: declare one for its own name. Among
+        inputs known together, one with a revised class is preferred, so the output is reported as revised if one is.
+        """
+        for col in inputs:
+            if col.rule is None:
+                return col
+
+        def guard(col: ResolvedColumn) -> Optional[str]:
+            return self._source_zones.get(col.key) if col.layer == "sources" and col.key else None
+
+        def timing(col: ResolvedColumn) -> str:
+            nested = timing(col.built_from) if col.built_from is not None else None
+            parts = (
+                rule_dict(col.rule, ("note", "vintage")),
+                col.slot,
+                col.day_aggregate,
+                col.shifts,
+                guard(col),
+                nested,
+            )
+            return repr(parts)
+
+        ordered = sorted(inputs, key=lambda col: not is_revised(col.rule))
+        if len({timing(col) for col in inputs}) == 1:
+            return ordered[0]
+        # Rules of one kind that differ only by a time of the issue day: an `as_of` time, or a same-day publication
+        # (`published(time, 0)`, FuelSource's). Mixing the two is not ordered by time: `as_of` ignores a leading
+        # `_d+k` while `published` moves with it.
+        plain = [
+            col.rule
+            for col in inputs
+            if isinstance(col.rule, Availability)
+            and (col.rule.kind == "as_of" or (col.rule.kind == "published" and col.rule.days_before == 0))
+            and not col.rule.bounded
+            and col.built_from is None
+        ]
+        if len(plain) == len(inputs):
+            if len({(rule.kind, rule.timezone, col.shifts, guard(col)) for rule, col in zip(plain, inputs)}) == 1:
+                last = max(_parse_time(rule.time) for rule in plain)
+                return next(col for col in ordered if _parse_time(col.rule.time) == last)
+        return None
 
     def _resolve_for(self, name: str, step: int) -> ResolvedColumn:
         """`resolve` for data with slots of `step` minutes.

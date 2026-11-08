@@ -9,6 +9,7 @@ from .daily_profile import DailyProfileTransformer
 from .daily_stats import DailyStatsTransformer
 from .lambda_transformer import LambdaTransformer
 from .impute import ImputeTransformer
+from .fuel_cost import FuelCostTransformer
 
 __all__ = [
     "Transformer",
@@ -20,4 +21,5 @@ __all__ = [
     "DailyStatsTransformer",
     "LambdaTransformer",
     "ImputeTransformer",
+    "FuelCostTransformer",
 ]
