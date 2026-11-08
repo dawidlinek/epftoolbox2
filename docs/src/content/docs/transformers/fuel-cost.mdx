@@ -1,0 +1,91 @@
+---
+title: FuelCostTransformer
+description: Marginal generation cost of a gas and a coal plant from fuel, carbon and FX columns, and the carbon price at which they swap places
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Computes the short-run marginal cost of a gas plant and a coal plant from fuel, carbon and exchange-rate columns (typically those of [FuelSource](/epftoolbox2/data-sources/fuel/)), and the **fuel-switch price**: the carbon price at which the two plants cost the same.
+
+## Basic Usage
+
+```python
+from epftoolbox2.data.transformers import FuelCostTransformer
+
+df = FuelCostTransformer(
+    gas="fuel_the_gas",
+    coal="fuel_wb_coal_au",
+    carbon="fuel_eua_auction",
+    usd_rate="fuel_ecb_usd",
+).transform(df)
+# fuel_gas_fuel_cost, fuel_gas_cost, fuel_coal_fuel_cost, fuel_coal_cost, fuel_switch_price
+```
+
+Here the gas price is in EUR/MWh (the default `gas_unit`), the coal price in USD/t (the default `coal_unit`), so `usd_rate` (US dollars per euro) is needed.
+
+## Parameters
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `gas` | str \| None | No | `None` | Column of the gas price; `None` = no gas outputs |
+| `gas_unit` | str | No | `"EUR/MWh"` | `"EUR/MWh"` (THE, TTF, MIBGAS) or `"USD/MMBtu"` (World Bank, IMF; 1 MMBtu = 0.29307107 MWh) |
+| `coal` | str \| None | No | `None` | Column of the coal price; `None` = no coal outputs |
+| `coal_unit` | str | No | `"USD/t"` | `"USD/t"` (API2, World Bank) or `"EUR/t"` |
+| `carbon` | str \| None | No | `None` | Column of the carbon price in EUR/tCO2 (EUA); `None` = fuel-only costs |
+| `usd_rate` | str \| None | No | `None` | Column of US dollars per euro (`fuel_ecb_usd`). Required when `gas_unit` or `coal_unit` is in USD, refused otherwise |
+| `gas_efficiency` | float | No | `0.50` | Net electrical efficiency of the gas plant, in (0, 1] |
+| `coal_efficiency` | float | No | `0.38` | Net electrical efficiency of the coal plant, in (0, 1] |
+| `gas_emission_factor` | float | No | `0.202` | tCO2 per MWh of gas heat |
+| `coal_emission_factor` | float | No | `0.341` | tCO2 per MWh of coal heat |
+| `coal_energy` | float | No | `6.978` | MWh of heat per tonne of coal on the coal price's basis |
+| `prefix` | str | No | `"fuel"` | Output prefix, `{prefix}_gas_cost`, ...; `""` gives `gas_cost`, ... |
+
+At least one of `gas` and `coal` is required. A configuration error (unit not allowed, a USD price without `usd_rate`, an efficiency outside (0, 1], a negative factor) raises at construction.
+
+## Output columns
+
+With `x_fuel` the fuel price in EUR per MWh of fuel heat (the gas price, or the coal price divided by `coal_energy`, both converted from USD by `usd_rate` where needed):
+
+| Column | Formula | Emitted when |
+|--------|---------|--------------|
+| `{prefix}_gas_fuel_cost` | `gas_fuel / gas_efficiency` (EUR/MWh_el) | `gas` is given |
+| `{prefix}_gas_cost` | `(gas_fuel + carbon * gas_emission_factor) / gas_efficiency` | `gas` and `carbon` |
+| `{prefix}_coal_fuel_cost` | `coal_fuel / coal_efficiency` | `coal` is given |
+| `{prefix}_coal_cost` | `(coal_fuel + carbon * coal_emission_factor) / coal_efficiency` | `coal` and `carbon` |
+| `{prefix}_switch_price` | `(gas_fuel_cost - coal_fuel_cost) / (coal_emission_factor / coal_efficiency - gas_emission_factor / gas_efficiency)` (EUR/tCO2) | `gas` and `coal` (needs no `carbon`) |
+
+A name always means the same quantity: `*_fuel_cost` is the fuel term alone, `*_cost` the full cost with carbon, which exists only when `carbon` is given. Above the switch price gas is the cheaper plant. The switch price is NaN on every row when the two emission terms are equal. A column that already exists in the data raises (change `prefix`).
+
+## Defaults and the gross-versus-net caveat
+
+The defaults describe a fleet-average plant: net efficiencies 0.50 for gas and 0.38 for hard coal, the IPCC 2006 emission factors per **net** calorific value (natural gas 56.1 tCO2/TJ = 0.202 tCO2/MWh, other bituminous coal 94.6 tCO2/TJ = 0.341 tCO2/MWh), and API2's 6,000 kcal/kg NAR (net as received) as 6.978 MWh/t. Each parameter is on the basis of the price it is applied to.
+
+<Aside type="caution" title="Gross or net gas price">
+  European gas hubs quote per MWh of **gross** calorific value (GCV), about 1.108 times the net. The defaults read the gas price as if it were net, the usual clean spark spread convention. For a strictly gross basis use `gas_efficiency=0.50 / 1.108` (0.451) and `gas_emission_factor=0.202 / 1.108` (0.182): the carbon term per MWh_el is unchanged and the fuel term rises by 10.8 %. As a feature of a linear model a common scale on every row matters little; as a cost level it does.
+</Aside>
+
+## Look-ahead and the information set
+
+Each output is computed from the inputs of its own row, with no shift, fill or window, so it is known when the latest of its inputs is, and a NaN in any input gives NaN. `FuelSource` columns are as known at its issue time on D, so these outputs are too: use them unshifted, `_d-1` for yesterday's.
+
+`InformationSet.with_source_rules` (so every `Workflow`) takes the transformer too and calls its `derived_columns()`. Each output is then judged **by its inputs**: by a rule of your own on the output's name if there is one, otherwise by the latest rule among its inputs, read with the output's suffixes (`fuel_gas_cost_d-1` by `fuel_the_gas_d-1`, ...). Inputs with different timing that cannot be ordered on every row give the output no rule; declare one for its name. See [Information Set](/epftoolbox2/model-pipeline/information-set/).
+
+## YAML
+
+```yaml
+transformers:
+- class: FuelCostTransformer
+  params:
+    gas: fuel_the_gas
+    gas_unit: EUR/MWh
+    coal: fuel_wb_coal_au
+    coal_unit: USD/t
+    carbon: fuel_eua_auction
+    usd_rate: fuel_ecb_usd
+    gas_efficiency: 0.5
+    coal_efficiency: 0.38
+    gas_emission_factor: 0.202
+    coal_emission_factor: 0.341
+    coal_energy: 6.978
+    prefix: fuel
+```

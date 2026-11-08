@@ -183,6 +183,7 @@ an issue day it didn't sample.
 
 ### New
 
+- **`FuelSource` and `FuelCostTransformer`: fuel, carbon and FX prices as known at the issue time, no key.** `FuelSource(series, issue_time="11:45", ...)` loads gas (THE, MIBGAS), carbon (EEX auctions via Instrat, an EUA ETC), coal, oil and FX series (see `series_catalogue()`) as `fuel_<id>` and `fuel_<id>_age`: on every row of local day D the newest observation released by `issue_time` on D, NaN after `max_age`. The columns are leak-free unshifted, with the rule `Availability.published(issue_time, 0)` in the market zone (a lead `_d+1` is refused); release models are conservative assumptions and can be overridden with `release=`. `FuelCostTransformer` adds the gas and coal marginal costs and the fuel-switch price; its outputs are judged by their inputs in the information set (`InformationSet.with_source_rules` now accepts transformers with `derived_columns()`, and `Workflow` passes its sources and transformers). Nothing existing moves. See [FuelSource](/epftoolbox2/data-sources/fuel/) and [FuelCostTransformer](/epftoolbox2/transformers/fuel-cost/).
 - **`PseSource`: the Polish TSO's reports API, no key.** `PseSource(datasets=["kse-load", "csdac-pln"], columns=None, prefix="pse")` loads
   `kse-load` (`load_actual`, `load_fcst`), `his-wlk-cal` (`demand`, `wi`, `pv`, `jg` and more on request), `csdac-pln` (the SDAC price in
   PLN), `rce-pln` (the prosumer net-billing price, another series), `pdgsz` (recommended-usage code, the version stamped by

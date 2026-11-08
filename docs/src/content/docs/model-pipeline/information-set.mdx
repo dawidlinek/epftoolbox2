@@ -200,6 +200,8 @@ An `EnergyChartsSource`'s columns (prefixed `ec_` by default, so none falls to a
 `*_forecast_current` has no rule that holds on any day (`latest_revision`), so a model that reads it, at any shift, is refused. See
 [EnergyChartsSource](/epftoolbox2/data-sources/energy-charts/#vintages-and-availability).
 
+A `FuelSource`'s columns (`fuel_<series>` and `fuel_<series>_age`) are built as known at the source's `issue_time` on D, so their rule is `Availability.published(issue_time, 0)` in the market zone (class from the series: `snapshot` or `latest_revision`): usable unshifted and as `_d-1`, while a lead `_d+1` is the value as known on D+1 and is refused, as is a model issued before that time. A `FuelCostTransformer` given to `with_source_rules` (a `Workflow` passes the pipeline's sources and transformers) declares its outputs through `derived_columns()`: each is judged by a rule of your own on its name, otherwise by the latest rule of its input columns. See [FuelSource](/epftoolbox2/data-sources/fuel/) and [FuelCostTransformer](/epftoolbox2/transformers/fuel-cost/).
+
 A31 holds one value per local date of each market's Monday-to-Sunday week, and every TSO publishes the next week on Friday two hours
 before the 12:00 CET gate closure. So the built-in rule is `Availability.weekly("friday", "10:00", week_zone="data")`: the week is
 read in the data's local dates, and the publication instant is 10:00 Brussels in every zone. On an hourly frame in Helsinki the first
