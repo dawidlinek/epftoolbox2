@@ -9,6 +9,15 @@ Notes for changes that need something from you. The full list of changes of a re
 
 ### Breaking changes
 
+- **`ImputeTransformer` fills trailing gaps.** A gap was filled only if a real value followed it somewhere in the frame, so
+  whether a cell was filled depended on data after it: with an outage from D-1 22:00 to D 13:00 a backtest frame had
+  `load_actual_d-1` filled at D 22:00 and 23:00 and the same pipeline cut at the 11:45 issue time left NaN, so the backtest made
+  forecasts a live run skipped. A gap is now filled from the last real value before it (within `limit`) whether or not a value
+  follows, for `ffill`, `previous_day` and `previous_week` alike, and a frame cut at any row agrees with the whole frame on every
+  row up to it. The only cells that change are those after a column's last real value: with the default `limit=None` they are now
+  filled to the end of the frame (flagged in `{column}_imputed`), with a `limit` up to it. Give a `limit` where a live frame has
+  rows that have not happened yet. See [ImputeTransformer](/epftoolbox2/transformers/impute/).
+
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E
   for the EXAA auction (A44, classificationSequence position 2) of `DE_AT_LU` on 2018-01-15 and 2018-07-15 and got "No matching data
   found", while `AT` and `DE_LU` return it. Drop `price_exaa` for Germany before 2018-10-01.
