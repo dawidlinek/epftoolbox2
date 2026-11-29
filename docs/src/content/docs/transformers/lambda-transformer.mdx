@@ -73,8 +73,15 @@ The result must have exactly the same index as the input: the same rows, in the 
   **You are responsible for look-ahead.** `LambdaTransformer` doesn't know which columns are forecasts and
   which are realised, or what a forecast issued on a row's day could actually have known.
 
-  Same-row arithmetic is safe: it only combines values already sitting on that row, e.g.
-  `"load_forecast - wind_forecast - solar_forecast"`.
+  Same-row arithmetic adds no look-ahead of its own: it only combines values already sitting on that row, e.g.
+  `"load_forecast - wind_forecast - solar_forecast"`. What the [information set](/epftoolbox2/model-pipeline/information-set/)
+  then thinks the result's availability is depends on its **name**. A new column (`"residual_load"`) has no rule, so a
+  model that reads it is refused until you give it one (`InformationSet(rules={"residual_load": ...})`, the later of its
+  inputs'). A column you **overwrite** keeps its old rule: `{"load_forecast": "load_forecast - solar_forecast"}` is still
+  judged as the day-ahead load forecast (published 10:00 on D-1), although it now holds the solar forecast (18:00 on D-1), so
+  `load_forecast_d+1` would pass at 11:45 on D. The transformer cannot give the result the later rule, so it **warns**
+  when an expression overwrites an existing column while reading another one (a string by its identifiers, a lambda by the
+  column names in its code; a column picked by a computed name is not seen). Write the result to a new column and give it a rule.
 
   These leak, because they pull in values a forecast issued on the row's own day would not yet have:
   - `df["price"].shift(-1)` or any negative shift: tomorrow's value, today.
