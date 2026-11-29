@@ -391,7 +391,7 @@ The trainer is a port of the research's stacked trainer, and on the research's o
 
 ## Many networks at once: torch stacks
 
-A loop of `add_model` calls (a search, plan section 3.12) trains its networks together. `ModelPipeline.run` puts the torch
+A loop of `add_model` calls (a search) trains its networks together. `ModelPipeline.run` puts the torch
 models of a run whose fits are stacks on their device (`stack="vmap"`, or `"auto"` on a GPU) and that share a **stack key** in
 one group, and trains their networks in stacks of `pad_to` members on one device: each network on its own rows, with its own
 seeds, learning rate and dropout rate. It is speed only: every forecast, record and manifest is the one the model gives alone,

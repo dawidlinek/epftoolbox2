@@ -204,7 +204,7 @@ targets go through each period's Invariant by default, one over every row with `
 
 `learhgb [fixed w0]` of the research (`zoo_classic`: LEAR-BIC w728 daily as the base, `HistGBModel`'s defaults with 31 leaves,
 expanding, refitted every 7 days, DE_LU and AT HONEST, validation 2024-10-02 to 2025-09-30 and test 2025-10-01 to 2026-09-30,
-8,736 and 8,760 forecasts) was checked twice outside CI (`epftoolbox2-research/library_check_step6/residual/`):
+8,736 and 8,760 forecasts) was checked twice outside CI, with research code that is not part of this repository:
 
 - **On the research's rows** (B1): its stored out-of-sample LEAR forecasts given to the residual model in place of a base run
   (`ResidualModel._run_base`), `tree_predictors(["load_forecast"])` and the 25 base forecasts as the list, and the refit epoch moved

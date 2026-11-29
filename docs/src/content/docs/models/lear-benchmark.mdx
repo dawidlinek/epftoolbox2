@@ -30,7 +30,7 @@ DE file's target-day wind and solar forecast may be later than an 11:45 issue.
 - **DM tests** are Lago et al.'s multivariate Diebold-Mariano test (the daily mean of the 24 absolute errors, one-sided), as
   `epftoolbox.evaluation.DM` computes it, not adjusted for the five markets. **Significant** means p < 0.05 throughout; a p-value
   between 0.05 and 0.1 is given but called not significant.
-- **Machines.** WCSS Bem2 (Intel Xeon Platinum 8268), 8 processes, the numba kernels, one BLAS thread per process (`refit="auto"`:
+- **Machines.** A compute cluster (Intel Xeon Platinum 8268), 8 processes, the numba kernels, one BLAS thread per process (`refit="auto"`:
   a workstation, below). Records differ
   across machines by up to about 3e-9 EUR/MWh (another BLAS rounds `X'X` differently), which moves no number here.
 
@@ -70,7 +70,7 @@ of the repository), MAE in EUR/MWh, `lago()` / published, on the published file'
   ill-conditioned, and its implementation decides about ±5 % of the MAE.
 - **DM of the averages**: the published forecasts are significantly better in BE (p < 0.001); the differences are not significant
   at 5 % in PJM (published lower, p 0.066) and DE (`lago()` lower, p 0.065), nor in NP and FR.
-- Every number is the forecasting plan's earlier research port (quality study, "ours") within 0.0005 EUR/MWh.
+- Every number is an earlier research port (the earlier study's "ours") within 0.0005 EUR/MWh.
 
 ## Penalty, solver and newest target
 
@@ -125,14 +125,14 @@ per market against 4,932 to 5,262).
 
 ## Ridge
 
-The quality study's RidgeCV row: `RidgeModel(lear_predictors(x, order="lago"), training_window=[49, 77, 1085, 1449],
+The earlier study's RidgeCV row: `RidgeModel(lear_predictors(x, order="lago"), training_window=[49, 77, 1085, 1449],
 scaler={"name": "asinh", "params": {"standardise": False}}, newest_target="published")`, the default grid of 36 penalties, MAE of
 the average of the four windows, 17,472 keys each:
 
 | | NP | PJM | FR | BE | DE |
 |---|---|---|---|---|---|
 | `RidgeModel`, these settings | 1.797 | 3.071 | 4.011 | 6.119 | 3.698 |
-| the quality study's RidgeCV | 1.797 | 3.071 | 4.011 | 6.119 | 3.698 |
+| the earlier study's RidgeCV | 1.797 | 3.071 | 4.011 | 6.119 | 3.698 |
 | difference, EUR/MWh | −0.0002 | +0.0002 | −0.0003 | −0.0004 | −0.0004 |
 | against `lago()` | +4.00 % | +1.30 % | +0.52 % | −2.54 % | +3.57 % |
 | DM p, `lago()` better / Ridge better | < 0.001 / 1 | 0.008 / 0.99 | 0.17 / 0.83 | 1 / < 0.001 | < 0.001 / 1 |

@@ -72,4 +72,4 @@ hashes. A resume compares it, so another set or order of zones, another setting 
 
 A predictor function of `ctx`, a list of training windows, `newest_target="published"` (each zone issues on its own clock and one
 fit serves them all), `NaiveModel` (it fits nothing), validation windows, and `Workflow` or SLURM array jobs over zones. A model with
-`periods="pooled"` (one model over the periods of a day) inside a `PooledModel` comes with the step-6 learners.
+`periods="pooled"` (one model over the periods of a day) inside a `PooledModel` is refused.

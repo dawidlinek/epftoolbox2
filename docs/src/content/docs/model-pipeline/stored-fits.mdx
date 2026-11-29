@@ -95,7 +95,7 @@ an anchor's own stored fit lacks (a predictor function's list it wasn't fitted f
 list without it, and the revision after EXAA needs the one with it) are fitted inline at the anchor under `"previous"` and `"fit"`,
 the backtest's fit of them (`inline_units` in the anchor's entry, and in its identity `inline_rows_sha256`, the hash of the rows
 they read, beside the stored fit's sha256; their notes as for any fit made now); they are `no_stored_fit` skips under `"skip"`,
-and where an older fit stands in for the anchor. Decision 5 holds for them as for any fit made now: under `"previous"` a call made
+and where an older fit stands in for the anchor. The rule that a fit waits for its newest training target holds for them as for any fit made now: under `"previous"` a call made
 before the anchor's newest training target is out raises `FitTooEarlyError` and writes nothing (before this change those units
 were skips and the call went on); `"skip"` fits nothing and so is never refused.
 

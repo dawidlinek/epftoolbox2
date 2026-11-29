@@ -373,8 +373,7 @@ negative price), max |library - stored| in EUR/MWh, on the CPU (AMD EPYC 7713, 8
 
 Every year has the stored file's forecasts on identical keys (8,736 validation and 8,760 test per market), the mean difference
 is 3 to 5 x 10⁻⁵ (the files' rounding), and the MAEs equal the stored ones to 4 decimals: test Timestral-209M 18.4811 and 15.8979,
-TimesFM-3 19.7906 (DE_LU, load forecast) and 16.9939 (AT, univariate). On an H100 (`wcss/gpu_b1.sbatch` of the research
-folder) TimesFM-3 is within 5.0 x 10⁻⁵ of its stored H100 forecasts in all six years (the files' rounding) and Timestral-209M
+TimesFM-3 19.7906 (DE_LU, load forecast) and 16.9939 (AT, univariate). On an H100 (the research's GPU job, not part of this repository) TimesFM-3 is within 5.0 x 10⁻⁵ of its stored H100 forecasts in all six years (the files' rounding) and Timestral-209M
 within 5.2 x 10⁻⁴ of its stored CPU ones.
 
 PatchTST-FM-r2 doesn't reproduce its stored forecasts to 1e-3. The package runs its backbone under bfloat16 autocast on a

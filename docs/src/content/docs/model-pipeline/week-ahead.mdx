@@ -72,14 +72,14 @@ from epftoolbox2.pipelines import ModelPipeline
 
 rules = {"actual_daily_*": Availability.realised("1h"), "all_avg_*": Availability.weather_cutoff("00", "8h"),
          "capital_*": Availability.weather_cutoff("00", "8h"), "is_sunday_or_holiday": Availability.static()}
-S02 = dict(cv=7, max_iter=100_000, fit_intercept=False, scaler={"name": "standard", "params": {"scale_binary": True}})
+STUDY = dict(cv=7, max_iter=100_000, fit_intercept=False, scaler={"name": "standard", "params": {"scale_binary": True}})
 
 for stat in ("min", "max"):
     pipeline = (
         ModelPipeline(information_set=InformationSet("12:00", "Europe/Warsaw", rules=rules))
         .add_model(NaiveModel(predictors=[f"load_forecast_daily_{stat}_d+{{horizon}}"], name="TSO"))
         .add_model(OLSModel(predictors=expert(stat), training_window=1092, fit_intercept=True, name="expert"))
-        .add_model(LassoCVModel(predictors=regional_nwp, training_window=1092, name="lasso", **S02))
+        .add_model(LassoCVModel(predictors=regional_nwp, training_window=1092, name="lasso", **STUDY))
         .add_ensemble(AverageEnsemble(members=["lasso", "expert"], name="avg"))
         .add_evaluator(MAEEvaluator())
         .add_evaluator(DMEvaluator(benchmark="TSO"))
@@ -95,7 +95,7 @@ trains each horizon's model; only the issue days are Fridays, 104 of them in the
 with the TSO on the Fridays both hold, with a Newey-West variance whose lag is 4 at 104 issue days, and `n_days` counts issues, so it
 is 104. The length messages read the calendar span, two years.
 
-`S02` holds the study's estimator settings: a Lasso with 7 folds and no intercept on standardised data, every column standardised,
+`STUDY` holds the study's estimator settings: a Lasso with 7 folds and no intercept on standardised data, every column standardised,
 binary ones included (`scale_binary=True`), and an expert OLS with an intercept. They aren't the library's defaults, see
 [What the study needs](#what-the-study-needs).
 
@@ -127,17 +127,17 @@ only: with `availability="warn"` (the default) a run lists the name, `availabili
 `leak`. The Friday form above is the honest one. The reproduction of the study uses `study_nwp`:
 
 ```python
-reproduction = LassoCVModel(predictors=study_nwp, training_window=1092, name="lasso_study", **S02)
+reproduction = LassoCVModel(predictors=study_nwp, training_window=1092, name="lasso_study", **STUDY)
 ```
 
-The honest list against the study's, measured on Poland with the same LassoCV settings (`S02`), the 43 Fridays 2024-01-05 to 2024-10-25 of the repository's fixture (`tests/fixtures/week_ahead/PL_noon.parquet`), horizons 3 to 9: 301 forecasts of each statistic from each list, on identical keys. Minimum: MAE 326.94 MW (default) against 327.39 MW (study list). Maximum: 469.03 MW against 468.01 MW. So dropping `load_actual_h-1` changes the MAE by -0.14 % and +0.22 %, noise next to the 20 to 24 % gain over the TSO; the honest list has no measured advantage or loss. Caveat: the fixture starts on 2021-10-20, so the windows before 2024-10-16 are shorter than 1092 days (the same for both lists), and no TSO benchmark was run here, so the +37 % and 23.6 % / 20.3 % figures are not claimed for the default list.
+The honest list against the study's, measured on Poland with the same LassoCV settings (`STUDY`), the 43 Fridays 2024-01-05 to 2024-10-25 of the repository's fixture (`tests/fixtures/week_ahead/PL_noon.parquet`), horizons 3 to 9: 301 forecasts of each statistic from each list, on identical keys. Minimum: MAE 326.94 MW (default) against 327.39 MW (study list). Maximum: 469.03 MW against 468.01 MW. So dropping `load_actual_h-1` changes the MAE by -0.14 % and +0.22 %, noise next to the 20 to 24 % gain over the TSO; the honest list has no measured advantage or loss. Caveat: the fixture starts on 2021-10-20, so the windows before 2024-10-16 are shorter than 1092 days (the same for both lists), and no TSO benchmark was run here, so the +37 % and 23.6 % / 20.3 % figures are not claimed for the default list.
 
 ### What the study needs
 
 Today's defaults don't reproduce the study. On its 1,456 forecasts for Poland (the study's list, `study_nwp`) a default `LassoCVModel` (5 folds, an intercept, binary
 columns left as they are) lands a median of 42 to 49 MW from the study's forecasts, with an MAE of 377.3 MW against 367.1, and a default
 `OLSModel` has no intercept, which an expert model whose three dummies aren't a one-hot needs: its MAE is 437.65 MW against the
-expert's 417.24. The settings in `S02` and `fit_intercept=True` on the OLS close both gaps, to the stored digits (see
+expert's 417.24. The settings in `STUDY` and `fit_intercept=True` on the OLS close both gaps, to the stored digits (see
 [Reproducing the study](#reproducing-the-study)).
 They are keyword-only options, and their defaults are what the models did before, so no earlier result moves.
 
@@ -189,7 +189,7 @@ for stat in ("min", "max"):
         ModelPipeline(information_set=InformationSet("12:00", "Europe/Warsaw", rules=rules))
         .add_model(NaiveModel(predictors=[f"load_forecast_daily_{stat}_d+{{horizon}}"], name="TSO"))
         .add_model(OLSModel(predictors=expert_known[stat], training_window=1092, fit_intercept=True, name="expert"))
-        .add_model(LassoCVModel(predictors=regional_nwp_known, training_window=1092, name="lasso", **S02))
+        .add_model(LassoCVModel(predictors=regional_nwp_known, training_window=1092, name="lasso", **STUDY))
         .add_evaluator(MAEEvaluator())
         .add_evaluator(rMAEEvaluator(base_model="TSO"))
         .add_evaluator(DMEvaluator(benchmark="TSO"))
@@ -231,7 +231,7 @@ every one within 0.0005 MW of the stored forecast, the TSO's forecasts and the a
 40 market-statistics. The mean log-gain, 100 ln of the TSO's MAE over the Lasso's, depends on what a cell is: pooled over the seven
 horizons of each market and statistic (40 cells of 728 forecasts) it is +37.44 %, and per horizon (280 cells of 104 forecasts, the
 formula of the study's tuning script) +37.38 %, each the stored forecasts' to within 0.0001. With today's defaults in place of
-`S02` and `fit_intercept=True`, Poland's Lasso lands a median of 42 MW (minimum) and 49 MW (maximum) from the study's forecasts, with
+`STUDY` and `fit_intercept=True`, Poland's Lasso lands a median of 42 MW (minimum) and 49 MW (maximum) from the study's forecasts, with
 an MAE of 377.3 MW against 367.1, and the expert's MAE is 437.65 MW against 417.24.
 
 <Aside>

@@ -17,8 +17,7 @@ forecast. This page holds the library's runs of the same families against those 
   the stored member's on identical keys.
 
 <Aside type="note">
-The research's scripts and the library's runs are in the project's research folder (`library_check_step6/`, one subfolder per
-step-6 branch and `families_scale/` for this page); none of it runs in CI. The data, the weights and an H100 are needed.
+The research's scripts and the library's runs are the research code behind this page, not part of this repository; none of it runs in CI. The data, the weights and an H100 are needed.
 </Aside>
 
 ## Setup
@@ -56,15 +55,15 @@ step-6 branch and `families_scale/` for this page); none of it runs in CI. The d
 B2's ±0.5 % for refit families comes from the calendar: the research refitted on each year's first target day and every 7 days
 after, the library on Mondays of its fixed epoch, so no fit coincides and agreement over the year is what can be asked (one test
 year resolves about 5 % of the MAE). A zero-shot foundation model has no fit and no calendar: its B1 already covers every
-forecast of both years, so its B2 is the same run's year MAE. B2 gates the test year's MAE, the year of section 4's numbers; the
+forecast of both years, so its B2 is the same run's year MAE. B2 gates the test year's MAE, the year of the rebuilt table's numbers; the
 validation year is reported beside it. The DM test is part of the gate for TabPFN v2 only; for the others it is reported.
 
 ## GPU and real-weights checks
 
 | Check | Result | Where, when |
 |---|---|---|
-| Padded torch stacks on a GPU | a member alone equals it in a padded stack of 16 and of 256, bitwise, TF32 on and off; the trainer at 79 / 88 / 93 % of the research's `stk.py` throughput at 256-128 / 512-256 / 1024-512 (2,048 networks) | H100, step 6g; the trainer code hasn't changed since |
-| Torch stacks of a loop | each model of a 12-model loop alone equals it in the loop and shuffled, bitwise; the 48-configuration search (4 seeds, 728 days, weekly) over 26 weeks in 4.7 to 5.0 minutes, about 19 minutes a year, against the 25-minute target | H100, step 6m |
+| Padded torch stacks on a GPU | a member alone equals it in a padded stack of 16 and of 256, bitwise, TF32 on and off; the trainer at 79 / 88 / 93 % of the research's `stk.py` throughput at 256-128 / 512-256 / 1024-512 (2,048 networks) | H100; the trainer code hasn't changed since |
+| Torch stacks of a loop | each model of a 12-model loop alone equals it in the loop and shuffled, bitwise; the 48-configuration search (4 seeds, 728 days, weekly) over 26 weeks in 4.7 to 5.0 minutes, about 19 minutes a year, against the 25-minute target | H100 |
 | The trainer's port | `train_members` equals the research's `stk.train` on its own inputs and member keys to the bit, 4 configurations (4 to 16 members, dropout 0 and 0.1, patience 3 to 300 epochs), one thread | CPU, rerun on this version |
 | `verify` with real weights | `ok` with the positive control, the rerun and the co-batch checks for `TabPFNModel`, `TabICLModel`, `T0Model` (fine-tuned monthly, two steps), `ChronosModel`, `PatchTSTFMModel`, `TimestralModel` and `TimesFMModel`: five issue days with a spring switch, on a CPU | steps 6e, 6i, 6j |
 
@@ -161,9 +160,9 @@ the two years they are within 1.5 % in both markets, the yearly one 1.30 % behin
   tried and the two changes weren't separated. A follow-up would run the year from each of the 7 weekdays with `refit_from=` on
   one environment and see how far the MAE moves with the weekday alone.
 - **LEAR + boosted residuals over the year.** −0.55 % (DE_LU) and +1.72 % (AT) on the test year against the 0.5 % tolerance with
-  scikit-learn 1.8.0, and −0.85 % / +0.58 % with the research's 1.9.1 (step 6k), on the research's warm-up. On the research's own
-  rows the library equals the research script to the bit, so the gap comes from what B2 changes. For DE_LU the step-6k
-  diagnostics split it: the refit calendar alone moves the test year by +0.05 %, the library's LEAR base (0.1 to 0.25 % from the
+  scikit-learn 1.8.0, and −0.85 % / +0.58 % with the research's 1.9.1, on the research's warm-up. On the research's own
+  rows the library equals the research script to the bit, so the gap comes from what B2 changes. For DE_LU the diagnostics of that
+  run split it: the refit calendar alone moves the test year by +0.05 %, the library's LEAR base (0.1 to 0.25 % from the
   research's) by −0.4 %, another `random_state` by −0.5 to −0.8 %, and scikit-learn 1.8.0 against 1.9.1 by −0.64 % on the
   research's rows: a year of this tree moves about 1 % with anything that changes its rows. For AT no such split was run, so the
   same explanation is not verified there. AT is the more sensitive to scikit-learn: its test year is 17.3539 on 1.8.0 against
@@ -175,18 +174,18 @@ the two years they are within 1.5 % in both markets, the yearly one 1.30 % behin
 - **Not wrapped**: Mitra-v2 (its 1,000-bin head needs patches of AutoGluon's internals, see
   [In-Context Models](/epftoolbox2/models/in-context/#mitra-v2)), TFT (jointly trained on both markets), TiRex-2, Toto-2 and the
   t0-beta variants; their stored forecasts stay in the table below as stored.
-- **LEAR's window average** (not a step-6 family, its gate is step 4's on Lago's data): the library's LEAR (BIC, Lago's
+- **LEAR's window average** (not one of the wrapped families; its gate is the LEAR benchmark reproduction on Lago's data): the library's LEAR (BIC, Lago's
   coordinate-descent refit, daily, data through the issue day) is within 0.2 % of the research's port at 364 and 728 days but
   1 to 2.5 % better at 56 and 84 days (DM p < 0.05 in most of those years), so its window average is 0.7 % and 0.8 % below the
-  stored LEAR_CWA on test. The research's port (`epfq`, the quality agent's) isn't the original epftoolbox, which the library
+  stored LEAR_CWA on test. The research's port (an earlier port of the research) isn't the original epftoolbox, which the library
   reproduces within 6.2e-10 ([Benchmark Reproduction](/epftoolbox2/models/lear-benchmark/)); the short windows, with their few
   rows per fit, are where two implementations of the scaling and the selection part ways. Not investigated further here.
 
 ## The research's table, rebuilt
 
-Plan section 4's rows, test year (365 days, 8,760 forecasts each, identical keys), through the library's report as in Tier A:
+The research's table rows, test year (365 days, 8,760 forecasts each, identical keys), through the library's report as in Tier A:
 `AverageEnsemble` for the ensembles, rMAE against the weekly naive, DM (one-sided p, plain variance) against the stored LEAR
-window average, which stays the benchmark. Each row once with the stored member and once with the library's where step 6 wraps
+window average, which stays the benchmark. Each row once with the stored member and once with the library's where the library wraps
 the family. "Ensemble across families (clean), library members" is merge.py's 12 clean candidates with every wrapped family's
 stored member replaced by the library's where the 12 hold one: TabPFN v2, TabICLv2, PatchTST-FM-r2 and TimesFM-3 (the same
 recipes), the zero-shot t0-alpha (AT's `t0a`, stored at 341 days of context, the library's at 364), the hybrid (AT's stored
@@ -262,10 +261,6 @@ had a higher validation MAE).
 
 ## Running it again
 
-The scripts are in the research folder's `library_check_step6/families_scale/`: `common.py` (the frame, the information set,
-the years), `incontext_b2.py`, `t0_ft_b2.py`, `tree_b2.py`, `mlp_b2.py`, `lear_b2.py`, `analyse.py` (B2 and the rebuilt table,
-through the library's report, reading the stored members from `tests/fixtures/zoo/`), `wcss/` (the H100 jobs) and `collect.sh`.
-The earlier steps' B1 scripts are next to them (`feat-in-context-models/`, `foundation/`, `foundation_flagged/`, `residual/`,
-`gbm/`, `torch_core/`, `torch_stacks/`). Cost of this page's CPU runs on a 128-core machine at one thread per fit, both markets
+The scripts and job files behind this page (the frame, the information set and the years, the B2 runs per family, the analysis that rebuilds the table through the library's report from `tests/fixtures/zoo/`, and the GPU jobs) are the research code, not part of this repository. Cost of this page's CPU runs on a 128-core machine at one thread per fit, both markets
 and both years: LightGBM 2.7 core-hours, the hybrid 3.3 to 3.9 per warm-up (the LEAR base included), the MLP top 4 × 4 7.9, LEAR's four
 windows 8.3.

@@ -160,12 +160,12 @@ forecasts per model, every key in the stored file.
 |-------|-----------|---------------|-----------|--------------|---------------|---------------------|
 | TabPFNModel | an H100 in the research's environment (torch 2.14.1 with CUDA 12.6, tabpfn 9.1.0) | the stored member (H100) | 1,200 | 0.616 | 0.018 | 19.652 / 19.653 (−0.005 %) |
 | TabPFNModel | an H100 (torch 2.15, tabpfn 9.2.0) | the stored member (H100) | 1,200 | 0.434 | 0.030 | 19.651 / 19.653 (−0.008 %) |
-| TabPFNModel | S02's CPU, one thread a fit | the research's own code (`tabfm_run.py`) on the same CPU and tabpfn | 22 | 9.3e-4 | | |
-| TabPFNModel | S02's CPU | the stored member | 1,200 | 4.26 | 0.283 | 19.660 / 19.653 (+0.037 %) |
+| TabPFNModel | a server CPU, one thread a fit | the research's own code (`tabfm_run.py`) on the same CPU and tabpfn | 22 | 9.3e-4 | | |
+| TabPFNModel | the server CPU | the stored member | 1,200 | 4.26 | 0.283 | 19.660 / 19.653 (+0.037 %) |
 | TabICLModel | an H100 in the research's environment (torch 2.14.1 with CUDA 12.6, tabicl 2.2.0) | the stored member (H100) | 1,200 | 5.8e-5 | 2.5e-5 | 20.541 / 20.541 (0.000 %) |
 | TabICLModel | an H100 (torch 2.15, tabicl 2.2.0) | the stored member (H100) | 1,200 | 0.526 | 0.053 | 20.546 / 20.541 (+0.022 %) |
-| TabICLModel | S02's CPU | the research's own code on the same CPU | 22 | 6.8e-6 | | |
-| TabICLModel | S02's CPU | the stored member | 1,200 | 0.449 | 0.042 | 20.544 / 20.541 (+0.015 %) |
+| TabICLModel | the server CPU | the research's own code on the same CPU | 22 | 6.8e-6 | | |
+| TabICLModel | the server CPU | the stored member | 1,200 | 0.449 | 0.042 | 20.544 / 20.541 (+0.015 %) |
 
 On one device and one package version the library gives the research's code's forecasts: within 5e-8 EUR/MWh for a full block
 of TabPFN and 7e-6 for TabICL (the two compute the Invariant in another operation order, and TabICL takes the target in float32).
@@ -175,7 +175,7 @@ not with the other rows' values (verify's co-batch check), which is why every li
 package version moves more: on the CPU tabpfn 9.1.0 (the research's) and 9.2.0 differed by up to 0.42 EUR/MWh on the same rows,
 which is why the manifest records it and a resume refuses another. The device moves most: both packages compute in half
 precision on a GPU (TabPFN's autocast, TabICL's for contexts of 1,024 rows or 60 columns) and in float32 on a CPU. The CPU and
-H100 rows differ in numpy, scipy and scikit-learn too (the lock's 2.4.6, 1.16.3 and 1.8.0 on S02, 2.5.4, 1.18.1 and 1.9.1 on the
+H100 rows differ in numpy, scipy and scikit-learn too (the lock's 2.4.6, 1.16.3 and 1.8.0 on the server CPU, 2.5.4, 1.18.1 and 1.9.1 on the
 H100), whose preprocessing moves results in their last digits (a Yeo-Johnson transform by up to 2.9e-15), so most of the CPU
 and GPU gap is the device's, not all of it; the manifest compares the three as well.
 
@@ -197,7 +197,7 @@ day before the spring switch and the switch day), with the control, the rerun an
 moved by the probe, the rerun or the noise in the other rows of a call, and the control moved them.
 
 Time: on the H100, with four runs sharing the GPU, each took 30 to 37 s for a block of 24 fits; at that rate the 53 blocks of a
-market-year of weekly refits (1,272 fits) take about 8 minutes. On S02's EPYC, one thread a fit, a fit (728 days, 175 columns) took about 2.5
+market-year of weekly refits (1,272 fits) take about 8 minutes. On a server's EPYC CPU, one thread a fit, a fit (728 days, 175 columns) took about 2.5
 minutes for TabICL and about 6 for TabPFN, about 55 and 125 core-hours a market-year: in-context models are a GPU's work.
 
 ## Mitra-v2
