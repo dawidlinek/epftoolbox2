@@ -135,7 +135,7 @@ The CSV keeps the local time zone: the index header names it (e.g. `datetime[Eur
 
 | Flag | Description |
 |------|-------------|
-| `--cache PATH` | Cache directory or CSV file for source data |
+| `--cache [PATH]` | Without a value, one cache per source under `.cache/sources/`. With a path, the whole merged output in one file (`.csv` or `.parquet`) or, for a directory, one Parquet file per configuration and range there: see [Data Caching](/epftoolbox2/data-pipeline/caching/) |
 
 **Example:**
 
@@ -179,7 +179,7 @@ epf model model_pipeline.yaml \
 | `--issue-timezone ZONE` | Zone of `--issue-time` (default: the YAML's, else `Europe/Brussels`). Without `--issue-time`, the YAML's issue time is kept, or `11:45` if the YAML has no `information_set` |
 | `--availability {none,warn,raise}` | What a predictor known after the issue time does: `warn` lists it and goes on (the default with an issue time), `raise` refuses it before fitting, `none` checks nothing. Overrides the YAML's. `warn` and `raise` need an issue time |
 | `--save-dir DIR` | Save per-model prediction JSONL files to this directory |
-| `--forecast-only` | Skip evaluators and exporters |
+| `--forecast-only` | Skip evaluators and exporters. With `--save-dir` it exits 1 (the directory's forecasts would come back as new ones): drop one of the two |
 | `--allow-manifest-mismatch` | Resume even if `--save-dir`'s [manifest](/epftoolbox2/model-pipeline/caching/) disagrees with this run's configuration (overwrites it) |
 | `--require-manifest` | Refuse to resume from a `--save-dir` that has results but no manifest, instead of warning |
 
