@@ -278,7 +278,7 @@ def test_the_rules_that_decide_which_forecasts_exist_are_compared_on_resume(tmp_
                 "weekday": "friday",
                 "time": "10:00",
                 "timezone": "Europe/Brussels",
-                "week_zone": "data",
+                "week_zone": "later_of_data_and_rule",
             }
             for h in range(1, 8)
         },
@@ -296,7 +296,9 @@ def test_the_rules_that_decide_which_forecasts_exist_are_compared_on_resume(tmp_
         ZONE,
         rules={
             **RULES,
-            "load_forecast_daily_max": Availability.weekly("friday", "10:00", vintage="snapshot", week_zone="data"),
+            "load_forecast_daily_max": Availability.weekly(
+                "friday", "10:00", vintage="snapshot", week_zone="later_of_data_and_rule"
+            ),
         },
     )
     NaiveModel([TSO]).run(

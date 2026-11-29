@@ -1,16 +1,20 @@
-"""The week-ahead load forecast (ENTSO-E A65/A31) follows each market's own Monday-to-Sunday week.
+"""The week-ahead load forecast (ENTSO-E A65/A31) follows each market's own Monday-to-Sunday week, never earlier than Brussels'.
 
 A31 holds one value per local date of the market, and the whole of next week is published on Friday at 10:00 Brussels, two hours
-before the 12:00 CET day-ahead gate closure, in every zone. So the built-in rule reads the week in the data's local dates
-(`Availability.weekly(..., week_zone="data")`) and the publication instant in Brussels. It used to read the week in Brussels dates:
-on an hourly frame of a zone ahead of Brussels the first hour of a Monday is Sunday there, so it was taken as published a week early
-(Helsinki: 12 keys of two January weeks forecast before the value existed), and in a zone behind Brussels the last hour of a Sunday
-is Monday there, so it was taken as published a week late (Lisbon, Dublin: 14 keys called unpublished). A user's weekly rule keeps
-its meaning: its week is its own zone's unless it says `week_zone`.
+before the 12:00 CET day-ahead gate closure, in every zone. The built-in rule can't tell whose week a column holds, and the data's
+dates are the market's only on a frame in its zone, so it reads the later of the data's week and Brussels'
+(`Availability.weekly(..., week_zone="later_of_data_and_rule")`), and the publication instant in Brussels. It used to read the week
+in Brussels dates alone: on an hourly frame of a zone ahead of Brussels the first hour of a Monday is Sunday there, so it was taken as
+published a week early (Helsinki: 12 keys of two January weeks forecast before the value existed); that is gone. Then it read the
+data's week alone (`week_zone="data"`), which on a market's frame converted to UTC and issued in UTC read Warsaw's Monday 00:00
+(23:00Z on Sunday) in the week before, published a week early; the floor of Brussels' week removes that. In a zone behind Brussels
+the last hour of a Sunday is Monday there, so the built-in rule takes it as published a week late (Lisbon, Dublin: 14 keys called
+unpublished), as the Brussels week always did; an `EntsoeSource`'s rule, or a rule of yours with `week_zone="data"`, reads the
+market's own week there. A user's weekly rule keeps its meaning: its week is its own zone's unless it says `week_zone`.
 
-The truth here is written down from that description alone (`published` below) and compared with every cell the check reads, on
-daily, hourly and 15-minute frames over January and both switch weekends, in EU zones (which switch together) and in zones that
-switch on other dates or never.
+The truth here is written down from that description alone (`published` and `delivery_date` below) and compared with every cell the
+check reads, on daily, hourly and 15-minute frames over January and both switch weekends, in EU zones (which switch together) and in
+zones that switch on other dates or never.
 """
 
 import datetime
@@ -36,6 +40,9 @@ from epftoolbox2.pipelines import DataPipeline, ModelPipeline
 COLUMN = "load_forecast_daily_max"
 TSO = f"{COLUMN}_d+{{horizon}}"
 HORIZON = 9
+BRUSSELS = "Europe/Brussels"
+# The rule before the Brussels floor: the data's week alone. A rule of yours with `week_zone="data"` is it, to the bit.
+DATA_WEEK = Availability.weekly("friday", "10:00", vintage="latest_revision", week_zone="data")
 # Issue days of each window; the frame reaches 12 days past the last, so every target has a row.
 WINDOWS = {
     "january": ("2024-01-08", "2024-01-28"),
@@ -81,6 +88,30 @@ def by_hand(days, n_periods: int, horizon: int, issue: str, issue_zone: str, out
     return np.tile(np.array(row), (n_periods, 1))
 
 
+def delivery_date(instant: pd.Timestamp, market: str, floor: str = None) -> datetime.date:
+    """The date whose week a slot at `instant` is read in: the market's, or with `floor` the later of the market's and that zone's
+    (what the built-in rule reads, "Europe/Brussels")."""
+    date = instant.tz_convert(market).date()
+    return date if floor is None else max(date, instant.tz_convert(floor).date())
+
+
+def by_hand_cells(
+    zone: str, freq: str, days, horizon: int, issue: str, issue_zone: str, market: str = None, floor: str = BRUSSELS
+) -> np.ndarray:
+    """The truth as [period, issue day] for `COLUMN_d+{horizon}` on a frame of `zone`'s clock holding `market`'s dates (the frame's
+    own by default): each slot's instant (a daily row's at its date's last slot), its delivery date (`delivery_date`, the later of
+    the market's and `floor`'s), and that date's publication against the issue."""
+    step = _STEP_MINUTES[freq]
+    out = np.zeros((periods_per_day(freq), len(days)), dtype=bool)
+    for d, day in enumerate(days):
+        for p in range(out.shape[0]):
+            wall = pd.Timestamp(day + datetime.timedelta(days=horizon))
+            wall += pd.Timedelta(hours=23) if freq == "1D" else pd.Timedelta(minutes=p * step)
+            instant = wall.tz_localize(zone, ambiguous=False, nonexistent="shift_forward")
+            out[p, d] = published(delivery_date(instant, market or zone, floor)) <= issued(day, issue, issue_zone)
+    return out
+
+
 # EU zones east of, at and west of Brussels, New York (other switch dates) and Kolkata (no DST, 4.5 hours ahead, issued at 12:00
 # there, before Friday's 10:00 Brussels).
 ZONES = ["Europe/Helsinki", "Europe/Warsaw", "Europe/Lisbon", "Europe/Dublin", "America/New_York", "Asia/Kolkata"]
@@ -90,8 +121,22 @@ GRID = [(zone, freq, list(WINDOWS)[(z + f) % 3]) for z, zone in enumerate(ZONES)
 
 
 @pytest.mark.parametrize(("zone", "freq", "window"), GRID)
-def test_the_built_in_rule_publishes_each_market_s_own_week_on_friday_at_10_brussels(zone, freq, window):
+def test_the_built_in_rule_reads_the_market_s_own_week_never_before_the_brussels_week(zone, freq, window):
+    """On a frame in its market's zone: Helsinki's, Warsaw's and Kolkata's own week, and west of Brussels (Lisbon, Dublin, New
+    York) the Brussels week in the hours that are already Monday there, which only a rule naming the market's week reads exactly."""
     info = InformationSet("12:00", zone)
+    for horizon in range(1, HORIZON + 1):
+        known, skipped, days = known_cells(info, COLUMN, zone, freq, window, horizon)
+        expected = by_hand_cells(zone, freq, days, horizon, "12:00", zone)
+        wrong = np.argwhere((known != expected) & ~skipped)
+        assert not len(wrong), [(days[d], int(p), horizon, bool(known[p, d])) for p, d in wrong[:5]]
+
+
+@pytest.mark.parametrize(("zone", "freq", "window"), GRID)
+def test_a_rule_of_the_data_s_week_publishes_each_market_s_own_week(zone, freq, window):
+    """`week_zone="data"`, the rule before the floor and a rule of yours: each market's own week on a frame in its zone, west of
+    Brussels too."""
+    info = InformationSet("12:00", zone, rules={COLUMN: DATA_WEEK})
     for horizon in range(1, HORIZON + 1):
         known, skipped, days = known_cells(info, COLUMN, zone, freq, window, horizon)
         expected = by_hand(days, known.shape[0], horizon, "12:00", zone)
@@ -166,10 +211,10 @@ def tso_frame(zone: str, freq: str, first: str = "2024-01-13", days: int = 30) -
     return frame
 
 
-def tso_keys(zone: str, freq: str, issue_days=None, horizons=None) -> set:
+def tso_keys(zone: str, freq: str, issue_days=None, horizons=None, info=None, save_dir=None) -> set:
     frame = tso_frame(zone, freq)
     report = (
-        ModelPipeline(information_set=InformationSet("12:00", zone), availability="raise")
+        ModelPipeline(information_set=info or InformationSet("12:00", zone), availability="raise")
         .add_model(NaiveModel([TSO], name="TSO"))
         .run(
             frame,
@@ -177,6 +222,7 @@ def tso_keys(zone: str, freq: str, issue_days=None, horizons=None) -> set:
             freq=freq,
             test=("2024-01-15", "2024-01-28"),
             issue_days=issue_days,
+            save_dir=save_dir,
             **({"horizons": horizons} if horizons else {"horizon": HORIZON}),
         )
     )
@@ -186,37 +232,57 @@ def tso_keys(zone: str, freq: str, issue_days=None, horizons=None) -> set:
     return {(record["run_date"], record["hour"], record["horizon"]) for record in records}
 
 
-def keys_by_hand(zone: str, freq: str, weekdays=None, horizons=range(1, HORIZON + 1)) -> set:
+def keys_by_hand(zone: str, freq: str, floor: str = BRUSSELS) -> set:
+    """The keys whose value is out at the issue: by the built-in rule's week (the later of the market's and `floor`'s), or with
+    `floor=None` the market's own."""
+    days = pd.date_range("2024-01-15", "2024-01-28").date
     out = set()
-    for day in pd.date_range("2024-01-15", "2024-01-28").date:
-        if weekdays is not None and day.weekday() not in weekdays:
-            continue
-        for horizon in horizons:
-            if published(day + datetime.timedelta(days=horizon)) <= issued(day, "12:00", zone):
-                out |= {(day.isoformat(), period, horizon) for period in range(periods_per_day(freq))}
+    for horizon in range(1, HORIZON + 1):
+        known = by_hand_cells(zone, freq, days, horizon, "12:00", zone, floor=floor)
+        out |= {(days[d].isoformat(), int(p), horizon) for p, d in np.argwhere(known)}
     return out
 
 
 @pytest.mark.parametrize(
-    ("zone", "freq"),
+    ("zone", "freq", "brussels"),
     [
-        ("Europe/Helsinki", "1h"),  # the look-ahead: 12 keys of period 0 forecast before the value existed
-        ("Europe/Helsinki", "1D"),
-        ("Europe/Lisbon", "1h"),  # too strict: 14 keys of the last period called unpublished
-        ("Europe/Lisbon", "1D"),
-        ("Europe/Dublin", "1D"),
-        ("Europe/Warsaw", "1h"),
+        # The Brussels week's look-ahead, gone: 12 keys of period 0 forecast before the value existed
+        ("Europe/Helsinki", "1h", 0),
+        ("Europe/Helsinki", "1D", 0),
+        # The Brussels week of the last period: 14 keys called unpublished, as the Brussels week always did
+        ("Europe/Lisbon", "1h", 14),
+        ("Europe/Lisbon", "1D", 14),
+        ("Europe/Dublin", "1D", 14),
+        ("Europe/Warsaw", "1h", 0),
     ],
 )
-def test_a_naive_forecast_of_the_tso_exists_exactly_where_its_value_was_out(zone, freq, single_process):
-    assert tso_keys(zone, freq) == keys_by_hand(zone, freq)
+def test_a_naive_forecast_of_the_tso_exists_exactly_where_its_value_was_out(zone, freq, brussels, single_process):
+    """By the built-in rule a key exists where its week, never earlier than Brussels', is out; by a rule of the data's week
+    (`week_zone="data"`) where the market's own is. West of Brussels the two differ in the last hour of a Sunday."""
+    built_in = tso_keys(zone, freq)
+    assert built_in == keys_by_hand(zone, freq)
+    own = tso_keys(zone, freq, info=InformationSet("12:00", zone, rules={COLUMN: DATA_WEEK}))
+    assert own == keys_by_hand(zone, freq, floor=None)
+    assert built_in <= own and len(own - built_in) == brussels
 
 
-@pytest.mark.parametrize("zone", ["Europe/Lisbon", "Europe/Dublin", "Europe/Helsinki"])
-def test_on_fridays_at_noon_the_whole_next_week_is_out_in_every_zone(zone, single_process):
-    """The study's form: issued on Fridays for D+3 (Monday) to D+9 (Sunday). Lisbon's and Dublin's D+9 used to be unpublished."""
-    keys = tso_keys(zone, "1D", issue_days=["friday"], horizons=range(3, 10))
-    assert keys == {(day, 0, h) for day in ("2024-01-19", "2024-01-26") for h in range(3, 10)}
+@pytest.mark.parametrize(
+    ("zone", "area"), [("Europe/Lisbon", "PT"), ("Europe/Dublin", "IE"), ("Europe/Helsinki", "FI")]
+)
+def test_on_fridays_at_noon_the_whole_next_week_is_out_by_the_market_s_week(zone, area, single_process):
+    """The study's form: issued on Fridays for D+3 (Monday) to D+9 (Sunday). By the source's rule (`with_source_rules`, as a
+    `Workflow` gives it) or one of the data's week every value of next week is out in every zone. The built-in rule, never earlier
+    than the Brussels week, keeps Lisbon's and Dublin's D+9 unpublished: a daily row is read at its last hour, Monday in Brussels."""
+    source = EntsoeSource(area, api_key="test-key", type=["load"])
+    DataPipeline(sources=[source], timezone=zone)
+    week = {(day, 0, h) for day in ("2024-01-19", "2024-01-26") for h in range(3, 10)}
+    for info in (
+        InformationSet("12:00", zone).with_source_rules([source]),
+        InformationSet("12:00", zone, rules={COLUMN: DATA_WEEK}),
+    ):
+        assert tso_keys(zone, "1D", issue_days=["friday"], horizons=range(3, 10), info=info) == week
+    built_in = tso_keys(zone, "1D", issue_days=["friday"], horizons=range(3, 10))
+    assert built_in == (week if zone == "Europe/Helsinki" else {key for key in week if key[2] != 9})
 
 
 def test_the_helsinki_hour_dated_to_the_week_before_is_refused_at_raise():
@@ -232,18 +298,23 @@ def test_the_helsinki_hour_dated_to_the_week_before_is_refused_at_raise():
 @pytest.mark.parametrize("zone", ["Europe/Helsinki", "Europe/Lisbon"])
 def test_newest_targets_of_a_weekly_target_read_the_market_s_week(zone):
     """`newest_target="published"` walks up to the newest target out at the issue: on Thursday 18 January the values up to
-    Sunday 21st (k = 3), and Monday 22nd only after Friday 19th, in every period. The Brussels week gave Helsinki's period 0
-    k = 4 (a look-ahead) and Lisbon's period 23 k = 2."""
+    Sunday 21st (k = 3), and Monday 22nd only after Friday 19th, in every period of Helsinki, where the Brussels week gave period 0
+    k = 4 (a look-ahead). In Lisbon the built-in rule's period 23 is Monday in Brussels, so k = 2 there, as the Brussels week
+    gave it; a rule of the data's week gives k = 3."""
     index = pd.date_range("2023-12-01", periods=24 * 70, freq="h", tz=zone)
     days = list(pd.date_range("2024-01-15", "2024-01-28").date)
-    found = InformationSet("12:00", zone).newest_targets(COLUMN, "1h", index, days, 7)
-    # A weekly value is never out before an older one, so the newest is the last out, capped at horizon - 1.
-    newest = [
-        max(k for k in range(-1, 7) if published(day + datetime.timedelta(days=k)) <= issued(day, "12:00", zone))
-        for day in days
-    ]
-    assert np.array_equal(found, np.tile(newest, (24, 1)))
-    assert found[:, days.index(datetime.date(2024, 1, 18))].tolist() == [3] * 24
+    thursday = days.index(datetime.date(2024, 1, 18))
+    for info, floor in (
+        (InformationSet("12:00", zone), BRUSSELS),
+        (InformationSet("12:00", zone, rules={COLUMN: DATA_WEEK}), None),
+    ):
+        found = info.newest_targets(COLUMN, "1h", index, days, 7)
+        # A weekly value is never out before an older one, so the newest is the last out, capped at horizon - 1.
+        known = np.stack([by_hand_cells(zone, "1h", days, k, "12:00", zone, floor=floor) for k in range(-1, 7)])
+        newest = np.where(known, np.arange(-1, 7)[:, None, None], -1).max(axis=0)
+        assert np.array_equal(found, newest), floor
+        last = 2 if zone == "Europe/Lisbon" and floor else 3
+        assert found[:, thursday].tolist() == [3] * 23 + [last], floor
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +333,7 @@ def test_friday_s_publication_is_10_brussels_whatever_the_data_zone(zone, issue,
         known, skipped, days = known_cells(info, COLUMN, zone, freq, "january", 3)
         on_friday = [day.weekday() == 4 for day in days]
         assert (known[:, on_friday] == out).all(), freq
-        expected = by_hand(days, known.shape[0], 3, issue, zone)
+        expected = by_hand_cells(zone, freq, days, 3, issue, zone)
         assert np.array_equal(known | skipped, expected | skipped), freq
 
 
@@ -278,27 +349,28 @@ def converted_frame(market: str, zone: str, first: str) -> pd.DataFrame:
 
 
 @pytest.mark.parametrize(
-    ("market", "zone", "first"),
+    ("market", "zone", "first", "issue_zone"),
     [
-        (
-            "Europe/Warsaw",
-            "UTC",
-            "2024-01-13",
-        ),  # 14 keys read a value published after the issue when the week was UTC's
-        ("Europe/Warsaw", "UTC", "2024-06-08"),
-        ("Europe/Warsaw", "Etc/GMT-1", "2024-06-08"),  # no warning about the index at all
-        ("Europe/Helsinki", "UTC", "2024-01-13"),
-        ("Europe/Lisbon", "UTC", "2024-06-08"),
+        # 14 keys read a value published after the issue when the week was UTC's
+        ("Europe/Warsaw", "UTC", "2024-01-13", "Europe/Warsaw"),
+        ("Europe/Warsaw", "UTC", "2024-06-08", "Europe/Warsaw"),
+        ("Europe/Warsaw", "Etc/GMT-1", "2024-06-08", "Europe/Warsaw"),  # no warning about the index at all
+        ("Europe/Helsinki", "UTC", "2024-01-13", "Europe/Helsinki"),
+        ("Europe/Lisbon", "UTC", "2024-06-08", "Europe/Lisbon"),
+        # Issued in UTC: the data's week and the issue zone's are both UTC's, and Brussels' week is Warsaw's
+        ("Europe/Warsaw", "UTC", "2024-01-13", "UTC"),
+        ("Europe/Warsaw", "UTC", "2024-06-08", "UTC"),
     ],
 )
-def test_a_frame_behind_its_market_reads_the_market_s_week(market, zone, first, single_process):
+def test_a_frame_behind_its_market_reads_the_market_s_week(market, zone, first, issue_zone, single_process):
     """A frame whose clock is behind the market's holds each A31 value of the market's date: Warsaw's Monday from 23:00Z on
-    Sunday. Read in the data's dates that hour was Sunday's, published a week early. With the issue in the market's zone, the
-    later of the data's week and the issue zone's is the market's: every key exists exactly where its value was out."""
+    Sunday. Read in the data's dates that hour was Sunday's, published a week early. The built-in rule reads the later of the data's
+    week, the issue zone's and Brussels': with the issue in the market's zone, or a market on Brussels' dates, that is the market's
+    week, never earlier than Brussels' (Lisbon's 22:00Z on Sunday is Monday in Brussels). Every key exists exactly there."""
     frame = converted_frame(market, zone, first)
     test = tuple(str((pd.Timestamp(first) + pd.Timedelta(days=d)).date()) for d in (2, 15))
     report = (
-        ModelPipeline(information_set=InformationSet("12:00", market), availability="raise")
+        ModelPipeline(information_set=InformationSet("12:00", issue_zone), availability="raise")
         .add_model(NaiveModel([TSO], name="TSO"))
         .run(frame, target="y", freq="1h", test=test, horizon=HORIZON)
     )
@@ -306,7 +378,7 @@ def test_a_frame_behind_its_market_reads_the_market_s_week(market, zone, first, 
     for record in report.refs["TSO"].iter_records():
         read = datetime.date.fromordinal(int(record["prediction"]))  # the market's date whose value the row holds
         keys[(record["run_date"], record["hour"], record["horizon"])] = read
-        assert published(read) <= issued(record["run_date"], "12:00", market), record
+        assert published(read) <= issued(record["run_date"], "12:00", issue_zone), record
     expected = set()
     for row in frame.index[(frame.index >= pd.Timestamp(test[0], tz=zone))]:
         day = row.tz_localize(None).date()
@@ -314,7 +386,8 @@ def test_a_frame_behind_its_market_reads_the_market_s_week(market, zone, first, 
             break
         for horizon in range(1, HORIZON + 1):
             read = datetime.date.fromordinal(int(frame.loc[row, f"{COLUMN}_d+{horizon}"]))
-            if published(read) <= issued(day, "12:00", market):
+            week = max(read, (row + pd.Timedelta(days=horizon)).tz_convert(BRUSSELS).date())  # no switch in these weeks
+            if published(week) <= issued(day, "12:00", issue_zone):
                 expected.add((day.isoformat(), row.hour, horizon))
     assert set(keys) == expected
 
@@ -439,6 +512,52 @@ def test_a_chain_of_weekly_rules_reads_its_periods_on_the_week_s_dates():
 
 
 # ---------------------------------------------------------------------------
+# The floor: never earlier than the week of the hour's Brussels date
+# ---------------------------------------------------------------------------
+
+FLOOR_WINDOW = ("2025-01-06", "2025-01-26")  # three January weeks
+
+
+def early_on_a_utc_frame(info: InformationSet) -> list:
+    """A Warsaw frame converted to UTC, issued at 12:00 UTC: the cells of `load_forecast_daily_max_d+k`, k = 0 to 7, called known
+    before Friday's 10:00 Brussels publication of the Warsaw week they hold."""
+    first, last = FLOOR_WINDOW
+    index = pd.date_range(
+        (pd.Timestamp(first) - pd.Timedelta(days=3)).tz_localize("Europe/Warsaw"),
+        (pd.Timestamp(last) + pd.Timedelta(days=12)).tz_localize("Europe/Warsaw"),
+        freq="h",
+        inclusive="left",
+    ).tz_convert("UTC")
+    days = pd.date_range(first, last, freq="D")
+    clock = info._issue_clock(days, index, "1h")
+    early = []
+    for k in range(8):
+        name = f"load_forecast_daily_max_d+{k}" if k else "load_forecast_daily_max"
+        found = clock.available(info._resolve_for(name, 60), np.arange(24), 60)
+        for d, day in enumerate(days):
+            for p in range(24):
+                if found[p, d] > clock.issue[d]:
+                    continue
+                local = (day + pd.Timedelta(days=k, hours=p)).tz_localize("UTC").tz_convert("Europe/Warsaw")
+                date = local.tz_localize(None).normalize()
+                friday = date - pd.Timedelta(days=date.weekday() + 3) + pd.Timedelta(hours=10)
+                if friday.tz_localize(BRUSSELS) > (day + pd.Timedelta(hours=12)).tz_localize("UTC"):
+                    early.append((str(day.date()), p, name))
+    return early
+
+
+def test_a31_on_a_utc_frame_issued_in_utc_is_never_read_before_its_friday():
+    """A Warsaw frame converted to UTC, issued at 12:00 UTC: `_data_weeks` reads UTC's dates and the issue zone's, UTC's too, so
+    by the data's week alone (`week_zone="data"`, the built-in rule before the floor) the hour from 23:00Z on Sunday is dated to
+    the week before and `load_forecast_daily_max_d+3`, issued on Thursday, is called known though Friday's publication of its
+    week is a day later (15 cells in three January weeks; a strict xfail in `tests/test_known_issues.py` until this fix). The
+    built-in rule reads Brussels' week too, Warsaw's: none."""
+    assert len(early_on_a_utc_frame(InformationSet("12:00", "UTC", rules={COLUMN: DATA_WEEK}))) == 15
+    early = early_on_a_utc_frame(InformationSet("12:00", "UTC"))
+    assert early == [], f"{len(early)} cells known before their week was published, e.g. {early[:3]}"
+
+
+# ---------------------------------------------------------------------------
 # The parameter
 # ---------------------------------------------------------------------------
 
@@ -457,7 +576,14 @@ def test_week_zone_is_a_weekly_rule_s_and_round_trips():
     assert rule.describe() == "published Friday 10:00 Europe/Brussels for the following week of the data's local dates"
     named = Availability.weekly(week_zone="Europe/Lisbon")
     assert named.describe() == "published Friday 10:00 Europe/Brussels for the following week of Europe/Lisbon dates"
-    assert default_rules()[COLUMN].week_zone == "data"
+    later = Availability.weekly("friday", "10:00", week_zone="later_of_data_and_rule")
+    assert default_rules()[COLUMN].week_zone == later.week_zone  # the built-in A31 rule's
+    assert later.to_dict()["week_zone"] == "later_of_data_and_rule"
+    assert Availability.from_dict(later.to_dict()) == later
+    assert later.describe() == (
+        "published Friday 10:00 Europe/Brussels for the following week of the data's local dates, never before Europe/Brussels "
+        "dates"
+    )
     with pytest.raises(ValueError, match="week_zone"):
         Availability("published", time="10:00", week_zone="data")
     with pytest.raises(ValueError, match="time zone"):
