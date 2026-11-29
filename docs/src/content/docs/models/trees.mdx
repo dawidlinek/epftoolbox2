@@ -84,7 +84,7 @@ settings, then `random_state`, `threads` (and XGBoost's `device`) and `name`; `s
 | `scaler` | scaler spec | `INVARIANT_TARGET` | Keyword-only. The predictors as they are (a tree splits on order) and the target as epftoolbox's Invariant; a pooled fit transforms its targets by `target_transform` whatever this says |
 | `target_transform` | str | `"per_period"` | Keyword-only. How a pooled fit transforms its targets: `"per_period"`, each period's own Invariant; `"pooled"`, one Invariant over every row; `"none"`, the raw target (see [Target transform](#target-transform)). `periods="each"` takes the default alone (its targets go through `scaler`); written to YAML only when set |
 | `newest_target`, `binary_mask` | | `"d-1"`, `None` | Keyword-only, as for every model ([Time and Calendars](/epftoolbox2/model-pipeline/time-and-calendars/)) |
-| `normalise_by`, `bounds`, `zero_when` | | `None` | Keyword-only. A per-row target, as for every model, with either `periods`: a pooled fit divides each row's target by its own period row's scale ([Generation targets](/epftoolbox2/models/common-parameters/#generation-targets)). Not on a `ResidualModel`'s learner in this step |
+| `normalise_by`, `bounds`, `zero_when` | | `None` | Keyword-only. A per-row target, as for every model, with either `periods`: a pooled fit divides each row's target by its own period row's scale ([Generation targets](/epftoolbox2/models/common-parameters/#generation-targets)). Not on a `ResidualModel`'s learner |
 
 `LightGBMModel` (`name="lgbm"`), LightGBM's
 [`LGBMRegressor`](https://lightgbm.readthedocs.io/en/stable/pythonapi/lightgbm.LGBMRegressor.html) with `deterministic=True` and

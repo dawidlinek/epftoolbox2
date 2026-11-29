@@ -73,7 +73,7 @@ with the research's defaults (`ztree.py`):
 | `scaler` | scaler spec | `INVARIANT_TARGET` | Keyword-only. The predictors as they are and the target as epftoolbox's Invariant (`{"name": "asinh", "params": {"apply_to": "target", "standardise": False}}`); a pooled fit transforms its targets by `target_transform` whatever this says |
 | `target_transform` | str | `"per_period"` | Keyword-only. How a pooled fit transforms its targets: `"per_period"`, each period's own Invariant (the research's); `"pooled"`, one Invariant over every row; `"none"`, the raw target, which the estimator fits as it is and whose prediction is the forecast. `periods="each"` takes the default alone. Written to YAML only when set; recorded in the manifest and compared on resume ([Target transform](/epftoolbox2/models/trees/#target-transform)) |
 | `newest_target`, `binary_mask` | | `"d-1"`, `None` | Keyword-only, as for every model ([Time and Calendars](/epftoolbox2/model-pipeline/time-and-calendars/)) |
-| `normalise_by`, `bounds`, `zero_when` | | `None` | Keyword-only. A per-row target, as for every model, with either `periods`: a pooled fit divides each row's target by its own period row's scale ([Generation targets](/epftoolbox2/models/common-parameters/#generation-targets)). They aren't supported on a `ResidualModel` in this step, on itself or on its learner |
+| `normalise_by`, `bounds`, `zero_when` | | `None` | Keyword-only. A per-row target, as for every model, with either `periods`: a pooled fit divides each row's target by its own period row's scale ([Generation targets](/epftoolbox2/models/common-parameters/#generation-targets)). They aren't supported on a `ResidualModel`, on itself or on its learner |
 
 ## What a run does
 

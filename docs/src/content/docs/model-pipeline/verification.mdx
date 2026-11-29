@@ -189,7 +189,7 @@ given a batch of issue days, can break either. Two checks test that:
   `inconclusive`. A late value a [predictor function](/epftoolbox2/model-pipeline/predictor-functions/#the-issue-time-check)
   reads is a `leak` whatever the noise: seeing it needs no comparison of forecasts. Verify a nondeterministic model on the CPU or
   with its deterministic settings. One draw the rerun can't see: a model that first imports torch inside a worker starts from
-  torch's fixed default seed in both runs, so its draws agree; seed it from `random_state` (step 6's torch families do).
+  torch's fixed default seed in both runs, so its draws agree; seed it from `random_state` (the library's torch families do).
 - **Co-batch.** The model names the other items of the call that predicts the issue day's forecasts (the other days of its
   refit block, the other days of its batch). The probe and the control run once more, over runs widened to cover those days, so
   that the call holds them, and only the issue day's forecasts are compared. The perturbation is the probe's: every value not

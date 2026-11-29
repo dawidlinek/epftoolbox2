@@ -60,7 +60,7 @@ model's curve, whatever went wrong with the others.
 
 ### The day after a spring switch
 
-A whole day from one member is decision 10's choice, and it has a cost after a spring switch. Issued on the Monday after it, the
+A whole day from one member is what `per="day"` does, and it has a cost after a spring switch. Issued on the Monday after it, the
 02:00 key of the target day is planned, but a model reading `price_d-1` reads 02:00 of the switch day for it, which the clock
 skips: that key is a `missing_test_predictors` skip, and with `per="day"` the model gives up the whole day. A rung below it that
 reads `price_d-1` too gives up the same day, so the day is `member_missing`; `price_d-7` does the same seven days later. To keep

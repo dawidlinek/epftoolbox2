@@ -167,7 +167,7 @@ rule are recorded as the model's: a resume with another of them refuses. The bas
 the manifest, perturbed by `verify`), never a regressor unless the learner lists it. A record doesn't carry the base's value (unlike
 a `ResidualModel`'s `base_prediction`): the hourly model's own records hold it, and `prediction` less it is the learner's part.
 
-## Not in this step
+## Not supported
 
 An engine group (`ModelPipeline(engine="on")` runs it on its own), `PooledModel` over zones, a per-row target (`normalise_by`,
 `bounds`, `zero_when`) on the model or its learner, learners of day units, sequence models, `TorchModel` and predictor functions.
