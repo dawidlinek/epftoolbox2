@@ -9,6 +9,16 @@ Notes for changes that need something from you. The full list of changes of a re
 
 ### Breaking changes
 
+- **A one-off holiday is known only from its announcement.** With a `CalendarSource` among the sources of the information set
+  (`with_source_rules`, which `Workflow` applies), the holiday columns (`is_holiday`, `holiday_name`, `holiday_*`) were `static`, so
+  `is_holiday_d+7` issued on 2018-11-05 read Poland's 2018-11-12 (act of 2018-11-07) and `is_holiday_d+10` issued on 2022-09-09 the
+  UK's 2022-09-19 (announced 2022-09-10) as known. They are now a rule over time: each one-off day of the `holidays` package from
+  2015 is known from the end of its announcement date (the table, with its sources, is in
+  `epftoolbox2/data/sources/_one_off_holidays.py`; a day without an established date, or one a newer `holidays` release adds, counts
+  as known on the day itself). Regular holidays and every value of the data are unchanged. A model that reads such a day too far
+  ahead is now reported late; the check also warns that, under a rule over time, only the issue day's row is judged unless
+  `training_rows` is passed (a model run passes it). See [CalendarSource](/epftoolbox2/data-sources/calendar/#one-off-holidays).
+
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E
   for the EXAA auction (A44, classificationSequence position 2) of `DE_AT_LU` on 2018-01-15 and 2018-07-15 and got "No matching data
   found", while `AT` and `DE_LU` return it. Drop `price_exaa` for Germany before 2018-10-01.
