@@ -1,6 +1,8 @@
 import ast
 import inspect
 import linecache
+import re
+import warnings
 from typing import Callable, Optional, Union
 
 import numpy as np
@@ -39,7 +41,12 @@ class LambdaTransformer(Transformer):
     resamples, filters or reorders rows raises `ValueError` instead of silently changing what runs after it.
 
     Nothing here understands look-ahead. Same-row arithmetic (`"load_forecast - wind_forecast"`) only
-    combines values already on that row, so it is safe. `df[c].shift(-1)`, `.bfill()`, a rolling window that
+    combines values already on that row, so it adds no look-ahead of its own. But the information set judges a column
+    by its name's rule, and a new column has none (it is refused until you give it one), while a column this
+    transformer OVERWRITES keeps its old rule: `load_forecast - generation_solar_forecast` written over
+    `load_forecast` is judged as the day-ahead load forecast, though it holds the solar forecast, published later.
+    So an expression that overwrites an existing column while reading another one warns; give the result a new name
+    and a rule. `df[c].shift(-1)`, `.bfill()`, a rolling window that
     reaches past the current row, or normalising with a whole-sample statistic (mean/std/min/max of the
     entire column, computed once over the loaded range) all pull in values a forecast issued on that row's
     day would not yet have. Writing a leak-free expression is your responsibility; see the docs page.
@@ -100,9 +107,14 @@ class LambdaTransformer(Transformer):
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
         if self._func is not None:
             result = self._func(df)
+            if isinstance(result, pd.DataFrame):
+                changed = [c for c in df.columns if c in result.columns and _changed(df[c], result[c])]
+                _warn_overwrite(changed, _names_read(self._func, df.columns), "func")
         else:
             result = df.copy()
             for name, expr in self._exprs.items():
+                if name in result.columns:
+                    _warn_overwrite([name], _names_read(expr, result.columns), f"columns[{name!r}]")
                 result[name] = expr(result) if callable(expr) else result.eval(expr)
 
         if not isinstance(result, pd.DataFrame) or not result.index.equals(df.index):
@@ -115,6 +127,56 @@ class LambdaTransformer(Transformer):
 
 
 _NAMESPACE = {"pd": pd, "np": np}
+
+
+def _changed(before: pd.Series, after: pd.Series) -> bool:
+    """Whether a column's values differ (NaN equal to NaN)."""
+    if not before.index.equals(after.index):
+        return True
+    try:
+        return not before.equals(after)
+    except Exception:
+        return True
+
+
+def _names_read(expr, columns) -> set:
+    """The columns an expression names: identifiers and backticked names of an `eval` string, string constants and attribute
+    names of a function's code (`df["x"]`, `df.x`). What it reads by a computed name is not seen."""
+    columns = set(columns)
+    if isinstance(expr, str):
+        quoted = re.findall(r"`([^`]+)`", expr)
+        rest = re.sub(r"`[^`]+`", " ", expr)
+        return (set(quoted) | set(re.findall(r"[A-Za-z_]\w*", rest))) & columns
+    found, todo = set(), [getattr(expr, "__code__", None)]
+    while todo:
+        code = todo.pop()
+        if code is None:
+            continue
+        found |= set(code.co_names)
+        for const in code.co_consts:
+            if isinstance(const, str):
+                found.add(const)
+            elif isinstance(const, tuple):
+                found |= {c for c in const if isinstance(c, str)}
+            elif hasattr(const, "co_code"):
+                todo.append(const)
+    return found & columns
+
+
+def _warn_overwrite(overwritten, read, where: str) -> None:
+    """Warn when an expression replaces an existing column while reading another one: the information set keeps the
+    replaced column's rule, which says nothing about the other column's."""
+    for name in overwritten:
+        others = sorted(read - {name})
+        if others:
+            warnings.warn(
+                f"LambdaTransformer {where} overwrites the existing column {name!r} from {others}. The information set "
+                f"still judges {name!r} by its own rule, as if it held nothing from {others}, which may be published "
+                f"later: a forecast can read it before it was known. Write the result to a new column and give that "
+                f"column a rule (InformationSet(rules={{...}})), or give the later column's rule to {name!r}.",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 def _is_lambda_text(text: str) -> bool:
