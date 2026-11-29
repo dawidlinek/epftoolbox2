@@ -935,6 +935,79 @@ def _built_in_rules() -> Dict[str, Availability]:
     return rules
 
 
+# A regular holiday is known years ahead; the one-off days of the `holidays` package are not (see
+# `data/sources/_one_off_holidays.py`). A calendar's holiday columns get a rule over time: each one-off day is published on its
+# announcement date, every other day stays "known in advance" in the sense that the rule says it was out 10 years before.
+_ADVANCE_DAYS = 3650
+
+
+def _calendar_holiday_rule(zone: str, announced: Dict[str, Optional[str]]) -> RuleChain:
+    """The rule of a calendar's holiday columns over time: `announced` maps each one-off date (ISO) to the date it became
+    public, or None for "known only on the day itself". A one-off is known from the end of its announcement date; each other
+    day is read as published `_ADVANCE_DAYS` before, in the same zone, so no day falls between two rules' zones."""
+    advance = Availability.published(
+        "00:00", _ADVANCE_DAYS, timezone=zone, note="calendar (CalendarSource): a regular holiday, known years ahead"
+    )
+    rules: List[Availability] = []
+    previous: Optional[pd.Timestamp] = None
+    for iso in sorted(announced):
+        day = pd.Timestamp(iso)
+        if previous is None:
+            rules.append(advance.during(valid_until=(day - pd.Timedelta(days=1)).date()))
+        elif day - previous > pd.Timedelta(days=1):
+            rules.append(
+                advance.during(
+                    valid_from=(previous + pd.Timedelta(days=1)).date(), valid_until=(day - pd.Timedelta(days=1)).date()
+                )
+            )
+        when = announced[iso]
+        if when is None:
+            one = Availability.published(
+                "00:00",
+                0,
+                timezone=zone,
+                note="calendar (CalendarSource): a one-off holiday with no announcement date established, known on the day",
+            )
+        else:
+            one = Availability.published(
+                "23:59",
+                (day - pd.Timestamp(when)).days,
+                timezone=zone,
+                note=f"calendar (CalendarSource): a one-off holiday, announced {when}, known from the end of that day",
+            )
+        rules.append(one.during(day.date(), day.date()))
+        previous = day
+    rules.append(advance.during(valid_from=(previous + pd.Timedelta(days=1)).date()))
+    return RuleChain(tuple(rules))
+
+
+def _calendar_rules(sources: Iterable[Any]) -> Dict[str, Rule]:
+    """The holiday columns' rules of the CalendarSources among `sources` that have a one-off holiday (the others keep the
+    built-in static rule, which is exact for them)."""
+    from .data.sources._one_off_holidays import announcements
+    from .data.sources.calendar import CalendarSource
+
+    merged: Dict[str, Tuple[str, Dict[str, Optional[str]]]] = {}
+    for source in sources:
+        if not isinstance(source, CalendarSource) or not source.holidays:
+            continue
+        found = announcements(source.country, source.region, source._holiday_calendar)
+        if not found:
+            continue
+        prefix = getattr(source, "prefix", "") or ""
+        zone, known = merged.setdefault(prefix, (source.market_timezone, {}))
+        for iso, when in found.items():
+            # Two calendars under one prefix: the later announcement counts, and "none" is the latest of all.
+            if iso not in known or when is None or (known[iso] is not None and when > known[iso]):
+                known[iso] = when
+    rules: Dict[str, Rule] = {}
+    for prefix, (zone, known) in merged.items():
+        chain = _calendar_holiday_rule(zone, known)
+        for name in ("is_holiday", "holiday_name", "holiday_*"):
+            rules[f"{prefix}{name}"] = chain
+    return rules
+
+
 def _capacity_rule(zone: str) -> Availability:
     """`_CAPACITY` with its dates and its 00:00 in `zone`, the market's."""
     return replace(_CAPACITY, timezone=zone)
@@ -1034,6 +1107,7 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
                 rules[f"{prefix}{name}"] = Availability.published(
                     "10:00", 1, timezone=zone, note="day-ahead forecast of the benchmark files, available on d-1"
                 )
+    rules.update(_calendar_rules(sources))
     return rules
 
 

@@ -1,0 +1,141 @@
+"""One-off holidays (a state funeral, a centenary, a bridge day a decree makes a day off) are known only from their
+announcement; regular holidays stay known in advance. Reproducer of the audit: PL 2018-11-12 (act of 2018-11-07) and GB
+2022-09-19 (announced 2022-09-10) read as known by `is_holiday_d+7` issued before."""
+
+import logging
+
+import holidays
+import pandas as pd
+import pytest
+
+import epftoolbox2.data.sources._one_off_holidays as one_off
+from epftoolbox2.data.sources.calendar import COUNTRY_DATA, CalendarSource
+from epftoolbox2.information_set import InformationSet, source_rules
+
+
+pytestmark = pytest.mark.filterwarnings("ignore:The rules of .* change over time")
+
+
+def late(country, zone, issue, horizon, frame_zone=None, region=None, start="2014-12-01", end="2019-03-01"):
+    """Whether `is_holiday_d+horizon` issued on `issue` is read as known too late, under the rules of a CalendarSource."""
+    source = CalendarSource(country=country, region=region, holidays="binary", timezone=zone)
+    info = InformationSet("11:45", frame_zone or zone).with_source_rules([source])
+    index = pd.date_range(start, end, freq="1h", tz=frame_zone or zone)
+    violations, unknown = info.violations(
+        {(12, horizon): [f"is_holiday_d+{horizon}"]}, "price", "1h", index, issue, issue, check_target=False
+    )
+    assert not unknown
+    return bool(violations)
+
+
+@pytest.mark.parametrize(
+    "issue, horizon, expected",
+    [
+        ("2018-11-05", 7, True),  # the audit's case: the law is of 2018-11-07
+        ("2018-11-06", 6, True),
+        ("2018-11-07", 5, True),  # known from the end of the day of the act, not at 11:45 of it
+        ("2018-11-08", 4, False),
+        ("2018-11-05", 6, False),  # reads 2018-11-11, a Sunday: no one-off in it
+    ],
+)
+def test_polish_independence_day_2018(issue, horizon, expected):
+    assert late("PL", "Europe/Warsaw", issue, horizon) is expected
+
+
+@pytest.mark.parametrize(
+    "issue, horizon, expected", [("2022-09-09", 10, True), ("2022-09-10", 9, True), ("2022-09-11", 8, False)]
+)
+def test_state_funeral_2022(issue, horizon, expected):
+    assert late("GB", "Europe/London", issue, horizon, start="2022-08-01", end="2022-10-30") is expected
+
+
+def test_regular_holiday_stays_known_in_advance():
+    # 2019-11-11 is a regular holiday: known at any horizon, in any zone of the frame.
+    assert not late("PL", "Europe/Warsaw", "2019-11-04", 7, start="2019-10-01", end="2019-12-31")
+    assert not late("PL", "Europe/Warsaw", "2019-01-01", 100, start="2018-12-01", end="2019-12-31")
+
+
+def test_regular_holiday_of_the_one_off_year_is_still_known_in_advance():
+    # 2018-11-01 (All Saints) and 2018-12-25 sit in the same year as the one-off.
+    assert not late("PL", "Europe/Warsaw", "2018-10-01", 31, start="2018-09-01", end="2018-12-31")
+    assert not late("PL", "Europe/Warsaw", "2018-12-01", 24, start="2018-09-01", end="2018-12-31")
+
+
+def test_the_hours_around_the_day_in_a_utc_frame_are_not_unknown():
+    # A UTC frame: local 2018-11-13 00:00 is 2018-11-12 23:00 UTC. No hour of the days around the one-off is "never known".
+    for issue, horizon in (("2018-11-10", 3), ("2018-11-11", 2), ("2018-11-12", 1), ("2018-11-12", 0)):
+        assert not late("PL", "Europe/Warsaw", issue, horizon, frame_zone="UTC", start="2018-10-01", end="2018-12-31")
+
+
+def test_the_chain_leaves_values_of_the_calendar_unchanged():
+    source = CalendarSource(country="PL", holidays="binary", timezone="Europe/Warsaw")
+    a = source.fetch(pd.Timestamp("2018-11-01", tz="UTC"), pd.Timestamp("2018-11-20", tz="UTC"))
+    source_rules([source])
+    b = source.fetch(pd.Timestamp("2018-11-01", tz="UTC"), pd.Timestamp("2018-11-20", tz="UTC"))
+    pd.testing.assert_frame_equal(a, b)
+
+
+def test_a_country_without_one_off_days_keeps_the_static_rule():
+    assert "is_holiday" not in source_rules([CalendarSource(country="FR", holidays="binary")])
+
+
+def test_prefixed_calendar_columns_get_the_rule():
+    source = CalendarSource(country="PL", holidays="onehot", prefix="pl_", timezone="Europe/Warsaw")
+    rules = source_rules([source])
+    assert {"pl_is_holiday", "pl_holiday_name", "pl_holiday_*"} <= set(rules)
+    for name in ("pl_is_holiday", "pl_holiday_name", "pl_holiday_*"):
+        assert "2018-11-12 to 2018-11-12" in rules[name].describe()
+    assert rules["pl_weekday_name"].describe() == "known in advance"
+
+
+def test_a_region_only_has_its_own_one_off_days():
+    # Berlin's 2020-05-08 is no holiday elsewhere in Germany.
+    assert source_rules([CalendarSource(country="DE", region="BY", holidays="binary")])  # 2017-10-31 is nationwide
+    berlin = source_rules([CalendarSource(country="DE", region="BE", holidays="binary")])["is_holiday"]
+    bavaria = source_rules([CalendarSource(country="DE", region="BY", holidays="binary")])["is_holiday"]
+    assert "2020-05-08" in berlin.describe()
+    assert "2020-05-08" not in bavaria.describe()
+
+
+def test_a_day_with_no_established_announcement_is_known_on_the_day_itself():
+    # Bulgaria 2015-03-02: the gazette date was not established.
+    assert late("BG", "Europe/Sofia", "2015-03-01", 1, start="2015-02-01", end="2015-04-01")
+    assert not late("BG", "Europe/Sofia", "2015-03-02", 0, start="2015-02-01", end="2015-04-01")
+
+
+def test_a_day_the_table_lacks_warns_and_is_known_on_the_day_itself(monkeypatch, caplog):
+    monkeypatch.delitem(one_off.ANNOUNCED, ("PL", None, "2018-11-12"))
+    monkeypatch.setattr(one_off, "_warned", set())
+    monkeypatch.setattr(one_off.logger, "propagate", True)
+    with caplog.at_level(logging.WARNING):
+        assert late("PL", "Europe/Warsaw", "2018-11-09", 3)
+        assert not late("PL", "Europe/Warsaw", "2018-11-12", 0)
+    assert any("2018-11-12" in r.getMessage() and "no announcement date" in r.getMessage() for r in caplog.records)
+
+
+def _subdivisions(country):
+    return [None, *sorted(type(holidays.country_holidays(country)).subdivisions)]
+
+
+def test_every_one_off_day_of_the_installed_package_is_in_the_table():
+    """A release of `holidays` that adds a one-off day fails here (the rule still falls back, with a warning): add its
+    announcement date to `ANNOUNCED`, or None with the reason."""
+    missing = []
+    for country in COUNTRY_DATA:
+        for region in _subdivisions(country):
+            source = CalendarSource(country=country, region=region, holidays="binary")
+            found = one_off.announcements(country, region, source._holiday_calendar)
+            for iso in found:
+                if (country, region, iso) not in one_off.ANNOUNCED and (country, None, iso) not in one_off.ANNOUNCED:
+                    missing.append((country, region, iso))
+    assert not missing
+
+
+def test_every_table_entry_is_a_day_of_the_package():
+    """No entry for a date the package no longer lists (a stale source row)."""
+    listed = set()
+    for country in COUNTRY_DATA:
+        for region in _subdivisions(country):
+            source = CalendarSource(country=country, region=region, holidays="binary")
+            listed |= {(country, iso) for iso in one_off.announcements(country, region, source._holiday_calendar)}
+    assert {(c, iso) for (c, _, iso) in one_off.ANNOUNCED} <= listed
