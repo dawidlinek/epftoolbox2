@@ -27,9 +27,14 @@ class ImputeTransformer(Transformer):
 
     Interpolation, backward fill and any other method that could use a later value are refused.
 
-    A value is only ever filled between two real observations of its own column: nothing is invented
-    before the column's first observed value, and nothing after its last one, since the rows after it may
-    simply not have happened yet.
+    Whether a cell is filled depends only on the cells up to it, never on a later one: a frame cut at any
+    instant gives, for every row up to it, the values and flags the whole frame gives (a backtest frame and
+    the live frame of the same pipeline agree). So nothing is invented before the column's first observed
+    value, a gap is filled from the last real value before it (within `limit`, if given), and a gap that
+    runs to the end of the frame is filled like any other: it is not known to be followed by a real value.
+    Without a `limit` that repeats the last real value over every later row of the frame, including rows
+    that have not happened yet in a live frame; give a `limit` for a column whose rows may run ahead of
+    its data (the default fills every gap, however long).
 
     Args:
         columns: Column name(s) to impute. Required.
@@ -150,17 +155,16 @@ def _limit_error(limit) -> ValueError:
 
 
 def _fillable_mask(s: pd.Series, limit) -> tuple[pd.Series, bool]:
-    """Rows eligible to be filled: not before the column's first value, not after its last, and within
-    `limit` of the last real value seen before the row's own gap started."""
+    """Rows eligible to be filled: not before the column's first value, and within `limit` of the last real value seen
+    before the row's own gap started. Only values up to a row decide whether it is eligible, so a trailing gap (no real
+    value after it in the frame) is eligible like any other: whether a cell is filled never depends on a later row."""
     valid = s.notna()
     if not valid.any():
         return pd.Series(False, index=s.index), False
 
     positions = np.arange(len(s))
-    last_valid_pos = positions[valid.to_numpy()][-1]
     anchor_pos = pd.Series(np.where(valid.to_numpy(), positions, np.nan), index=s.index).ffill()
     has_anchor = anchor_pos.notna()
-    within_series = pd.Series(positions <= last_valid_pos, index=s.index)
 
     if limit is None:
         within_limit = pd.Series(True, index=s.index)
@@ -172,7 +176,7 @@ def _fillable_mask(s: pd.Series, limit) -> tuple[pd.Series, bool]:
         run_len = positions - anchor_pos.to_numpy()
         within_limit = pd.Series(run_len <= limit, index=s.index)
 
-    return has_anchor & within_limit & within_series, True
+    return has_anchor & within_limit, True
 
 
 def _seasonal_fill(s: pd.Series, step_days: int) -> pd.Series:

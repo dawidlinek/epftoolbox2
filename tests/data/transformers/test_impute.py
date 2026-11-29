@@ -67,11 +67,23 @@ class TestForwardFill:
         out = ImputeTransformer(columns="price", limit=None).transform(hourly([1, NAN, NAN, NAN, 5]))
         assert_same(out["price"], [1, 1, 1, 1, 5])
 
-    def test_nothing_before_the_first_or_after_the_last_value(self):
-        """Filling the tail would invent actuals for rows that are still in the future."""
+    def test_nothing_before_the_first_value(self):
+        out = ImputeTransformer(columns="price", limit=None).transform(hourly([NAN, NAN, 1, NAN, 3]))
+        assert_same(out["price"], [NAN, NAN, 1, 1, 3])
+        assert out["price_imputed"].tolist() == [0, 0, 0, 1, 0]
+
+    def test_a_trailing_gap_is_filled_like_any_other(self):
+        """Whether a cell is filled never depends on a later row: a gap with no real value after it is not special."""
         out = ImputeTransformer(columns="price", limit=None).transform(hourly([NAN, 1, NAN, 3, NAN, NAN]))
-        assert_same(out["price"], [NAN, 1, 1, 3, NAN, NAN])
-        assert out["price_imputed"].tolist() == [0, 0, 1, 0, 0, 0]
+        assert_same(out["price"], [NAN, 1, 1, 3, 3, 3])
+        assert out["price_imputed"].tolist() == [0, 0, 1, 0, 1, 1]
+
+    def test_a_trailing_gap_is_filled_up_to_the_limit(self):
+        rows = ImputeTransformer(columns="price", limit=2).transform(hourly([1, NAN, NAN, NAN, NAN]))
+        assert_same(rows["price"], [1, 1, 1, NAN, NAN])
+        duration = ImputeTransformer(columns="price", limit="3h").transform(hourly([1, NAN, NAN, NAN, NAN]))
+        assert_same(duration["price"], [1, 1, 1, 1, NAN])
+        assert duration["price_imputed"].tolist() == [0, 1, 1, 1, 0]
 
     def test_other_columns_untouched(self):
         df = hourly([1, NAN, 3])
@@ -203,7 +215,7 @@ class TestFlagsAndSuffix:
         finally:
             logger.removeHandler(handler)
         messages = [r.getMessage() for r in records]
-        assert any("price" in m and "1 value(s) imputed" in m and "2 still missing" in m for m in messages)
+        assert any("price" in m and "2 value(s) imputed" in m and "1 still missing" in m for m in messages)
         assert any("load" in m and "1 value(s) imputed" in m and "1 still missing" in m for m in messages)
 
 
@@ -261,3 +273,60 @@ def test_yaml_round_trip(tmp_path):
         False,
         "_f",
     )
+
+
+class TestNoLookAhead:
+    """A cell's value and flag are decided by the cells up to it: impute(full)[t] == impute(full[:t])[t] for every t."""
+
+    @staticmethod
+    def frame(seed: int, tz: str, start: str, periods: int, freq: str, share: float) -> pd.DataFrame:
+        rng = np.random.default_rng(seed)
+        index = pd.date_range(start, periods=periods, freq=freq, tz=tz)
+        values = rng.normal(50, 10, periods)
+        gap = rng.random(periods) < share
+        # runs of missing cells, some leading, some at the end, a long one in the middle
+        gap[: int(rng.integers(0, 5))] = True
+        gap[periods - int(rng.integers(0, 40)) :] = True
+        mid = int(rng.integers(periods // 3, periods // 2))
+        gap[mid : mid + 60] = True
+        values[gap] = np.nan
+        return pd.DataFrame({"x": values}, index=index)
+
+    @pytest.mark.parametrize("method", ["ffill", "previous_day", "previous_week"])
+    @pytest.mark.parametrize("limit", [None, 1, 5, "3h", "1D", "2D"])
+    @pytest.mark.parametrize(
+        "tz, start, freq",
+        [
+            ("Europe/Warsaw", "2024-03-29", "1h"),  # the spring switch of 2024 inside the frame
+            ("Europe/Warsaw", "2024-10-25", "1h"),  # the autumn switch
+            ("UTC", "2024-01-01", "15min"),
+        ],
+    )
+    def test_a_frame_cut_at_any_row_agrees_with_the_whole_frame(self, method, limit, tz, start, freq):
+        df = self.frame(3, tz, start, 24 * 14 if freq == "1h" else 96 * 4, freq, 0.15)
+        transformer = ImputeTransformer(columns="x", method=method, limit=limit)
+        full = transformer.transform(df)
+        for i in range(0, len(df), 5):
+            cut = transformer.transform(df.iloc[: i + 1])
+            pd.testing.assert_frame_equal(cut.iloc[[i]], full.iloc[[i]], check_exact=True)
+        # and the last row of every cut, at every row of a short stretch around a gap
+        mid = len(df) // 2
+        for i in range(mid, mid + 12):
+            pd.testing.assert_frame_equal(
+                transformer.transform(df.iloc[: i + 1]).iloc[[i]], full.iloc[[i]], check_exact=True
+            )
+
+    def test_the_outage_from_the_audit(self):
+        """A gap from D-1 22:00 to D 13:00 is filled the same way in a frame that ends after it and in one cut at the 11:45
+        issue time (the cut frame used to leave D-1 22:00 and 23:00 empty while the whole frame filled them)."""
+        index = pd.date_range("2024-02-01", "2024-02-12", freq="1h", tz=TZ, inclusive="left")
+        df = pd.DataFrame({"load_actual": np.arange(len(index), dtype=float)}, index=index)
+        gap = (index >= pd.Timestamp("2024-02-07 22:00", tz=TZ)) & (index < pd.Timestamp("2024-02-08 13:00", tz=TZ))
+        df.loc[gap, "load_actual"] = np.nan
+        transformer = ImputeTransformer(columns="load_actual", method="ffill", limit="1D")
+        issue = pd.Timestamp("2024-02-08 11:45", tz=TZ)
+        whole, live = transformer.transform(df), transformer.transform(df[df.index < issue])
+        both = live.index
+        pd.testing.assert_frame_equal(whole.loc[both], live, check_exact=True)
+        assert live.loc["2024-02-07 22:00":"2024-02-07 23:00", "load_actual"].notna().all()
+        assert live["load_actual_imputed"].loc["2024-02-07 22:00":"2024-02-08 11:00"].eq(1).all()
