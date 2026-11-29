@@ -195,6 +195,11 @@ Set a model's `scaler` parameter to `"asinh"`, `"mlog"`, `"poly"` or `"npit"` to
 | `test` | tuple | `None` | Test period `(start, end)`, the same as `test_start` and `test_end`; giving both raises |
 | `horizons` | sequence | `None` | Only these horizons, e.g. `[1, 3, 7]` or `range(3, 10)`, in place of `horizon`; giving both raises. See [Some horizons only](/epftoolbox2/model-pipeline/time-and-calendars/#some-horizons-only) |
 | `issue_days` | sequence | `None` | Forecast only on these weekdays, e.g. `["friday"]` (names in any case; all seven, or `None`, are every day). Training is untouched. See [Some weekdays only](/epftoolbox2/model-pipeline/time-and-calendars/#some-weekdays-only) |
+| `allow_manifest_mismatch` | bool | `False` | Resume into `save_dir` even if its manifest disagrees with this run's configuration (overwrites the manifest); otherwise `ManifestMismatchError` |
+| `require_manifest` | bool | `False` | Refuse results in `save_dir` that have no manifest, instead of accepting them with a warning |
+| `save_format` | str | `"jsonl"` | `"parquet"` writes each model's results as a directory of Parquet parts. See [Parquet results](/epftoolbox2/model-pipeline/caching/#parquet-results) |
+| `save_coefficients` | bool | `True` | `False` writes each record's `coefficients` as `[]`; the manifest records it and a resume with the other setting raises |
+| `validation_every` | int | `1` | Issue on every k-th day of a fixed `validation=(start, end)` window alone; the test window is never thinned. See [Fewer validation days](/epftoolbox2/model-pipeline/hyperparameter-search/#fewer-validation-days-validation_every) |
 
 Model names must be unique: they name the result files in `save_dir`.
 
