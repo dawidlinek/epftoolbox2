@@ -25,8 +25,9 @@ HORIZONS = (1, 2, 3)
 
 def make_records(seed: int, skip_every: int = 0) -> list[dict]:
     """Records of one model whose errors span eleven orders of magnitude (1e-3 to 1e8), so that the order in which
-    they are summed shows in the last bits of any mean."""
+    they are summed shows in the last bits of any mean. The actuals are the study's, the same for every model."""
     rng = np.random.default_rng(seed)
+    noise = np.random.default_rng(0).normal(0, 3, (len(RUN_DATES) + max(HORIZONS), 24))  # per target day and hour
     records = []
     for day_in_test, run_date in enumerate(RUN_DATES):
         for horizon in HORIZONS:
@@ -34,7 +35,7 @@ def make_records(seed: int, skip_every: int = 0) -> list[dict]:
                 n = (day_in_test * len(HORIZONS) + horizon - 1) * 24 + hour
                 if skip_every and n % skip_every == 0:
                     continue
-                actual = float(50 + 10 * np.sin(hour / 24 * 2 * np.pi) + rng.normal(0, 3))
+                actual = float(50 + 10 * np.sin(hour / 24 * 2 * np.pi) + noise[day_in_test + horizon - 1, hour])
                 error = float(rng.choice([-1, 1]) * 10 ** rng.uniform(-3, 8))
                 records.append(
                     {
