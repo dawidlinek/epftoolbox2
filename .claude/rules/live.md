@@ -89,7 +89,8 @@ a week; `tests/pipelines/test_forecast_issue.py` per list kind, refit and engine
   of a day whose function switches on EXAA lost its first rung.
 - **The refresh range** (`data_span`): from the oldest row a fit of the day reads (an older stored fit's `previous_cap` included),
   less the horizon, the transformers' summed `lookback_days()` and 31 days, to the last target day. The week's is 125 days.
-- **Input-quality days** (`monitor`, `quality.json`) count missing or imputed cells and sources that failed or timed out, nothing
+- **Input-quality days** (`monitor`, `quality.json`) count missing or imputed cells (an imputed one is both: `missing` and
+  `last_valid` are of the input's own values, never filled ones) and sources that failed or timed out, nothing
   else (Dawid, 2026-11-17): an implausible value is the checks' (`checks.json`, `check_failed`, `check_failed_days`).
 - **The cache never holds the last two days** before the time it was written: `on_failure="cache"` gives settled rows only, so
   during an outage recent cells are missing, and the ladder decides (Saturday: naive serves). A refresh that runs out of its

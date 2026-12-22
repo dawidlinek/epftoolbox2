@@ -37,6 +37,7 @@ import numpy as np
 import pandas as pd
 
 from ._date_utils import daily_anchor, zone_name
+from ._imputed import without_filled_tail
 from ._native_periods import NativePeriods, native_periods_of
 from .data.transformers.daily_stats import STATS as _DAY_STATS
 from .data.transformers.dst_normalize import WALL_CLOCK_ATTR
@@ -3305,6 +3306,8 @@ def leakage_probe(
             "newest_target='published' may train on where its rule says the value is known by the issue time: for such a "
             "model the target's rule is the boundary, and the probe perturbs what it calls unknown. Leave it False."
         )
+    if rebuild is None:
+        data = without_filled_tail(data, target)  # before the noise, which would otherwise land on cells no run reads
     target_from_issue = target if check_target_boundary else None
     flags = [] if flip else _flags_of(model, horizon)
     columns = _without(columns, data, flags)
@@ -3378,6 +3381,7 @@ def _issue_day_forecasts(
     returned: a unit fits once for every issue day of its block, so a fit that read one of the later days would show only in a
     run that has them, never in a run of one day. The reads are `run_day`'s, from a plan of that day alone.
     """
+    frame = without_filled_tail(frame, target)  # what the run reads, and so what the plan it is given must be made from
     m = model() if callable(model) and not hasattr(model, "run") else model
     plan_predictors = getattr(m, "_plan_predictors", None)
     first_day, last_day = run_day, _last_day_of_block(m, frame, run_day)
@@ -3560,6 +3564,8 @@ def positive_control(
 
     run_day = str(pd.Timestamp(run_day).date())
     horizon = _horizon_arguments(horizon, horizons, 1)
+    if rebuild is None:
+        data = without_filled_tail(data, target)  # as in `leakage_probe`
     first_row_day = 0 if _newest_target_of(model) == "published" else -1
     # A model's `zero_when` flags get no noise (a run refuses a flag that isn't 0 or 1); its forecasts of 0 are `exempt`.
     flags = _flags_of(model, horizon)

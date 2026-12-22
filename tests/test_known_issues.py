@@ -208,3 +208,37 @@ def test_a_half_hour_profile_slot_is_judged_at_its_own_time_without_being_told()
     assert {(v.predictor, v.period) for v in found} == {
         (name, p) for name in ("load_actual_s20", "load_actual_s30") for p in range(24)
     }
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="a target's filled value trains and is scored against once a real value follows it, and is missing until then",
+)
+def test_a_filled_target_counts_the_same_live_and_in_a_backtest(monkeypatch):
+    """The price of 1 and 2 March is missing and an `ImputeTransformer` fills it. Issued on 2 March, a run over the frame of that
+    day reads 1 March as missing: nothing real follows it. A backtest of the same day over a frame that goes on trains on the filled
+    1 March, so its forecasts are others (24 of 24, by up to 6.2 EUR/MWh here). No later value is read, only that there is one.
+    `verify(rebuild=...)` finds it on an issue day inside such a gap. Filling a copy (`suffix=`) and keeping the target as it is
+    avoids it; leaving out every filled target, not the last ones alone, would fix it, and moves every run with such a gap."""
+    from epftoolbox2.data.transformers import ImputeTransformer
+    from epftoolbox2.models import OLSModel
+    from tests.models.test_lear import InProcessPool
+    from tests.synthetic import PREDICTORS, make_market_data
+
+    monkeypatch.setenv("MAX_PROCESSES", "1")
+    monkeypatch.setenv("THREADS_PER_PROCESS", "1")
+    monkeypatch.setattr("epftoolbox2.models.base.ProcessPoolExecutor", InProcessPool)
+    raw = make_market_data(start="2023-01-20", days=61, horizon=1, noise=5.0, seed=3)
+    raw.loc["2023-03-01":"2023-03-02", "price"] = np.nan
+    imputer = ImputeTransformer("price", method="previous_day")
+    whole, live = imputer.transform(raw), imputer.transform(raw.loc[:"2023-03-02"])
+    pd.testing.assert_frame_equal(whole.loc[:"2023-03-02"], live, check_freq=False)  # the imputer itself agrees
+
+    def forecasts(frame):
+        ref = OLSModel(PREDICTORS, training_window=21, name="m").run(frame, "2023-03-02", "2023-03-02", horizon=1)
+        return {r["hour"]: r["prediction"] for r in ref.iter_records()}
+
+    backtest, on_the_day = forecasts(whole), forecasts(live)
+    moved = [abs(backtest[hour] - on_the_day[hour]) for hour in on_the_day]
+    assert max(moved) == 0, f"{sum(m > 0 for m in moved)} of {len(moved)} forecasts moved, by up to {max(moved):.2f}"

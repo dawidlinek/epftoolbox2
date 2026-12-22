@@ -83,6 +83,7 @@ import pandas as pd
 
 from .._clock import current_clock
 from .._date_utils import shift_calendar_days
+from .._imputed import without_filled_tail
 from ..evaluators._compare import LossPanel
 from ..models._contract import period_index
 from .live import POLICIES, LiveStore, _warn_dropped, local_instant
@@ -196,7 +197,7 @@ class _Actuals:
     def __init__(self, data: pd.DataFrame, target: str, freq: str, information_set: Any, now: pd.Timestamp) -> None:
         if target not in data.columns:
             raise KeyError(f"monitor(target={target!r}): the data has no such column")
-        series = data[target].sort_index()
+        series = without_filled_tail(data, target)[target].sort_index()  # a filled value is no actual to score against
         index = series.index
         if not isinstance(index, pd.DatetimeIndex):
             raise TypeError("monitor needs data with a DatetimeIndex")

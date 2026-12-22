@@ -74,7 +74,8 @@ What the call does, in order:
 3. **Refresh and wait.** A `DataPipeline` is run over the range the fits read (above; each refresh within `budget`, `timeout`,
    `retries`, `on_failure`, and never past the deadline; see [Caching](/epftoolbox2/data-pipeline/caching/)); a DataFrame is
    used as given. `wait_for={column: "HH:MM"}` polls: while the column lacks a value on a row of the issue day (its rows as the
-   models take them, by local date in the frame's zone) and its give-up time hasn't passed, the call sleeps `poll` on the clock
+   models take them, by local date in the frame's zone; one an `ImputeTransformer` filled after the column's last real value is
+   lacking too) and its give-up time hasn't passed, the call sleeps `poll` on the clock
    and refreshes again. Name the columns the models read on those rows: `load_forecast_d+1` is tomorrow's load forecast there,
    while `load_forecast` is the issue day's own, out since the day before. A column no model reads (no fixed list, no list or
    `ctx` question of a predictor function) makes the call warn, naming the shifted column of that name the models read.
@@ -173,7 +174,7 @@ live/de_price/
 A deadline is each call's own: its call line and its revision's commit line hold it (with the issue and data zones), and a
 reader's `cutoff="deadline"` reads it there. A revision's files say what it was made from: `inputs.parquet` holds every column a
 model read on the issue rows (by local date in the frame's zone, as the models read them), with each key's list hash, and its hash is the `snapshot` every record of the revision carries; `quality.json` each source's refresh status and
-each input's missing and imputed cells and last valid timestamp; `fits.json` per model and anchor the fit used, its age, and its
+each input's missing cells, how many of them an `ImputeTransformer` filled, and the time of its last value that wasn't filled; `fits.json` per model and anchor the fit used, its age, and its
 identity (a stored fit's `fit.json` sha256 and digest, with `inline_rows_sha256` for units the stored anchor lacked and the call
 fitted; an inline fit's rows and their hash). Read revisions with
 `ModelResultRef(path, ..., policy="latest" | "first" | "delivered")` (see [Caching](/epftoolbox2/model-pipeline/caching/)); a

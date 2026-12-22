@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 
 from ._date_utils import resolve_date
+from ._imputed import without_filled_tail
 from .information_set import (
     _STEP_MINUTES,
     ROLE_TARGET,
@@ -595,7 +596,10 @@ def verify_model(
         return copied if engine == ENGINE_OFF or not copied._engine_capable() else EngineAlone(copied)
 
     # A rebuild that edits its argument must not reach the caller's frame.
-    features = None if rebuild is None else (lambda frame: rebuild(frame.copy()))
+    # The frame the runs read: the target's filled tail missing (`without_filled_tail`), before the copy of the target below,
+    # whose name has no flag column.
+    features = None if rebuild is None else (lambda frame: without_filled_tail(rebuild(frame.copy()), target))
+    data = without_filled_tail(data, target) if features is None else data
     built = data if features is None else features(data)
     information_set = information_set.with_periods_of(built)
     checked = make_model()
