@@ -58,7 +58,11 @@ model's curve, whatever went wrong with the others.
   keeps its rung number, and the rungs below serve its days. `forecast_counts().attrs["passed_over"]` names it per fallback. A
   ladder with no member left is left out, and an average with a missing member is left out as before.
 
-### The day after a spring switch
+### The spring switch day and the day after
+
+Issued on the switch day itself, the hour the clock skips is planned for no target day, so no rung has it and `per="key"` finds it
+nowhere either: the rung that serves the day serves it without that product. A live call [names such
+products](/epftoolbox2/operations/live/#what-the-status-leaves-out).
 
 A whole day from one member is decision 10's choice, and it has a cost after a spring switch. Issued on the Monday after it, the
 02:00 key of the target day is planned, but a model reading `price_d-1` reads 02:00 of the switch day for it, which the clock

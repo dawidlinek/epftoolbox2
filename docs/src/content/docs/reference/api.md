@@ -218,7 +218,7 @@ class ModelPipeline:
         cache: Any = True,                # The data pipeline's cache (True: per source)
         poll: Any = "5min",               # Sleep between polls of wait_for, on the clock
         grace: Any = "30min",             # wait_for="rules": past each rule's publication time
-        fit_missing: str = "previous",    # A refit model without its anchor's stored fit: "previous", "fit" or "skip"
+        fit_missing: str = "previous",    # A refit model without its anchor's stored fit: "previous" (fits inline without save_dir), "fit" or "skip"
         deliver: Optional[str] = None,    # The model or ensemble that decides the status; the last ensemble by default
         dry_run: bool = False,            # Everything but writing: the status and exit code the call would give
         target: str = "price",
@@ -330,6 +330,7 @@ class ForecastResult:
     planned: Optional[int]                # Keys of the delivered model; missing: those without a forecast
     rungs: Dict[str, int]                 # A FallbackEnsemble delivered: each target day's rung
     planned_keys: Optional[List[Tuple[int, int]]]  # (period, horizon) of every planned key: each is exported
+    notes: List[str]                      # What the status doesn't say, each warned of too: models no stored fit serves, products not planned
 
     def frame(self, model: Optional[str] = None) -> pd.DataFrame: ...  # One row per key of the delivered model (or model);
                                                                        # ValueError for a busy or late result

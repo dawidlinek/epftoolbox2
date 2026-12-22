@@ -87,11 +87,12 @@ What the call does, in order:
    backtest couldn't (a value that came early but whose rule says after the issue time stays unused).
 5. **Serve.** OLS, Ridge, LassoCV and LEAR are served from their [stored fits](/epftoolbox2/model-pipeline/stored-fits/) (a
    refit model's anchor; without it `fit_missing="previous"` takes the newest older fit and records its age, `"fit"` fits it now,
-   `"skip"` leaves its forecasts as `no_stored_fit` skips; a `refit=None` model fits inline, as the backtest does). Every other
-   model runs as a backtest of the issue day alone; one without any forecast (every input missing) keeps its skip records, so a
-   fallback moves past it. A fit made now is refused (`FitTooEarlyError`) while a training target it reads isn't out by its rule,
-   whatever the path. An issue row with a missing input is a `missing_test_predictors` skip, never a NaN into a model, whatever
-   the family.
+   `"skip"` leaves its forecasts as `no_stored_fit` skips; a `refit=None` model fits inline, as the backtest does). With no older
+   fit either, `"previous"` leaves those skips too and [says so](#what-the-status-leaves-out); without a `save_dir` nothing is
+   ever stored, and `"previous"` fits inline as `"fit"` does. Every other model runs as a backtest of the issue day alone; one
+   without any forecast (every input missing) keeps its skip records, so a fallback moves past it. A fit made now is refused
+   (`FitTooEarlyError`) while a training target it reads isn't out by its rule, whatever the path. An issue row with a missing
+   input is a `missing_test_predictors` skip, never a NaN into a model, whatever the family.
 6. **Checks, then ensembles.** The [checks before export](/epftoolbox2/model-pipeline/checks/), if the pipeline has them, turn a
    failing member-day into `check_failed` skips; then every ensemble, a [`FallbackEnsemble`](/epftoolbox2/model-pipeline/fallback/)
    among them, is computed from the records as a backtest computes it. A `top=` ensemble chooses on validation, which a live call
@@ -129,6 +130,29 @@ those of a `busy` or `late` one raise, naming the status.
 The **delivered** model is `deliver=` if given, else the pipeline's last ensemble, else its last model. Its planned keys are
 those the clock gives the issue day (`IssueCalendar`: 23 or 25 hours, 92 or 100 quarter-hours on switch days).
 
+### What the status leaves out
+
+A call can deliver less than its status explains in two ways. It warns once of each and puts the same text into `result.notes`,
+which `epf forecast` prints under its status line as `note: ...` (a `--dry-run` too). The status and the exit code are those of the
+table above.
+
+**No stored fit, nor an older one.** The first call into a live directory `refit` never ran on finds no fit of a `refit` model
+to serve. Under the default `fit_missing="previous"` every forecast of that model is a `no_stored_fit` skip: exit 20 when it, or
+an average over it, is delivered, 10 when a lower rung serves. The note names the models and how many forecasts each lacks. A
+stored fit of another configuration, and an older one past its [age limit](/epftoolbox2/model-pipeline/stored-fits/#serving),
+count as none. Run `epf refit` (`ModelPipeline.refit`) for the issue day and forecast again: the next revision has the forecasts.
+Or set `fit_missing="fit"`, which fits a missing anchor in the call.
+
+**A call issued on the spring switch day.** A forecast is planned only where the clock has its period on the issue day too: there
+is no 02:00 row on the day the clocks go forward to forecast 02:00 from ([What is
+planned](/epftoolbox2/model-pipeline/time-and-calendars/#what-is-planned)). The target days do have a 02:00, so each of them has
+one product without a forecast, four at 15 minutes. Issued on 2023-03-26 with `horizon=2`, that is 02:00 of 27 and of 28 March: 46
+of 48 products have a prediction, and the call is `ok`, exit 0, because every planned key has its forecast. No model has those
+products, so no ensemble does either: a `FallbackEnsemble` serves the day from its first rung without them, `per="day"` or
+`per="key"`, and an average leaves them out as its members do. The note gives the delivery days and how many products of each have
+no forecast. If the platform needs every product, fill them in before you deliver, for example from the day before's call at one
+horizon more, which plans them (2023-03-25 at horizon 2 has 02:00 of 27 March).
+
 ## The live directory
 
 ```text
@@ -159,8 +183,9 @@ backtest's `run()` into a live directory, and `forecast()` into a backtest's, bo
 of the repeated autumn hour), `start_utc`, `horizon`, `prediction`, `status`. So on the autumn day at 15 minutes it writes 100
 rows, the repeated hour's four quarter-hours twice, nobody forward-fills it by hand. `"periods"` writes the 96 period forecasts
 as the records hold them. Every planned key is written: one without a forecast has an empty prediction and its status
-(`"missing"` when no record of it was made, a whole target day included). Delivering the file is
-yours (`mark_delivered` stores the platform's receipt).
+(`"missing"` when no record of it was made, a whole target day included). A product no key is planned for, as in a [call issued on
+the spring switch day](#what-the-status-leaves-out), is a `"missing"` row without a prediction in `"products"` and no row in
+`"periods"`. Delivering the file is yours (`mark_delivered` stores the platform's receipt).
 
 ## A week of live calls
 
@@ -296,7 +321,9 @@ step, usage report section 1.2):
 
 The library schedules nothing and delivers nothing (posting the file is yours; `mark-delivered` records the receipt). Run the
 calls where the live directory and the per-source caches live, on one machine: `live.lock` is a `flock`, which a network file
-system may not honour across hosts (the lock then warns). For the pipeline above, in the issue zone:
+system may not honour across hosts (the lock then warns). Run `epf refit` once before the first `epf forecast`: until the
+directory holds a fit, a `refit` model has none to serve ([above](#what-the-status-leaves-out)). For the pipeline above, in the
+issue zone:
 
 | When | Command | Why |
 |---|---|---|
@@ -308,7 +335,8 @@ system may not honour across hosts (the lock then warns). For the pipeline above
 | evening | `epf monitor experiment.yaml --windows 7,30,90 --alert alerts.yaml` | exit 3 when an alert fires |
 | every 15 min | `epf snapshot data_pipeline.yaml --archive archive/` | what each source answered, for honest backtests later ([Snapshot Archives](/epftoolbox2/operations/snapshots/)) |
 
-Act on the exit codes: 0 and 10 are a delivery, 20 a partial one, 30 too late, 75 try again later, 1 a look at the call line
+Act on the exit codes: 0 and 10 are a delivery (on the spring switch day without the products of the skipped hour, which a
+`note:` line names), 20 a partial one, 30 too late, 75 try again later, 1 a look at the call line
 (`epf status experiment.yaml --issue today`). The cron and systemd examples on the
 [Snapshot Archives](/epftoolbox2/operations/snapshots/#cron) page take these commands as they are; keep the key in an environment
 file, never in the crontab or the YAML.
