@@ -65,7 +65,7 @@ from ._calendar import (
 from ._units import DAY, PER_PERIOD, PERIOD, unit_kind
 from ._units import manifest_fields as unit_fields
 from ._worker import block_calls, issue_row
-from .base import BaseModel, _days_back, _test_days, today_zone
+from .base import BaseModel, _FrameHead, _test_days, today_zone
 
 # The names a learner's list gives the base's forecasts: `base_fc_d+{h}` (the row's own period) and `base_fc_hHH_d+{h}` or
 # `base_fc_sNN_d+{h}` (period HH or NN of the target day, day-level), always at the list's own horizon.
@@ -489,6 +489,8 @@ class ResidualModel(BaseModel):
             )
         base = copy.deepcopy(source)
         base.name = f"{self.name}{BASE_SUFFIX}"
+        if self.warmup is not None:  # the date the base starts on is the user's, whatever its window: told, not refused
+            base._short_fits_accepted = f"warmup={self.warmup!r} says where the base's forecasts start"
         return base
 
     @staticmethod
@@ -522,17 +524,17 @@ class ResidualModel(BaseModel):
         rules: Any,
         span: Tuple[datetime.date, datetime.date],
     ) -> datetime.date:
-        """The first day the base forecasts on with its largest int window filled: the frame's first date plus that window (none
-        for a model that fits nothing; an expanding base is refused before), the deepest lag of its lists, the largest horizon
-        and how far back its newest target can be (`"published"`), on a refit day of the base's if it refits."""
+        """The first day the base forecasts on with its largest int window filled: the first date the frame has whole rows of its
+        inputs on (`_FrameHead.holds_from`: its lags' days in) plus that window (none for a model that fits nothing; an
+        expanding base is refused before), the largest horizon and how far back its newest target can be (`"published"`), on a refit day of the base's if it refits."""
         base._set_freq(freq)
-        first = _contract.wall_clock(data.index).min().date()
         widths = [member for member in base._members if member != EXPANDING]
         window = 0 if base._fits_nothing or not widths else max(widths)
-        lag, _ = _days_back(name for names in base._precompute_expanded_predictors(horizons).values() for name in names)
+        inputs = [name for names in base._precompute_expanded_predictors(horizons).values() for name in names]
         newest = base._newest_targets(data, target, horizon, freq, rules, _test_days(*(d.isoformat() for d in span)))
         reach = 0 if newest is None else int(newest.reach)
-        day = _later(first, window + lag + horizon + reach)
+        first = datetime.date.fromordinal(_FrameHead(data, freq).holds_from(inputs))
+        day = _later(first, window + horizon + reach)
         block = getattr(base, "_refit_block", None) if getattr(base, "refit", None) is not None else None
         if block is not None:
             later = next_refit_day(day, block)
@@ -588,10 +590,7 @@ class ResidualModel(BaseModel):
                     "later, or give warmup= days of base forecasts to train on"
                 )
             return full
-        anchor = refit_anchor(first_issue, self._refit_block)
-        newest = self._newest_targets(data, target, horizon, freq, rules, _test_days(*(d.isoformat() for d in span)))
-        reach = 0 if newest is None else int(newest.reach)
-        start = _later(anchor, -(self.training_window + horizon + reach))
+        anchor, start = self._learner_reads_from(data, target, horizon, freq, rules, span)
         if start < full:
             raise ValueError(
                 f"{self.name}: the learner's first fit (refit day {anchor}, training window {self.training_window}) trains on "
@@ -599,6 +598,21 @@ class ResidualModel(BaseModel):
                 f"{(full - start).days} days earlier, the test later, or give warmup= to accept shorter base windows"
             )
         return start
+
+    def _learner_reads_from(
+        self,
+        data: pd.DataFrame,
+        target: str,
+        horizon: int,
+        freq: str,
+        rules: Any,
+        span: Tuple[datetime.date, datetime.date],
+    ) -> Tuple[datetime.date, datetime.date]:
+        """The learner's first refit day and the oldest row its int window reads there."""
+        anchor = refit_anchor(span[0], self._refit_block)
+        newest = self._newest_targets(data, target, horizon, freq, rules, _test_days(*(d.isoformat() for d in span)))
+        reach = 0 if newest is None else int(newest.reach)
+        return anchor, _later(anchor, -(self.training_window + horizon + reach))
 
     # -- the checks --------------------------------------------------------------------------------------------------------
 
@@ -664,8 +678,18 @@ class ResidualModel(BaseModel):
         rules = self._cut_rules(information_set, cut_rules)
         start = end = None
         if span is not None:
-            start = self._warmup_start(base, data, target, horizon, planned, freq, rules, span).isoformat()
-            end = span[1].isoformat()
+            begins = self._warmup_start(base, data, target, horizon, planned, freq, rules, span)
+            start, end = begins.isoformat(), span[1].isoformat()
+            if self.warmup is not None and self.training_window != EXPANDING:
+                anchor, oldest = self._learner_reads_from(data, target, horizon, freq, rules, span)
+                if begins > oldest:
+                    warnings.warn(
+                        f"{self.name}: warmup={self.warmup!r} starts the base's forecasts on {begins}, but the learner's first fit "
+                        f"(refit day {anchor}, training window {self.training_window}) reads rows from {oldest}: it trains on fewer "
+                        "days than the window says. It runs as asked; an earlier warmup, or none, fills the window.",
+                        UserWarning,
+                        stacklevel=outside_stacklevel(),
+                    )
         # The base copy and its check, which the run uses (`_run_base` with `checked=`) where it is the run checked: one check.
         base_check = base._checked_inputs(
             data,

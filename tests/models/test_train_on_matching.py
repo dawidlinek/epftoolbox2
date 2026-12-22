@@ -1001,7 +1001,7 @@ def test_what_a_window_lists_is_what_a_plain_run_over_it_lists(frame):
 
 
 def test_previous_year_filters_each_forecast_on_its_own_window():
-    data = make_market_data(start="2022-04-01", days=460, noise=5.0, seed=3)
+    data = make_market_data(start="2022-03-01", days=491, noise=5.0, seed=3)
     test = ("2023-05-01", "2023-05-02")
     pipeline = ModelPipeline(information_set=INFO).add_model(OLSModel(on_weekends, training_window=30, name="m"))
     report = pipeline.run(data, horizon=1, validation="previous_year", test=test)

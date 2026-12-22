@@ -413,12 +413,18 @@ def test_min_native_days_lets_fits_with_enough_native_days_train(frame, tmp_path
 def test_native_days_are_counted_from_the_frame_s_first_row(autumn, tmp_path):
     """The autumn frame is native from its first date, 2023-10-01, so its rows are dated from then and a target date of the
     window before 2023-10-01 + h has no row. Issued 2023-10-04 at horizon 2, a 14-day window's targets 2023-09-20 to 10-03 hold one
-    row's, of 2023-10-03: skipped with `min_native_days=3`, though three of the window's dates are native."""
+    row's, of 2023-10-03: skipped with `min_native_days=3`, though three of the window's dates are native. Giving
+    `min_native_days` accepts windows the frame doesn't fill, so the run warns of them; without it the frame is refused."""
     learner = OLSModel(REGRESSORS, training_window=14, fit_intercept=True)
     model = ShapeModel(BASE, learner, min_native_days=3, name="floor")
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=f".*({NOT_CHAINED}|{SHORT}|produced)", category=UserWarning)
-        model.run(autumn, "2023-10-04", "2023-10-06", horizon=2, freq="15min", save_to=str(tmp_path / "f.jsonl"))
+        with pytest.warns(
+            UserWarning, match="Start the frame on 2023-09-18 or earlier.*runs as asked: min_native_days=3"
+        ):
+            model.run(autumn, "2023-10-04", "2023-10-06", horizon=2, freq="15min", save_to=str(tmp_path / "f.jsonl"))
+        with pytest.raises(ValueError, match="Start the frame on 2023-09-18 or earlier"):
+            ShapeModel(BASE, learner).run(autumn, "2023-10-04", "2023-10-06", horizon=2, freq="15min")
     records = [json.loads(line) for line in (tmp_path / "f.jsonl").read_text().splitlines()]
     by_day = {}
     for record in records:
@@ -561,7 +567,7 @@ def chain(frame, tmp_path_factory):
         patch.setenv("THREADS_PER_PROCESS", "1")
         patch.setattr("epftoolbox2.models.base.ProcessPoolExecutor", InProcessPool)
         pipeline = ModelPipeline(information_set=InformationSet("09:30", ZONE, rules=RULES), availability="warn")
-        pipeline.add_model(OLSModel(PREDICTORS, training_window=28, name="price_up"))
+        pipeline.add_model(OLSModel(PREDICTORS, training_window=27, name="price_up"))
         pipeline.run(hourly_of(frame), "2023-03-01", "2023-04-20", target="price", horizon=1, save_dir=str(root))
     source, data = chained_frame(frame, root)
     records = {}

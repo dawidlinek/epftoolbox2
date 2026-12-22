@@ -140,7 +140,7 @@ def test_daily_rows_before_hourly_ones_raise():
     early = hourly.index < pd.Timestamp("2023-02-01", tz=hourly.index.tz)
     df = hourly[~early | (hourly.index.hour == 0)]
     with pytest.raises(ValueError, match="from 2023-01-01 00:00:00\\+01:00 to 2023-01-31 00:00:00\\+01:00"):
-        run_ols(df, run_day="2023-02-15")
+        run_ols(df, run_day="2023-02-17")
 
 
 def test_rows_off_the_hourly_grid_raise():
@@ -240,9 +240,10 @@ def test_unread_coarse_history_leaves_the_forecasts_bitwise_identical(
     assert (full.count, full.produced, full.skipped) == (sliced.count, sliced.produced, sliced.skipped)
 
 
-def test_a_run_reads_exactly_the_days_inside_the_margin(long_history):
+def test_a_run_reads_exactly_the_days_inside_the_margin(long_history, monkeypatch):
     """`read_days` is one day wider on each side than what is read: with exactly those rows nothing changes, and
-    without the first or the last of them something does, so the bound is neither too narrow nor needlessly wide."""
+    without the first or the last of them something does, so the bound is neither too narrow nor needlessly wide. Without the
+    first the run is refused, naming that day, and with the refusal off its forecasts move."""
 
     def run(frame):
         return records(OLSModel(PREDICTORS, training_window=90).run(frame, **LAST_MONTH))
@@ -252,8 +253,11 @@ def test_a_run_reads_exactly_the_days_inside_the_margin(long_history):
     day = pd.Timedelta(days=1)
     baseline = run(long_history)
     assert run(local_days(long_history, first + day, last - day)) == baseline
-    assert run(local_days(long_history, first + 2 * day, last - day)) != baseline
     assert run(local_days(long_history, first + day, last - 2 * day)) != baseline
+    with pytest.raises(ValueError, match="Start the frame on 2025-12-26 or earlier"):
+        run(local_days(long_history, first + 2 * day, last - day))
+    monkeypatch.setattr("epftoolbox2.models.base.BaseModel._check_reaches_back", lambda self, *args: None)
+    assert run(local_days(long_history, first + 2 * day, last - day)) != baseline
 
 
 def test_training_window_reaching_the_coarse_part_raises(long_history):

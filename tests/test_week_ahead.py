@@ -248,11 +248,12 @@ def test_verify_of_the_friday_form_finds_the_late_hour(df_daily):
 def test_verify_of_the_daily_form_is_ok_on_every_weekday(df_daily):
     """The daily form: issued every day, a list drops what `ctx.published` says isn't out, and the TSO's forecast that isn't out is
     no forecast. A week from Monday 21 October at horizons 3 to 7 (the frame's weather starts at `_d+3`), every weekday once. The
-    expert's function stands in for the Lasso's, which drops the same names (the research check verifies it with the Lasso)."""
+    expert's function stands in for the Lasso's, which drops the same names (the research check verifies it with the Lasso).
+    The frame holds the rows of 25 October's 1092-day window, so the days before it take a shorter one."""
     pipeline = (
         ModelPipeline(information_set=information_set())
         .add_model(NaiveModel(predictors=["load_forecast_daily_max_d+{horizon}"], name="TSO"))
-        .add_model(OLSModel(predictors=study.expert_known_max, training_window=1092, fit_intercept=True, name="expert"))
+        .add_model(OLSModel(predictors=study.expert_known_max, training_window=1085, fit_intercept=True, name="expert"))
     )
     report = pipeline.verify(
         df_daily, "2024-10-21", "2024-10-27", target="actual_daily_max", freq="1D", horizons=range(3, 8), days=7
@@ -263,7 +264,7 @@ def test_verify_of_the_daily_form_is_ok_on_every_weekday(df_daily):
     tso = {check.run_day: check.probe.forecasts for check in report.checks if check.model == "TSO"}
     assert [tso[day] for day in sorted(tso)] == [4, 3, 2, 1, 5, 5, 5]  # h=7 late on Monday ... h=4-7 on Thursday
     # The expert's list holds the TSO's forecast of the target day where it is out, and not where it isn't.
-    plan = OLSModel(predictors=study.expert_known_max, training_window=1092)._plan_predictors(
+    plan = OLSModel(predictors=study.expert_known_max, training_window=1085)._plan_predictors(
         df_daily, "actual_daily_max", 7, "1D", information_set(), "2024-10-21", "2024-10-27", horizons=range(3, 8)
     )
     for position, day in enumerate(plan.issue_days):

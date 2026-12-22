@@ -705,6 +705,13 @@ class ShapeModel(BaseModel):
 
     # -- the checks ----------------------------------------------------------------------------------------------------------
 
+    def _why_short_fits(self) -> Optional[str]:
+        """BaseModel's, or `min_native_days`: given, it says how few days a fit may train on, and a fit with fewer is skipped, so
+        a frame that starts with the 15-minute history runs."""
+        if self.min_native_days is not None:
+            return f"min_native_days={self.min_native_days} is the fewest native days a fit may train on"
+        return super()._why_short_fits()
+
     def _check_inputs(
         self,
         data: pd.DataFrame,

@@ -499,7 +499,7 @@ def test_a_check_left_by_a_failed_pipeline_isn_t_run_for_a_changed_base(market):
     """A pipeline whose other model fails its check leaves the residual model's check of its base behind; replacing the base
     afterwards runs the new one, as a fresh model with it does."""
     model = residual(base_model=base(refit="7D"))
-    bad = OLSModel(["no_such_column_d+{horizon}"], name="bad")
+    bad = OLSModel(["no_such_column_d+{horizon}"], training_window=14, name="bad")
     with pytest.raises(ValueError, match="not in the data"):
         ModelPipeline().add_model(model).add_model(bad).run(market, *TEST, horizon=2)
     model.base = base(training_window=14, refit="7D")
@@ -623,6 +623,29 @@ def test_a_dated_warmup_makes_no_forecast_depend_on_the_test_start_and_an_int_on
         run(residual(**days), market, ("2023-03-13", "2023-03-26"), save_dir=tmp_path)
     with pytest.raises(ValueError, match="after the first issue day"):
         warm_start(residual(warmup="2023-03-20"), market)
+
+
+@pytest.mark.parametrize("refit", [None, "7D"])
+def test_a_warmup_accepts_a_base_on_fewer_days_than_its_window_and_says_so(market, refit):
+    """A 60-day base from 1 February has 29 days before it in the frame: a plain run of it is refused, and `warmup=`, which says
+    where the base starts whatever its window, runs it with a warning that names the day the frame would have to start on."""
+    # 60 rows, horizon 2 and a day's lag before Wednesday 1 February, or before Monday 30 January, its refit day
+    needed = "2022-11-30" if refit is None else "2022-11-28"
+    with pytest.raises(ValueError, match=f"Start the frame on {needed} or earlier"):
+        base(training_window=60, refit=refit).run(market, "2023-02-01", TEST[1], horizon=2)
+    model = residual(base_model=base(training_window=60, refit=refit), training_window="expanding", warmup="2023-02-01")
+    with pytest.warns(UserWarning, match=f"Start the frame on {needed} or earlier.*runs as asked: warmup='2023-02-01'"):
+        report = run(model, market)
+    assert report.refs["residual"].produced > 0
+
+
+def test_a_warmup_shorter_than_the_learner_s_window_says_so(market):
+    """The learner's window of 28 days with 10 days of base forecasts before the test: it trains on what they give, told so."""
+    with pytest.warns(UserWarning, match="residual: warmup=10 .* reads rows from 2023-02-11: it trains on fewer days"):
+        run(residual(warmup=10), market)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*trains on fewer days")
+        run(residual(warmup="2023-02-11"), market)
 
 
 def test_an_expanding_base_needs_a_warmup(market):

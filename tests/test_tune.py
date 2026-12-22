@@ -152,8 +152,11 @@ def test_a_frame_too_short_for_a_trials_window_stops_the_search(df):
     short = df[df.index.tz_localize(None).normalize() >= pd.Timestamp("2023-02-20")]
     windowed = BayesSearch(lambda p: make({"window": p["window"], "drivers": ["load"]}), {"window": [56, 84, 364]}, n_trials=3,
                            sampler="random", seed=0)  # fmt: skip
-    with pytest.raises(ValueError, match=r"training window of \d+ days .* but the frame starts on 2023-02-20"):
+    with pytest.raises(
+        ValueError, match=r"training_window=\d+ the validation forecast .* but the frame starts on 2023-02-20"
+    ) as refused:
         windowed.run(short, horizon=2, validation=V)
+    assert any("trial of the settings {'window': " in note for note in refused.value.__notes__)
 
     # window 27 at horizon 1: rows from 20 February, the first day of the frame; a lag of a day needs the 19th
     def lagging(params):
@@ -167,7 +170,7 @@ def test_a_frame_too_short_for_a_trials_window_stops_the_search(df):
     with pytest.raises(
         ValueError, match="and its price_d-1 reads 1 day before that, but the frame starts on 2023-02-20"
     ):
-        lagged.run(short, horizon=1, validation=V)
+        lagged.run(short.assign(**{"price_d-1": calendar_shift(short["price"], -1)}), horizon=1, validation=V)
 
 
 def test_a_target_published_late_reads_further_back(monkeypatch):
@@ -1326,7 +1329,8 @@ def test_the_search_record_survives_yaml_for_the_refusal_and_the_choices_row(df,
     """`best(1)` -> `save` -> `load`: the model keeps where it was chosen (a `search:` block next to its params), so a run of
     the loaded pipeline refuses a test on the search's days and shows the model's row in choices()."""
     model = search(n_trials=2).run(df, horizon=1, validation=V).best(1)[0]
-    pipeline = ModelPipeline().add_model(model).add_model(OLSModel(["load_d+{horizon}"] + FIXED, name="plain"))
+    plain = OLSModel(["load_d+{horizon}"] + FIXED, training_window=28, name="plain")
+    pipeline = ModelPipeline().add_model(model).add_model(plain)
     pipeline.save(tmp_path / "p.yaml")
     saved = yaml.safe_load((tmp_path / "p.yaml").read_text())["models"]
     assert saved[0]["search"] == json.loads(json.dumps(model._search)) and "search" not in saved[1]

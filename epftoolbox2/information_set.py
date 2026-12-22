@@ -1296,8 +1296,13 @@ class ResolvedColumn:
     def window(self) -> int:
         """The local days whose values `base` summarises, ending on its row's day: W for a RollingStatsTransformer column
         (`x_roll365max`: 365), else 1."""
-        match = _ROLLING.match(self.base)
-        return 1 if match is None else int(match["days"])
+        return rolling_days(self.base)
+
+
+def rolling_days(base: str) -> int:
+    """W for the name of a RollingStatsTransformer column without its lag (`x_roll365max`: 365), 1 for any other."""
+    match = _ROLLING.match(base)
+    return 1 if match is None else int(match["days"])
 
 
 def parse_predictor(name: str) -> List[Tuple[str, Tuple[Shift, ...]]]:
