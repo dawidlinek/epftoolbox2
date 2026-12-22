@@ -7,6 +7,7 @@ import datetime
 import importlib
 import inspect
 import json
+import os
 import re
 import warnings
 import pandas as pd
@@ -252,6 +253,11 @@ COMPONENT_REGISTRY = {
         "TerminalExporter": "epftoolbox2.exporters.terminal",
     },
 }
+
+
+def _home(save_dir: Union[str, Path, None]) -> Union[str, Path, None]:
+    """`save_dir` with a leading `~` as the home directory; anything else, None included, as it is."""
+    return type(save_dir)(os.path.expanduser(save_dir)) if isinstance(save_dir, (str, Path)) else save_dir
 
 
 def refuse_searched_on_test(models: Sequence[Any], test_start: Optional[str]) -> None:
@@ -593,6 +599,7 @@ class ModelPipeline:
         Several Zones.
         """
         check_stack_settings()  # TORCH_STACKS and TORCH_STACK_MEMBERS, before any model writes
+        save_dir = _home(save_dir)
         if forecast_only and save_dir:
             # Decision 12 of step 8: a rerun into the same save_dir resumed the earlier forecast and returned it as today's.
             raise ValueError(
@@ -1354,6 +1361,7 @@ class ModelPipeline:
         A live directory (`live.json`) raises `LiveDirectoryError`: its records are revisions, read by policy
         (`ModelResultRef(..., policy=...)`).
         """
+        save_dir = _home(save_dir)
         refuse_live_directory(save_dir, "report()")
         if not self.models:
             raise ValueError("At least one model is required")
@@ -1831,6 +1839,7 @@ class ModelPipeline:
         and `save_dir`; it is not saved to YAML. A `save_dir` of a run over zones raises: each zone chose on its own, so freeze
         each zone's folder.
         """
+        save_dir = _home(save_dir)
         frozen = copy.copy(self)
         frozen.models, frozen.ensembles = list(self.models), list(self.ensembles)
         frozen.evaluators, frozen.exporters = list(self.evaluators), list(self.exporters)

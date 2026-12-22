@@ -262,8 +262,8 @@ class Workflow:
         return models[first : first + k]
 
     def _resolve(self, relative_path: str) -> Path:
-        """Resolve a path relative to the workflow YAML's directory."""
-        p = Path(os.path.expandvars(relative_path))
+        """Resolve a path relative to the workflow YAML's directory, `$VAR` and `~` expanded."""
+        p = Path(os.path.expanduser(os.path.expandvars(relative_path)))
         if not p.is_absolute() and self._yaml_dir is not None:
             return self._yaml_dir / p
         return p

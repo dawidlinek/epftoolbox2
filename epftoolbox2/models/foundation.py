@@ -1330,7 +1330,7 @@ def prune_fine_tunes(save_dir: Any, name: str, keep_keys: Optional[Sequence[str]
 
     from ..pipelines.model_pipeline import ModelPipeline
 
-    save_dir = Path(save_dir)
+    save_dir = Path(save_dir).expanduser()
     stem = ModelPipeline.results_path(save_dir, SimpleNamespace(name=name), "jsonl").stem
     directory = save_dir / f"{stem}.fits"
     if keep_keys is None:

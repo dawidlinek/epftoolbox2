@@ -985,7 +985,7 @@ def convert(save_dir: Any, to: str, model: Optional[str] = None) -> List[Tuple[s
 
     if to not in ("parquet", "jsonl"):
         raise ValueError(f"to must be 'parquet' or 'jsonl', got {to!r}")
-    save_dir = Path(save_dir)
+    save_dir = Path(save_dir).expanduser()
     stems = _models_in(save_dir, model)
     if to == "parquet":
         _refuse_residual_models(save_dir, stems)
@@ -1066,7 +1066,7 @@ def compact(save_dir: Any, model: Optional[str] = None) -> Dict[str, Dict[str, i
     doesn't list (orphans a crash left) and superseded ones still on disk are deleted. A (model, year) with one part is left as
     it is, so compacting twice changes nothing. Returns model stem -> {"parts_merged", "parts_written", "files_removed"}. In a
     live directory, under its `live.lock` too."""
-    save_dir = Path(save_dir)
+    save_dir = Path(save_dir).expanduser()
     with _live_lock(save_dir):
         return _compact(save_dir, _models_in(save_dir, model))
 
@@ -1168,7 +1168,7 @@ def verify(save_dir: Any, model: Optional[str] = None) -> List[Finding]:
     (Parquet or JSONL) repeated keys; a model with results in both formats is an error. Reads, never changes anything."""
     import pyarrow as pa
 
-    save_dir = Path(save_dir)
+    save_dir = Path(save_dir).expanduser()
     found: List[Finding] = []
     committed = None  # a live directory's records are read as its committed revisions are (`results.live`)
     if is_live_dir(save_dir):
