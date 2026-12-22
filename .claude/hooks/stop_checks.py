@@ -7,8 +7,8 @@ of its own before a merge.
 
 What changed is measured against the last state that passed (`epf-stop-checks.json` in the git directory), so a turn that
 changed no Python code costs nothing. After a switch to another branch, or without a recorded state, it is what differs from
-HEAD. A failure goes back to Claude with exit code 2, once per turn (`stop_hook_active` prevents a loop). Tests that don't
-finish in time are reported to the user and not repeated until the code changes again.
+HEAD. A failure goes back to Claude with exit code 2, once per turn (`stop_hook_active` prevents a loop). When time
+runs out, the user is told how much ran without a failure, and nothing is repeated until the code changes again.
 
 Disable for a session with EPF_SKIP_STOP_CHECKS=1.
 """
@@ -16,6 +16,7 @@ Disable for a session with EPF_SKIP_STOP_CHECKS=1.
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -25,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from affected_tests import affected_tests, changed_against_head  # noqa: E402
 
 TAIL_LINES = 60
-TEST_SECONDS = 220
+TEST_SECONDS = 150
 PYTEST_ARGS = ["-m", "not integration", "-q", "-x", "--tb=short", "-o", "addopts=", "-p", "no:cacheprovider"]
 # A worker takes about 10 s to start, so a few files run faster in one process.
 PARALLEL_ARGS = ["-n", "auto", "--dist", "worksteal"]
@@ -114,7 +115,10 @@ def main() -> int:
     if files:
         code, output = run_tests(project, files)
         if code is None:
-            notes.append(f"{len(files)} test files near the change did not finish in {TEST_SECONDS} s")
+            done = re.findall(r"\[ *(\d+)%\]", output)
+            notes.append(
+                f"no failure in the {done[-1] if done else 0}% of the nearest tests that ran within {TEST_SECONDS} s"
+            )
         elif code not in (0, 5):  # 5: every test of these files is deselected
             missing = (
                 "\n(pytest-xdist is missing: run `uv sync --extra dev`)" if "unrecognized arguments" in output else ""

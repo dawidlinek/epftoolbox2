@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 PACKAGE = "epftoolbox2"
-MAX_FILES = 25
+MAX_FILES = 12
 
 
 def imports_of(path: Path, module: str = ""):

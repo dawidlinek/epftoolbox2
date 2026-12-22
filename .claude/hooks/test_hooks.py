@@ -92,7 +92,7 @@ def test_a_file_of_no_checkout_is_left_alone(tmp_path):
 
 def test_the_tests_of_a_module_come_closest_first():
     tests, found = affected_tests(ROOT, ["epftoolbox2/models/lasso.py"])
-    assert 0 < len(tests) <= 25 < found  # `from epftoolbox2 import LassoCVModel` counts for models/lasso.py
+    assert 0 < len(tests) <= 12 < found  # `from epftoolbox2 import LassoCVModel` counts for models/lasso.py
     tests, _ = affected_tests(ROOT, ["epftoolbox2/data/archive.py", "tests/test_golden_metrics.py"])
     assert tests[0] == "tests/test_golden_metrics.py"
     assert any("archive" in name for name in tests[1:3])
