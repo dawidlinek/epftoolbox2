@@ -54,6 +54,7 @@ from ._worker import (
     forecast_record,
     issue_row,
     member_rows,
+    non_finite_kept,
     task_mask,
     task_place,
     unit_rows,
@@ -727,7 +728,8 @@ def _day_forecasts(
         )
         for zone, frame in frames.items()
     }
-    refs = run_pooled(pooled, runs)
+    with non_finite_kept():  # as `_issue_day_forecasts`: an overflow under the noise is a move
+        refs = run_pooled(pooled, runs)
     return {
         zone: {(r["hour"], r["horizon"]): r["prediction"] for r in ref._results if r["run_date"] == run_day}
         for zone, ref in refs.items()

@@ -55,6 +55,8 @@ read the predictions and the clock alone, never an actual, so no check can let a
   repeated hour being one period that covers both its occurrences, an ordinary day 24 (96), and a `"1D"` day one. A forecast issued
   on a spring switch day has no row to issue 02:00 from, so its target days need 23 hours: no failure, but no model delivers that
   hour either.
+- **A NaN or infinite forecast fails `finite`**, and with it its whole day. With `finite=False` the day passes and that key alone
+  is skipped, as `non_finite_forecast`: such a prediction is never kept as a forecast, with checks or without.
 - **Neighbours are in clock order:** 01:00 and 03:00 on a spring day, a day's last period and the next day's first never.
 - **A key skipped for another reason** (`missing_test_predictors`, `not_published`, ...) keeps its own skip record, and with
   `periods` makes its day fail: the other periods of that day aren't kept either. So with the defaults, **one hour skipped for a

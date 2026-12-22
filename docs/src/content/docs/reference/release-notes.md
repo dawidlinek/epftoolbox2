@@ -325,6 +325,23 @@ an issue day it didn't sample.
   holding the key, as in the Excel exporter's Details sheet, and `day_in_test` stays whole numbers. The models' `_error`
   columns were right. Models with different actuals for one key (beyond round-off) now raise `ValueError`, where the file
   showed the first model's beside errors made with another. A missing actual is no difference: it is taken from a model that has it.
+- **A NaN or infinite forecast is no forecast.** A fit whose prediction was NaN or infinite (a diverged fit, an overflow mapping a
+  forecast back, a mean of members +inf and -inf) was written as an ordinary record: `summary()`'s `forecasts` and
+  `forecast_counts()`'s `produced` counted it, while MAE and RMSE skipped a NaN (an infinity made them infinite) and rMAE
+  dropped its key, so a model was scored on fewer forecasts than its counts said. It is now a skip record with the new reason
+  `non_finite_forecast` (`detail` holds the value), counted in `missing`, left out of `produced` and of every comparison on common keys, and retried by a resume (which
+  writes the same skip again only if it changed). This holds for every model, for live forecasts and for an ensemble's mean that
+  overflows. With checks before export, a day with such a forecast still fails `finite`, live as in a backtest. `verify`
+  compares the forecasts as they come out, as before.
+  - **A list of training windows no longer stops the run** when its members' forecasts are +inf and -inf, or sum past the largest
+    float: the key is skipped like any other. Before, that one key raised in every resume.
+  - **`bounds` doesn't clip an infinite forecast.** It became a forecast at the bound; it is a skip, as without `bounds`.
+  - **Results written before** load as they are, and their NaN and infinite forecasts are read as those skips: `produced` and
+    `forecasts` can be lower than the same files showed before, `missing` higher (the reason's column is filled once a run
+    resumes them), and MAE and RMSE only move where an infinite forecast made them infinite. Records passed to
+    `EvaluationReport` as plain lists are read the same way.
+  - **Your own reader of a results file** should drop an `"ok"` record whose `prediction` is NaN or infinite in files written
+    before this version. Files written now hold none.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the

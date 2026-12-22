@@ -793,6 +793,26 @@ def test_a_non_finite_prediction_is_missing_for_that_key(tmp_path):
     assert all(np.isfinite(r["prediction"]) for r in stored(tmp_path / "plain.jsonl"))
 
 
+def test_a_mean_of_finite_members_that_overflows_is_no_forecast(tmp_path):
+    """Two finite members near the largest float: their mean is infinite. It is dropped like a model's non-finite forecast and
+    counted as one, not as a member's missing forecast."""
+    days = HAND.issue_days()
+    for name in ("a", "b"):
+        records = forecasts(days, 1.0, windows=HAND)
+        for r in records:
+            if (r["run_date"], r["hour"]) in ((HV[0], 0), (HT[0], 0), (HT[0], 1)):
+                r["prediction"] = 1.5e308
+        write_member(tmp_path, name, records, HAND)
+    with np.errstate(over="ignore"):
+        report = report_of(tmp_path, AverageEnsemble(["a", "b"], name="plain"), members=("a", "b"))
+    counts = counts_of(report)
+    assert counts.loc["plain", ["produced", "missing", "non_finite_forecast"]].tolist() == [4 * DAY - 2, 2, 2]
+    assert "member_missing" not in counts or counts.loc["plain", "member_missing"] == 0
+    validation = counts_of(report.validation).loc["plain"]
+    assert validation[["produced", "non_finite_forecast"]].tolist() == [SERVED - 1, 1]
+    assert all(np.isfinite(r["prediction"]) for r in stored(tmp_path / "plain.jsonl"))
+
+
 def test_ensemble_ranking_ignores_keys_with_a_nan_actual(tmp_path):
     days = HAND.issue_days()
     for name, error in (("weak", 10.0), ("strong", 1.0)):

@@ -258,14 +258,15 @@ def issue_offset(arrays: Dict, row_target: Optional[Dict], hz: int, row: int) ->
 def scaled_back(row_target: Dict, prediction: float, scale: Optional[float], offset: Optional[float] = None) -> float:
     """The forecast from the learner's, in target units of the scaler (`prediction`, y_hat): s * y_hat with `normalise_by` (`scale`,
     the issue row's), plus the issue row's `offset` where there is one, then clipped to `bounds`, multiples of s with
-    `normalise_by` and target units without."""
+    `normalise_by` and target units without. An infinite value stays infinite: a fit that diverged forecast nothing, and a bound
+    would pass it off as a forecast (it is a `non_finite_forecast` skip, as without `bounds`)."""
     value = float(prediction)
     if scale is not None:
         value = float(scale) * value
     if offset is not None:
         value = float(offset) + value
     bounds = row_target["bounds"]
-    if bounds is not None:
+    if bounds is not None and math.isfinite(value):
         low, high = bounds
         if scale is not None:
             low = None if low is None else low * float(scale)

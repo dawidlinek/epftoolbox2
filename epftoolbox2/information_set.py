@@ -2927,6 +2927,7 @@ def _issue_day_forecasts(
             run_plan = planned(first_day, last_day)
     extra = {} if run_plan is None else {"plan": run_plan}
     from .models._history import reads_history  # models import this module
+    from .models._worker import non_finite_kept
 
     # A sequence model cuts its series by the rules (`models._history`), whatever its newest target, as such a model's training
     # cut does.
@@ -2941,7 +2942,9 @@ def _issue_day_forecasts(
         extra["cut_rules"] = information_set
     read = {} if plan is None else plan.read_cells()  # the run lets go of them
     late = [] if plan is None else plan.late_reads()
-    ref = m.run(frame, test_start=first_day, test_end=last_day, target=target, freq=freq, **horizon, **extra)
+    # The noise can push a forecast mapped back (`sinh` of a VST target) to infinity: that is a move, not a missing forecast.
+    with non_finite_kept():
+        ref = m.run(frame, test_start=first_day, test_end=last_day, target=target, freq=freq, **horizon, **extra)
     issued = [r for r in ref._results if r["run_date"] == run_day]
     if zeros is not None:  # the forecasts of 0 a `zero_when` made without a fit (`models._row_target`)
         zeros.update((r["hour"], r["horizon"]) for r in issued if r.get("detail") == "zero_when")

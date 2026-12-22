@@ -382,12 +382,13 @@ def test_a_forecast_is_in_exactly_one_group(prices):
     errors = np.random.default_rng(0).normal(0, 3, prices.shape)
     records = priced_records(prices, errors)
     records[7]["actual"] = float("nan")  # no finite actual: no level
-    records[9]["prediction"] = float("nan")  # no prediction: still a forecast, at its level
+    records[9]["prediction"] = float("nan")  # no prediction: no forecast, so in no group either
     report = EvaluationReport({"a": records}, [MAEEvaluator()])
 
     table = report.by_price_level().set_index("price_level")
 
-    assert table["forecasts"].sum() == len(records) - 1
+    assert table["forecasts"].sum() == len(records) - 2
+    assert report.summary()["forecasts"].tolist() == [len(records) - 1]
 
 
 def test_the_threshold_is_one_number_for_all_models_from_all_their_actuals(prices):

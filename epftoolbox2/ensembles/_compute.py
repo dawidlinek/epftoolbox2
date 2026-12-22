@@ -47,7 +47,7 @@ from ..results.manifest import (
     manifest_path,
 )
 from ..results.ref import ModelResultRef, issued_mae, split_by_window
-from ..results.store import with_status
+from ..results.store import NON_FINITE_FORECAST, with_status
 from ..results.windows import SKIP_TARGET_IN_TEST, TEST, VALIDATION, RunWindows
 from ..results.vintages import union_vintages
 from .base import Choice, Ensemble
@@ -257,6 +257,12 @@ def compute(
         picked, prediction = picked[kept], prediction[kept]
         rung = None if rung is None else rung[kept]
 
+    finite = np.isfinite(prediction)  # a mean of finite members can still overflow: no forecast, as a model's
+    non_finite = grid.codes[picked[~finite]]
+    if len(non_finite):
+        picked, prediction = picked[finite], prediction[finite]
+        rung = None if rung is None else rung[finite]
+
     records = _records(grid, picked, prediction, freq, stored, rung, ensemble.members)
     if path is not None:
         # In this order: results with no manifest of an ensemble are not an ensemble's, and nothing overwrites them.
@@ -287,6 +293,7 @@ def compute(
             tuple(ensemble.members) if isinstance(ensemble, FallbackEnsemble) else None,
             chosen_through,
             tuple(absent),
+            non_finite,
         ),
         choices,
     )
@@ -780,10 +787,12 @@ def _ref(
     ladder: Optional[Tuple[str, ...]] = None,
     chosen_through: Optional[str] = None,
     passed_over: Tuple[str, ...] = (),
+    non_finite: np.ndarray = np.empty(0, dtype=np.int64),
 ) -> ModelResultRef:
     """The ref of the whole, with a ref per window of what this run or report names, as a model's has. `horizons` are the ones
     the members were run with, `weekdays` the weekdays they issued on (None for every day), `ladder` a fallback's members
-    in rung order, and `chosen_through` a frozen average's last day in sample, whose planned keys are `chosen_in_sample`."""
+    in rung order, `chosen_through` a frozen average's last day in sample, whose planned keys are `chosen_in_sample`, and
+    `non_finite` the keys whose combined prediction isn't finite, no forecasts (`non_finite_forecast`)."""
     horizons = tuple(horizons)
     weekdays = None if weekdays is None else tuple(weekdays)
     calendar = IssueCalendar(freq, like.zone, horizons, weekdays)
@@ -809,15 +818,12 @@ def _ref(
         passed_over=passed_over,
     )
     if like.windows is None:
-        run = codes >> _RUN_SHIFT
-        read = (run >= _ordinal(ref.test_start)) & (run <= _ordinal(ref.test_end))
-        if ref.horizons is not None:  # what `iter_records` reads of the file
-            read &= np.isin((codes >> _HORIZON_SHIFT) & _LOW_16, ref.horizons)
-        if ref.issue_days is not None:  # and of the weekdays: an ordinal's weekday, 1 being a Monday
-            read &= np.isin((run - 1) % 7, ref.issue_days)
-        ref.produced = int(read.sum())
-        in_sample = _in_sample(calendar, ref.test_start, ref.test_end, chosen_through)
-        ref.skipped = {**in_sample, **_missing(ref.count - ref.produced - sum(in_sample.values()))}
+        ref.produced = _held(ref, codes)
+        known = {
+            **_in_sample(calendar, ref.test_start, ref.test_end, chosen_through),
+            **_overflowed(ref, non_finite),
+        }
+        ref.skipped = {**known, **_missing(ref.count - ref.produced - sum(known.values()))}
         _say_what_is_missing(ref.name, {None: ref})
         return ref
     parts = split_by_window(ref, like.windows, calendar, target_before=stored.target_before)
@@ -825,21 +831,42 @@ def _ref(
         parts.pop(VALIDATION, None)
     for window, part in parts.items():
         every = like.windows.validation_every if window == VALIDATION else 1
-        in_sample = _in_sample(calendar, part.test_start, part.test_end, chosen_through, every)
-        part.skipped.update(in_sample)
+        known = {
+            **_in_sample(calendar, part.test_start, part.test_end, chosen_through, every),
+            **_overflowed(part, non_finite),
+        }
+        part.skipped.update(known)
         part.skipped.update(
-            _missing(part.count - part.produced - part.skipped.get(SKIP_TARGET_IN_TEST, 0) - sum(in_sample.values()))
+            _missing(part.count - part.produced - part.skipped.get(SKIP_TARGET_IN_TEST, 0) - sum(known.values()))
         )
     ref.by_window = parts
     ref.count = sum(part.count for part in parts.values())
     ref.produced = sum(part.produced for part in parts.values())
     ref.skipped = {
         reason: total
-        for reason in (SKIP_CHOSEN_IN_SAMPLE, SKIP_MEMBER_MISSING)
+        for reason in (SKIP_CHOSEN_IN_SAMPLE, NON_FINITE_FORECAST, SKIP_MEMBER_MISSING)
         if (total := sum(part.skipped.get(reason, 0) for part in parts.values()))
     }
     _say_what_is_missing(ref.name, parts)
     return ref
+
+
+def _held(ref: ModelResultRef, codes: np.ndarray) -> int:
+    """How many of the keys `codes` are of `ref`: issued in its period, for its horizons and on its weekdays, as `iter_records`
+    reads them of the file."""
+    run = codes >> _RUN_SHIFT
+    read = (run >= _ordinal(ref.test_start)) & (run <= _ordinal(ref.test_end))
+    if ref.horizons is not None:
+        read &= np.isin((codes >> _HORIZON_SHIFT) & _LOW_16, ref.horizons)
+    if ref.issue_days is not None:  # an ordinal's weekday, 1 being a Monday
+        read &= np.isin((run - 1) % 7, ref.issue_days)
+    return int(read.sum())
+
+
+def _overflowed(ref: ModelResultRef, non_finite: np.ndarray) -> Dict[str, int]:
+    """How many of the keys whose combined prediction isn't finite (`non_finite`) are of `ref`, as a skip reason."""
+    count = _held(ref, non_finite) if len(non_finite) else 0
+    return {NON_FINITE_FORECAST: count} if count else {}
 
 
 def _missing(count: int) -> Dict[str, int]:

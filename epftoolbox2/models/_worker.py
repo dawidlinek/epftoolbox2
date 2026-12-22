@@ -15,7 +15,7 @@ import warnings
 import numpy as np
 from threadpoolctl import ThreadpoolController
 
-from ..results.store import with_status
+from ..results.store import NON_FINITE_FORECAST, is_finite_prediction, with_status
 from ..scalers.registry import make_scaler
 from ..scalers.standard import StandardScaler
 from ._calendar import (
@@ -136,6 +136,10 @@ SKIP_NOT_PUBLISHED = "not_published"
 # A model with `normalise_by` whose issue row's scale is zero or negative: nothing to multiply the forecast by
 # (`models._row_target`); a missing one is `missing_test_predictors`.
 SKIP_NON_POSITIVE_SCALE = "non_positive_scale"
+# A fit whose forecast is no finite number (NaN or an infinity: a diverged fit, an overflow mapping a forecast back, the mean
+# of members +inf and -inf, `member_mean`), from finite inputs. Decided in the parent when the record comes back
+# (`non_finite_tasks`), so every model's path, the engine's and a stored fit's alike, counts it as no forecast.
+SKIP_NON_FINITE_FORECAST = NON_FINITE_FORECAST
 
 # In `PredictorPlan.day_lists`, next to list ids: a day no matching forecast of that (period, horizon) reads, and a day
 # the function returned a list on that no forecast uses, which matches nothing.
@@ -876,15 +880,59 @@ def _fit_member(
     return scaler.inverse(float(pred)), coefs, extra, None
 
 
+def non_finite_outcome(record: Dict) -> Optional[str]:
+    """The skip outcome of a forecast record whose prediction is no finite number (`"non_finite_forecast: prediction nan"`),
+    or None for one that is."""
+    prediction = record.get("prediction")
+    return None if is_finite_prediction(prediction) else f"{SKIP_NON_FINITE_FORECAST}: prediction {prediction}"
+
+
+# How many blocks (`non_finite_kept`) the current thread or task is in: a run there keeps the forecasts that are no finite
+# number as records. A depth per context, as `base._QUIET_SHORTFALL`.
+_NON_FINITE_KEPT: contextvars.ContextVar[int] = contextvars.ContextVar("epftoolbox2_non_finite_kept", default=0)
+
+
+@contextlib.contextmanager
+def non_finite_kept():
+    """Runs inside keep a forecast that is NaN or infinite as a record instead of a skip. For `verify`'s runs in memory alone,
+    which ask whether a forecast moved: noise that pushes one to infinity moved it, and noise that does it to every forecast of
+    a day must not make the run raise for having none."""
+    _NON_FINITE_KEPT.set(_NON_FINITE_KEPT.get() + 1)
+    try:
+        yield
+    finally:
+        _NON_FINITE_KEPT.set(_NON_FINITE_KEPT.get() - 1)
+
+
+def non_finite_tasks(
+    records: List[Dict], first_day: datetime.date
+) -> Tuple[List[Dict], List[Tuple[Tuple[int, int, int], str]]]:
+    """`records` split into the forecasts and, for those whose prediction is no finite number, their tasks `(period, horizon,
+    day)` (the day counted from `first_day`, the run's first) with their skip outcome (`non_finite_outcome`): such a record is
+    no forecast, and is counted and written as a skip record in its place. Within `non_finite_kept` all are forecasts."""
+    if _NON_FINITE_KEPT.get() > 0:
+        return records, []
+    kept, skipped = [], []
+    for record in records:
+        outcome = non_finite_outcome(record)
+        if outcome is None:
+            kept.append(record)
+            continue
+        day = (datetime.date.fromisoformat(record["run_date"]) - first_day).days
+        skipped.append(((int(record["hour"]), int(record["horizon"]), day), outcome))
+    return kept, skipped
+
+
 def member_mean(values: Any) -> float:
     """The mean of a forecast's members (seeds) in target units: `math.fsum` divided by their number, exactly rounded so their
-    order can't change a bit; with an infinite member (an overflow, as `verify`'s control can cause) numpy's mean, NaN or
-    infinite, where `fsum` would raise."""
+    order can't change a bit; with an infinite member (an overflow, as `verify`'s control can cause), or members whose sum
+    overflows, numpy's mean, NaN or infinite, where `fsum` would raise."""
     values = [float(value) for value in np.ravel(values)]
     try:
         return math.fsum(values) / len(values)
     except (ValueError, OverflowError):
-        return float(np.mean(values))
+        with np.errstate(over="ignore", invalid="ignore"):
+            return float(np.mean(values))
 
 
 def _tagged(reason: str, member) -> str:
@@ -898,12 +946,11 @@ def _tagged(reason: str, member) -> str:
 
 def _combined(record: Dict, predictions: List[float]) -> Dict:
     """The record of a model with a list of training windows, from its first member's: the prediction is the members' mean in
-    target units, `math.fsum` divided by their number (exactly rounded, so their order can't change a bit), `member_predictions`
-    holds theirs in member order, and the coefficients are empty (decision 11 of the step 4 spec)."""
+    target units (`member_mean`: exactly rounded, so their order can't change a bit), `member_predictions` holds theirs in member order, and the coefficients are empty (decision 11 of the step 4 spec)."""
     out = {}
     for key, value in record.items():
         if key == "prediction":
-            out["prediction"] = math.fsum(predictions) / len(predictions)
+            out["prediction"] = member_mean(predictions)
             out["member_predictions"] = [float(prediction) for prediction in predictions]
         elif key == "coefficients":
             out["coefficients"] = []

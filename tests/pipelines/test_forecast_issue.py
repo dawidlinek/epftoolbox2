@@ -23,7 +23,7 @@ from threadpoolctl import threadpool_limits
 from epftoolbox2.clock import FakeClock, use_clock
 from epftoolbox2.ensembles import AverageEnsemble, FallbackEnsemble
 from epftoolbox2.information_set import Availability, InformationSet, InformationSetError
-from epftoolbox2.models import HistGBModel, LEARModel, NaiveModel, OLSModel
+from epftoolbox2.models import BaseModel, HistGBModel, LEARModel, NaiveModel, OLSModel
 from epftoolbox2.models import _engine_worker
 from epftoolbox2.models._fits import FitTooEarlyError
 from epftoolbox2.models.context import Use
@@ -580,6 +580,53 @@ def test_checks_turn_a_failing_member_day_into_check_failed_and_the_ladder_moves
     assert checked.rungs == {"2023-03-08": 1, "2023-03-09": 1}
     written = json.loads((tmp_path / "live" / "issues" / ISSUE / "r1" / "checks.json").read_text())
     assert written == json.loads(json.dumps(checked.checks))
+
+
+class NoNumber(BaseModel):
+    """Least squares that gives NaN where the issue row's last input is far out of its range; its fits aren't stored, so the
+    live call makes its forecasts through its own run."""
+
+    def _fit_predict(self, train_x, train_y, test_x):
+        if test_x[0, -1] > 1e3:
+            return float("nan"), []
+        return float(train_y.mean() + test_x[0] @ np.linalg.lstsq(train_x, train_y - train_y.mean(), rcond=None)[0]), []
+
+
+@pytest.mark.parametrize(
+    "checks", [None, ForecastChecks(), ForecastChecks(finite=False)], ids=["no checks", "checks", "no finite check"]
+)
+@pytest.mark.parametrize("source", ["stored fits", "run"])
+def test_a_forecast_that_is_no_finite_number_is_the_backtest_s_skip_and_the_ladder_moves_on(tmp_path, source, checks):
+    """An issue row whose inputs overflow the forecast to an infinity, served from a fit, or a model that gives NaN there: the
+    live record is the backtest's, a `non_finite_forecast` skip or, where the checks fail the day for it, `check_failed` with
+    the same `detail`, and the fallback serves that day from its next rung."""
+    predictors = [*PREDICTORS, "extra_d+{horizon}"]
+    data = DATA.copy()
+    row = data.index[(data.index.strftime("%Y-%m-%d") == ISSUE) & (data.index.hour == 5)]
+    if source == "stored fits":
+        # A standard deviation near 1: the scaled value is finite, and so the fit's prediction, which overflows mapped back.
+        data["wind_d+1"] /= data["wind_d+1"].std()
+        data.loc[row, "wind_d+1"] = 1e308
+    else:
+        data.loc[row, "extra_d+1"] = 1e6
+
+    def make():
+        model = (OLSModel if source == "stored fits" else NoNumber)(predictors, training_window=21, name="a")
+        ladder = FallbackEnsemble(["a", "b"], name="ladder")
+        return pipeline(model, ols("b", PREDICTORS[:1]), ensembles=[ladder], checks=checks)
+
+    folder = backtest(make, tmp_path, days=[ISSUE], data=data)
+    result = make().forecast(data, ISSUE, tmp_path / "live", horizon=2, deliver="ladder")
+    assert result.models["a"]["source"] == source
+    for name in ("a", "b", "ladder"):
+        assert keyed(result.records[name]) == keyed(read_records(folder / f"{name}.jsonl", statuses=None)), name
+        assert keyed(lines(tmp_path / "live" / f"{name}.jsonl")) == keyed(result.records[name]), name
+    (spoiled,) = [r for r in result.records["a"] if (r["hour"], r["horizon"]) == (5, 1)]
+    failing = checks is not None and checks.finite
+    assert spoiled["status"] == ("check_failed" if failing else "non_finite_forecast") and spoiled["prediction"] is None
+    assert spoiled["detail"].startswith("finite: 1 not finite (5 at " if failing else "prediction ")
+    assert result.models["a"]["forecasts"] == 47
+    assert (result.status, result.rungs) == ("fallback", {"2023-03-08": 1, "2023-03-09": 0})
 
 
 def test_the_revision_keeps_its_inputs_quality_and_the_fits_it_was_made_from(tmp_path):

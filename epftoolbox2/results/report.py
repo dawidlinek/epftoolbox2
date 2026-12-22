@@ -54,7 +54,7 @@ from .matching import rows_of_refs, training_day_frame
 from .ref import ModelResultRef
 from .live import live_fingerprint
 from .checks import CHECK_FAILED
-from .store import fingerprint_path
+from .store import NON_FINITE_FORECAST, fingerprint_path, status_of
 from .vintages import flag_mixed_classes, vintage_frame
 from .windows import TEST, VALIDATION, RunWindows
 
@@ -151,6 +151,13 @@ def _in_record_order(df: pd.DataFrame, first: Tuple[str, ...] = ()) -> pd.DataFr
     return df.sort_values(by, kind="stable").reset_index(drop=True) if by else df
 
 
+def _non_finite_skips(records: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
+    """The `skipped` of results passed in as a plain list: how many of its records have no finite prediction, if any, which are
+    no forecasts (`results.store.status_of`)."""
+    count = sum(status_of(record) == NON_FINITE_FORECAST for record in records)
+    return {NON_FINITE_FORECAST: count} if count else {}
+
+
 class EvaluationReport:
     """Tables and comparisons over the forecasts of one window of a run (see `epftoolbox2.results.windows`).
 
@@ -191,6 +198,7 @@ class EvaluationReport:
                     test_end="",
                     horizon=0,
                     _results=v,
+                    skipped=_non_finite_skips(v),
                 )
         held = sorted({ref.window or TEST for ref in self.refs.values()})
         if len(held) > 1:
@@ -1177,7 +1185,8 @@ class EvaluationReport:
         """Planned vs produced forecasts per model, with one column per skip reason.
 
         Models are only comparable on the forecasts they all produced; check this table before comparing.
-        `planned` equals `produced` for results passed in as plain lists. `df.attrs["passed_over"]`, only when there is one, names
+        For results passed in as plain lists `planned` is their number of records, all of them produced but those whose
+        prediction isn't finite (`non_finite_forecast`). `df.attrs["passed_over"]`, only when there is one, names
         per `FallbackEnsemble` the members `report(allow_missing=True)` passed over for lack of results.
         """
         reasons = sorted({reason for ref in self.refs.values() for reason in ref.skipped})

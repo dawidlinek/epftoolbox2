@@ -43,6 +43,7 @@ from .store import (
     LIVE_LOCK_STEM,
     LIVE_LOG_STEMS,
     MODE_LIVE,
+    NON_FINITE_FORECAST,
     OK_ONLY,
     STATUS_OK,
     ResultsLockedError,
@@ -54,6 +55,7 @@ from .store import (
     _Store,
     check_marks,
     check_reading,
+    forecast_or_skip,
     forecast_text,
     is_live_dir,
     is_parquet_path,
@@ -68,8 +70,9 @@ PARQUET_ROWS_PER_PART = 200_000
 PARQUET_FLUSH_SECONDS = 300.0
 PARQUET_MAX_BUFFERED_ROWS = 1_000_000
 _CRC_FIELD = b',"crc32":"'
-# The columns the per-key rule reads, and `mode`, which says whether a record is live (`results.store.check_reading`).
-_RULE_COLUMNS = ("hour", "horizon", "run_date", "revision", "status", "mode")
+# The columns the per-key rule reads (`prediction`: a forecast without a finite one is none, `results.store.status_of`), and
+# `mode`, which says whether a record is live (`results.store.check_reading`).
+_RULE_COLUMNS = ("hour", "horizon", "run_date", "prediction", "revision", "status", "mode")
 # What a part is written with: zstd, page checksums, dictionaries for everything but the floats, which are split by byte.
 _FLOAT_COLUMNS = ("prediction", "actual")
 _ZSTD_LEVEL = 3
@@ -387,6 +390,24 @@ def read_table(directory: Path, columns: Optional[Sequence[str]] = None, entries
 # --- the per-key rule -------------------------------------------------------------------------------------------------------
 
 
+def _forecasts(table) -> Tuple[Any, Any]:
+    """Per row, as booleans: whether it is a forecast, and whether it is written as one whose prediction isn't finite, which is
+    read as a `non_finite_forecast` skip record (`results.store.status_of`; a record without a `prediction` key is none)."""
+    import numpy as np
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    status = pc.cast(table.column("status"), pa.string())
+    ok = np.array(pc.fill_null(pc.equal(status, STATUS_OK), True).to_numpy(zero_copy_only=False), dtype=bool)
+    prediction = pc.fill_null(table.column("prediction"), float("nan")).to_numpy()
+    non_finite = ok & ~np.isfinite(prediction)
+    rows = np.flatnonzero(non_finite)
+    if len(rows):
+        layouts = schema.layouts_of(table.select([schema.KEYS_COLUMN]).take(pa.array(rows, pa.int64())))
+        non_finite[rows] = ["prediction" in keys for keys in layouts]
+    return ok & ~non_finite, non_finite
+
+
 def _rule_arrays(table):
     """numpy arrays of what the rule reads: whether a row has a whole key, its key, revision and whether it is a forecast."""
     import numpy as np
@@ -402,8 +423,7 @@ def _rule_arrays(table):
     valid = np.ones(table.num_rows, dtype=bool)
     for name in ("hour", "horizon", "run_date"):
         valid &= ~table.column(name).is_null().to_numpy(zero_copy_only=False)
-    status = pc.cast(table.column("status"), pa.string())
-    ok = pc.fill_null(pc.equal(status, STATUS_OK), True).to_numpy(zero_copy_only=False)
+    ok, _ = _forecasts(table)
     return (
         valid,
         ints("run_date", 0),
@@ -505,9 +525,11 @@ def _status_mask(table, rows, statuses: Optional[Iterable[str]]):
 
     if statuses is None:
         return np.ones(len(rows), dtype=bool)
+    statuses = set(statuses)
     status = pc.fill_null(pc.cast(table.column("status"), pa.string()), STATUS_OK)
-    keep = pc.is_in(status, value_set=pa.array(sorted(set(statuses)), pa.string())).to_numpy(zero_copy_only=False)
-    return keep[rows]
+    keep = pc.is_in(status, value_set=pa.array(sorted(statuses), pa.string())).to_numpy(zero_copy_only=False)
+    _, non_finite = _forecasts(table)
+    return np.where(non_finite, NON_FINITE_FORECAST in statuses, keep)[rows]
 
 
 def chosen_rows(
@@ -568,6 +590,7 @@ def read_records(
     rows = chosen_rows(directory, table, statuses, duplicates, stacklevel=6, visible=visible, marks=marks)
     for start in range(0, len(rows), 8192):  # dicts a batch at a time
         for record in schema.iter_dicts(table, rows=rows[start : start + 8192].tolist()):
+            record = forecast_or_skip(record)
             out = record if transform is None else transform(record)
             if out is not None:
                 yield out
