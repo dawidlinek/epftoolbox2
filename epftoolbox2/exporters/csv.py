@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from .base import Exporter
+from ..evaluators._compare import _ACTUAL_TOLERANCE
 from ..models._calendar import DAILY
 from ..models._contract import check_index, period_index
 from ..results.breakdowns import check_source_zone
@@ -16,6 +17,35 @@ _MERGE_KEYS = ["run_date", "target_date", "hour", "horizon"]
 def _clock_time(period: int) -> str:
     """Local wall-clock start of a quarter-hour period (0-95) as HH:MM."""
     return f"{period // 4:02d}:{period % 4 * 15:02d}"
+
+
+def _merge_model(base_df: pd.DataFrame, model_df: pd.DataFrame, model_name: str) -> pd.DataFrame:
+    """`base_df` (the models before `model_name`) outer-merged with `model_df` on the forecast keys. A key's `actual` is the
+    first known one of the models holding it and its `day_in_test` the first holder's, so a key the first model lacks (a
+    benchmark that skips unpublished days, listed first) still has its actual, and so does one whose first holder ran before
+    the target was out. Two models with different actuals for a key, beyond round-off (`_ACTUAL_TOLERANCE`, as the comparison
+    tables judge them), raise ValueError: they were scored against different targets and one column can't hold both."""
+    merged = base_df.merge(model_df, on=_MERGE_KEYS, how="outer", suffixes=("", "_other"), indicator=True)
+    held = merged["actual"].to_numpy(dtype=np.float64, na_value=np.nan)  # a null actual (None) is a missing one
+    theirs = merged["actual_other"].to_numpy(dtype=np.float64, na_value=np.nan)
+    known = ~np.isnan(held) & ~np.isnan(theirs)
+    differs = known & ~np.isclose(held, theirs, rtol=_ACTUAL_TOLERANCE, atol=_ACTUAL_TOLERANCE)
+    if differs.any():
+        at = int(np.argmax(differs))
+        first = merged.iloc[at]
+        raise ValueError(
+            f"CsvExporter: {model_name!r} and a model listed before it disagree on the `actual` of {int(differs.sum())} "
+            f"forecast(s), the first issued on {first['run_date']} for {first['target_date']} (period {first['hour']}, "
+            f"horizon {first['horizon']}: {theirs[at]} against {held[at]}): they were not run on the same targets, and the "
+            "file has one `actual` column. Export them from separate reports."
+        )
+    missing = np.isnan(held) & ~np.isnan(theirs)
+    if missing.any():
+        merged.loc[missing, "actual"] = theirs[missing]
+    new = (merged["_merge"] == "right_only").to_numpy()
+    if new.any():
+        merged.loc[new, "day_in_test"] = merged.loc[new, "day_in_test_other"]
+    return merged.drop(columns=["actual_other", "day_in_test_other", "_merge"])
 
 
 class CsvExporter(Exporter):
@@ -83,20 +113,19 @@ class CsvExporter(Exporter):
                 }
             )
             model_df[f"{model_name}_error"] = model_df[f"{model_name}_prediction"] - model_df["actual"]
-            keep = _MERGE_KEYS + [f"{model_name}_prediction", f"{model_name}_error"]
+            keep = base_cols + [f"{model_name}_prediction", f"{model_name}_error"]
             if base_df is None:
-                base_df = model_df[base_cols + [f"{model_name}_prediction", f"{model_name}_error"]].copy()
+                base_df = model_df[keep].copy()
             else:
-                base_df = base_df.merge(
-                    model_df[keep],
-                    on=_MERGE_KEYS,
-                    how="outer",
-                )
+                base_df = _merge_model(base_df, model_df[keep], model_name)
             del model_df
 
         model_cols = [col for name in model_names for col in (f"{name}_prediction", f"{name}_error")]
         if base_df is None:  # every model is empty: the header, with the dtypes a join on the keys needs
             base_df = pd.DataFrame({col: pd.Series(dtype=self._KEY_DTYPES.get(col, "object")) for col in base_cols})
+        elif base_df["day_in_test"].dtype.kind == "f" and base_df["day_in_test"].notna().all():
+            # Every row's from some model: the outer merges' NaN are filled, so the column reads as without them.
+            base_df["day_in_test"] = base_df["day_in_test"].astype("int64")
         if list(base_df.columns) != base_cols + model_cols:
             base_df = base_df.reindex(columns=base_cols + model_cols)
 
