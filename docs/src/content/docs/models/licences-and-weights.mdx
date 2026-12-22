@@ -21,7 +21,8 @@ until when, the runtime packages its numbers depend on, and the weight files wit
 - **Every report** says what each model is under: `report.provenance()`, a "Model provenance" block in the terminal exporter,
   `<stem>.provenance.csv` next to the `CsvExporter` file and a "Provenance" sheet in the `ExcelExporter` workbook.
 
-A core model has no card, and none of this changes anything of its runs, files or reports. The trees, the
+A core model has no card, and none of this changes anything of its runs, files or reports (but for a row in the report where its
+results [mix epftoolbox2 releases](#in-the-report)). The trees, the
 [neural networks](/epftoolbox2/models/neural-networks/), the [in-context models](/epftoolbox2/models/in-context/) (`TabPFNModel`,
 `TabICLModel`) and the [foundation models](/epftoolbox2/models/foundation-models/) (`T0Model`, `ChronosModel`, `PatchTSTFMModel`,
 `TimestralModel`, `TimesFMModel`; the last two under flagged licences) have cards, the last nine with weights to fetch, and a
@@ -125,7 +126,9 @@ report = pipeline.report("results", test_start="2025-01-01", test_end="2025-12-3
 provenance = report.provenance()
 ```
 
-One row per model with a card (an empty table, with the same columns, when no model has one):
+One row per model with a card. A model without one gets a row only where its results mix
+[epftoolbox2 releases](/epftoolbox2/model-pipeline/caching/#how-it-works), with `runtime` alone. With neither the table is empty, with
+the same columns:
 
 | Column | What it holds |
 |--------|---------------|
@@ -134,7 +137,7 @@ One row per model with a card (an empty table, with the same columns, when no mo
 | `commercial_use`, `revenue_cap` | False for a non-commercial licence; the revenue above which the licence gives no rights |
 | `attribution` | what a publication must credit |
 | `weights`, `sha256` | `repo@revision` of the cache, or the path given as `weights=`; the first 12 hex digits of each file's hash |
-| `runtime` | each runtime package's version (and commit), then the settings a resume compares (`device=cpu, threads_per_fit=1`) |
+| `runtime` | each runtime package's version (and commit), then the settings a resume compares (`device=cpu, threads_per_fit=1`), then, where the results file mixes them, each epftoolbox2 release and commit its forecasts were made with |
 | `corpus`, `corpus_end`, `released` | what the weights were trained on, its last day, the weights' release |
 | `validation_verdict`, `test_verdict` | the verdict of each window of the run; empty for a window the run has not |
 

@@ -81,8 +81,8 @@ has fewer in a group than another is visible in the table. When the models of a 
 
 ## Model Provenance
 
-A report with a model that has a card (see [Licences and Weights](/epftoolbox2/models/licences-and-weights/)) prints a "Model
-provenance" table before the metric tables, whatever `show` lists: each such model's licence, attribution, weights, runtime and
+A report with a model that has a card (see [Licences and Weights](/epftoolbox2/models/licences-and-weights/)), or whose results mix
+[epftoolbox2 releases](/epftoolbox2/model-pipeline/caching/#how-it-works), prints a "Model provenance" table before the metric tables, whatever `show` lists: each such model's licence, attribution, weights, runtime and
 contamination verdicts. Without one nothing more is printed.
 
 ## In Pipeline

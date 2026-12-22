@@ -218,6 +218,15 @@ an issue day it didn't sample.
 
 ### Fixed
 
+- **Results resumed under another epftoolbox2 release say so.** A resume wrote its own `package_version` and `git_sha` over the
+  manifest's, so a file half made with an older release named only the newer one, with no warning, though a release can change
+  numbers. The manifest now lists every release and commit the file's forecasts were made with in `version_history`, once there are
+  two (no key before), every run into such a file warns, and `report.provenance()` and the exporters show them, for a model without a
+  card too, which then has a row with its `runtime` alone. The resume isn't refused. Manifests written before load as they are, and
+  count their own `package_version` and `git_sha` as the first entry; what an earlier resume wrote over is lost.
+  - **`package_version` and `git_sha` are the last run's that added a forecast.** Reading finished results back under a newer
+    release no longer puts that release's name on them.
+  - **`git_sha` is `None` for an installed package.** One in a project's `.venv` recorded the commit of the project around it.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the

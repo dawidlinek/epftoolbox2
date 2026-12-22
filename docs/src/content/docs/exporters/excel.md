@@ -62,7 +62,8 @@ The Excel file includes color-coded metrics in each horizon context separate:
 
 ## Model Provenance
 
-A report with a model that has a card (see [Licences and Weights](/epftoolbox2/models/licences-and-weights/)) gets a last sheet,
+A report with a model that has a card (see [Licences and Weights](/epftoolbox2/models/licences-and-weights/)), or whose results mix
+[epftoolbox2 releases](/epftoolbox2/model-pipeline/caching/#how-it-works), gets a last sheet,
 "Provenance", with `report.provenance()`, whatever `sheets` lists. Without one the workbook is as before.
 
 ## In Pipeline
