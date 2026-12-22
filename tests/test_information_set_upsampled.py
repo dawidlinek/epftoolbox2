@@ -229,7 +229,7 @@ def test_frames_and_columns_with_no_spread_value_are_judged_bit_for_bit_as_befor
 
 
 def test_a_native_quarter_hourly_run_is_the_same_file_with_the_record(tmp_path):
-    """The forecasts and the manifest (its training cut has no `target_periods`) of native 15-minute data that went through
+    """The forecasts and the manifest (its training cut has no `native_periods`) of native 15-minute data that went through
     ResampleTransformer next to an upsampled price are, byte for byte, those of the frame without a record."""
     frame = _quarters().join(_hourly(seed=4).rename(columns={"load_actual": "price"}), how="outer")
     frame = _with_one(ResampleTransformer(freq="15min").transform(frame))
@@ -242,7 +242,7 @@ def test_a_native_quarter_hourly_run_is_the_same_file_with_the_record(tmp_path):
         manifest = {key: value for key, value in manifest.items() if key not in ("created_at", "updated_at")}
         stored.append((sorted((tmp_path / name / "ols.jsonl").read_text().splitlines()), manifest))
     assert stored[0] == stored[1]
-    assert "target_periods" not in stored[0][1]["training_cut"]
+    assert "native_periods" not in stored[0][1]["training_cut"]
 
 
 def test_an_upsampled_column_under_another_rule_keeps_its_resolution_and_manifest():
@@ -265,6 +265,34 @@ def test_a_column_that_changes_resolution_is_read_at_each_part_s_own_period():
     clock = told._issue_clock(days, frame.index, "15min")
     known = clock.available(told.resolve("load_actual_h-2"), np.array([49]), 15)[0] <= clock.issue
     assert known.tolist() == [day >= pd.Timestamp("2024-02-05") for day in days]  # D 10:15 is quarter-hourly from 02-05
+
+
+def test_a_gap_makes_no_value_longer_than_it_is():
+    """An hour the feed skipped just before its last value, and the first quarter-hour after hourly data, are no coarser values: an
+    hourly frame with a missing hour is judged as one without a record, and the first quarter-hour is known after itself."""
+    for missing in (["08:00"], ["06:00", "07:00", "08:00"]):
+        hourly = _hourly("2024-02-01", "2024-02-09 10:00")
+        hourly.loc[[pd.Timestamp(f"2024-02-09 {hour}", tz=ZONE) for hour in missing], "load_actual"] = np.nan
+        assert native_periods_of(ResampleTransformer(freq="1h").transform(hourly)) == {"load_actual": ()}
+        (record,) = native_periods_of(ResampleTransformer(freq="15min").transform(hourly))["load_actual"]
+        assert record.lengths == (60.0,)
+
+    switch = pd.concat([_hourly("2024-01-20", "2024-02-05"), _quarters("2024-02-05", "2024-02-15")])
+    (record,) = native_periods_of(ResampleTransformer(freq="15min").transform(switch))["load_actual"]
+    midnight = pd.Timestamp("2024-02-05", tz=ZONE).value / 60_000_000_000
+    assert record.end_of(np.array([midnight, midnight + 15.0])).tolist() == [midnight, midnight + 15.0]
+
+
+def test_a_rule_on_a_feature_s_own_name_reads_the_periods_of_its_column():
+    """`meter_s41` under a rule of its own, with none for `meter`: it holds the hourly value of 10:00-11:00 all the same."""
+    hourly = _hourly("2024-02-01", "2024-02-12").rename(columns={"load_actual": "meter"})
+    profile = DailyProfileTransformer(columns="meter", freq="15min")
+    frame = profile.transform(ResampleTransformer(freq="15min").transform(hourly))
+    info = InformationSet("11:45", ZONE, rules={"meter_s*": Availability.realised("1h")}).with_source_rules([profile])
+    names = ["meter_s39", "meter_s41"]
+    span = ("15min", frame.index, "2024-02-05", "2024-02-06", 1)
+    assert _late(info.for_frame(frame), names, *span) == [("meter_s41", 0)]
+    assert _late(info, names, *span) == []
 
 
 # ---------------------------------------------------------------------------
@@ -550,6 +578,33 @@ def test_a_live_frame_that_ends_mid_morning_is_judged_as_the_backtest_is():
     )
 
 
+def test_a_live_directory_goes_on_when_the_periods_of_the_frame_change(tmp_path):
+    """A live frame rolls on and has gaps, so the periods its values came from aren't compared: hourly history leaving a frame, or
+    an hour missing from the feed, stops no day's forecast."""
+
+    def live(day, first, missing=None, freq="15min"):
+        hourly = _hourly()
+        known = hourly[hourly.index < pd.Timestamp(f"{day} 10:00", tz=ZONE)]
+        if missing is not None:
+            known = known.drop(pd.Timestamp(f"{day} {missing}", tz=ZONE))
+        fine = _quarters("2024-01-25", f"{day} 10:15")
+        parts = [known[known.index < fine.index[0]], fine] if freq == "15min" else [known]
+        frame = pd.concat(parts).loc[first:]
+        whole = pd.date_range(frame.index[0], pd.Timestamp(day, tz=ZONE) + pd.Timedelta(days=2), freq=freq)
+        frame = _with_one(ResampleTransformer(freq=freq).transform(frame).reindex(whole, copy=True))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pipeline = ModelPipeline(information_set=InformationSet("11:45", ZONE, rules=STATIC)).add_model(_ols())
+            result = pipeline.forecast(frame, day, str(tmp_path / freq), target="load_actual", horizon=1, freq=freq)
+        return frame, result
+
+    first, _ = live("2024-02-07", "2024-01-22")
+    second, _ = live("2024-02-08", "2024-01-26")
+    assert native_periods_of(first)["load_actual"] and not native_periods_of(second)["load_actual"]
+    live("2024-02-07", "2024-01-22", freq="1h")
+    live("2024-02-08", "2024-01-22", missing="08:00", freq="1h")
+
+
 def test_each_pooled_zone_is_read_by_its_own_frame():
     """One zone's load is hourly and spread, the other's natively quarter-hourly: a change of D's 10:00-11:00 moves nothing in the
     first, and D's own 10:15 target still trains the second (realised at 11:30)."""
@@ -644,20 +699,20 @@ def test_a_plan_made_before_the_run_is_for_that_run():
 
 
 def test_a_resume_compares_the_period_of_the_target(tmp_path):
-    """A store trained on quarter-hours read as such isn't continued by a run that reads the hours they came from: `target_periods`
-    of the training cut. The same reading resumes."""
+    """A store trained on quarter-hours read as such isn't continued by a run that reads the hours they came from:
+    `native_periods` of the training cut. The same reading resumes."""
     frame = _with_one(ResampleTransformer(freq="15min").transform(_hourly()))
     save = {"save_dir": str(tmp_path)}
     _quiet_run(_published_pipeline(), _without_record(frame), **save)
-    with pytest.raises(ManifestMismatchError, match="target_periods"):
+    with pytest.raises(ManifestMismatchError, match="native_periods"):
         _quiet_run(_published_pipeline(), frame, **save)
 
     fresh = {"save_dir": str(tmp_path / "fresh")}
     first = _quiet_run(_published_pipeline(), frame, **fresh)
     assert _predictions(_quiet_run(_published_pipeline(), frame, **fresh)).equals(_predictions(first))
     cut = json.loads((tmp_path / "fresh" / "ols.manifest.json").read_text())["training_cut"]
-    assert cut["target_periods"] == [60.0]
-    with pytest.raises(ManifestMismatchError, match="target_periods"):
+    assert cut["native_periods"] == {"load_actual": [60.0]}
+    with pytest.raises(ManifestMismatchError, match="native_periods"):
         _quiet_run(_published_pipeline(), _without_record(frame), **fresh)
 
 
@@ -673,8 +728,39 @@ def test_a_resume_compares_the_periods_known_only_reads(tmp_path):
 
     _quiet_run(pipeline(), frame, save_dir=str(tmp_path))
     _quiet_run(pipeline(), frame, save_dir=str(tmp_path))
-    with pytest.raises(ManifestMismatchError, match="periods"):
+    with pytest.raises(ManifestMismatchError, match="native_periods"):
         _quiet_run(pipeline(), _without_record(frame), save_dir=str(tmp_path))
+
+
+def test_a_resume_compares_only_the_periods_that_decide(tmp_path):
+    """The periods in the test period's data that are longer than a slot of the run's: an hourly model of a series that was spread and
+    brought back resumes what an earlier version wrote, `x_d-1` is known whatever its period, and a frame that grew past the test
+    period by hourly days resumes as it was."""
+    back = ResampleTransformer(freq="1h").transform(ResampleTransformer(freq="15min").transform(_hourly()))
+    frame = LagTransformer(columns=["load_actual"], lags=[1], freq="day").transform(_with_one(back))
+    assert native_periods_of(frame)["load_actual"]
+    spread = LagTransformer(columns=["load_actual"], lags=[1], freq="day").transform(
+        _with_one(ResampleTransformer(freq="15min").transform(_hourly()))
+    )
+    grown = pd.concat([_quarters("2024-01-01", "2024-02-10"), _hourly("2024-02-10", "2024-02-15")])
+    grown = _with_one(ResampleTransformer(freq="15min").transform(grown))
+    before = _with_one(ResampleTransformer(freq="15min").transform(_quarters("2024-01-01", "2024-02-10")))
+    assert native_periods_of(grown)["load_actual"] and not native_periods_of(before)["load_actual"]
+    naive = NaiveModel(["load_actual_d-1"], name="ols")
+    for number, (model, freq, stored, resumed) in enumerate(
+        [
+            (_ols(), "1h", _without_record(frame), frame),
+            (naive, "15min", _without_record(spread), spread),
+            (_ols(), "15min", before, grown),
+        ]
+    ):
+        info = InformationSet("11:45", ZONE, rules=STATIC)
+        save = {"save_dir": str(tmp_path / str(number)), "freq": freq}
+        first = _quiet_run(ModelPipeline(information_set=info).add_model(model), stored, **save)
+        again = _quiet_run(ModelPipeline(information_set=info).add_model(model), resumed, **save)
+        assert _predictions(again).equals(_predictions(first))
+        cut = json.loads((tmp_path / str(number) / "ols.manifest.json").read_text())["training_cut"]
+        assert "native_periods" not in cut
 
 
 @pytest.mark.parametrize("rebuilt", [False, True])
@@ -810,6 +896,51 @@ def test_an_untold_spread_realised_column_warns_where_it_can_matter():
     resample = ResampleTransformer(freq="15min").transform
     assert warned(_without_record(resample(_solar(8))), ["load_actual"], "d-1") == 1
     assert warned(_without_record(resample(_solar(0))), ["load_actual"], "d-1") == 0
+
+
+@pytest.mark.parametrize(
+    "name, known",
+    [("load_actual_h-24", True), ("load_actual_h-12", False), ("load_actual_d-1", True), ("load_actual", False)],
+)
+def test_a_value_known_whatever_its_period_is_no_reason_to_warn(name, known):
+    from epftoolbox2.models._contract import known_whatever_the_period
+
+    info = InformationSet("11:45", ZONE)
+    assert known_whatever_the_period(name, info, 15, 60.0) is known
+    slow = InformationSet("11:45", ZONE, rules={"load_actual": Availability.realised("12h")})
+    assert known_whatever_the_period(name, slow, 15, 60.0) is False
+
+
+def test_a_spread_column_read_through_ctx_alone_warns():
+    def asks(ctx):
+        return ["one_d+1"] if ctx.published("load_actual") else ["one_d+1", "other_d+1"]
+
+    frame = ResampleTransformer(freq="15min").transform(_hourly()).assign(other=2.0, price=_quarters()["load_actual"])
+    frame = LagTransformer(columns=["other"], lags=[-1], freq="day").transform(_with_one(frame))
+    info = InformationSet("11:45", ZONE, rules={**STATIC, "other": Availability.static()})
+    pipeline = ModelPipeline(information_set=info).add_model(OLSModel(asks, training_window=7, name="m"))
+    run = dict(test_start=ISSUE, test_end=ISSUE, target="price", horizon=1, freq="15min")
+    with pytest.warns(UserWarning, match=SPREAD):
+        pipeline.run(data=_without_record(frame), **run)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=f".*{SPREAD}")
+        pipeline.run(data=frame, **run)
+
+
+@pytest.mark.parametrize("past, target, warns", [(("load_actual",), "price", True), ((), "load_actual", False)])
+def test_a_spread_series_of_a_foundation_model_warns(past, target, warns):
+    """A past series reads D's own values as far as its rule calls them known; the target's context ends at D-1 by default."""
+    from tests.models.test_foundation import FakeFM
+
+    frame = ResampleTransformer(freq="15min").transform(_hourly()).assign(price=_quarters()["load_actual"])
+    model = FakeFM(known_ahead=(), past=past, context=3, name="fm", newest_target="published" if past else "d-1")
+    pipeline = ModelPipeline(information_set=InformationSet("11:45", ZONE), availability="warn").add_model(model)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        pipeline.run(
+            data=_without_record(frame), test_start=ISSUE, test_end=ISSUE, target=target, horizon=1, freq="15min"
+        )
+    assert any(SPREAD in str(one.message) for one in caught) is warns
 
 
 def test_a_column_empty_between_its_hours_is_seen_as_hourly():
