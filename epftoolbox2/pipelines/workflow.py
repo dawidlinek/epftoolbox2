@@ -131,6 +131,11 @@ class Workflow:
     `timezone`, `on_invalid` and `source_validators` of a data pipeline too. A
     null section is an empty one, and a key no section has raises `ValueError`.
 
+    Every relative path in the YAML (the pipeline files, `save_dir`, an inline
+    source's or exporter's, a cache path) is relative to the YAML's directory,
+    and one in a pipeline file to that file's. `cache: true` is no path: its
+    `.cache/sources` is in the working directory.
+
     `model_index` selects a single model by index from the model list, enabling
     SLURM array jobs where each task runs one model. With `models_per_task: k`, task i runs the block of models
     `[i*k, (i+1)*k)` in the order of the list, the last block maybe short, and `array_size()` (CLI: `epf array
@@ -299,6 +304,14 @@ class Workflow:
             return self._yaml_dir / p
         return p
 
+    def _cache(self) -> Any:
+        """The cache of a data run: `cache_path`, else `data_cache`; a relative path is the YAML's, as `_resolve` reads it. It
+        stays text, whose trailing slash says that it is a directory; an unset `$VAR` is left for the data pipeline to refuse."""
+        cache = self.cache_path if self.cache_path else self.data_cache
+        if not cache or not isinstance(cache, (str, os.PathLike)) or self._yaml_dir is None:
+            return cache
+        return os.path.join(self._yaml_dir, os.path.expanduser(os.path.expandvars(cache)))
+
     def _apply_environment(self) -> None:
         """Set env vars before any numpy/sklearn imports in worker processes."""
         os.environ["OMP_NUM_THREADS"] = "1"
@@ -335,7 +348,10 @@ class Workflow:
             mp = ModelPipeline()
         for section in _MP_SECTIONS:
             if section in self._mp_inline:
-                components = [ModelPipeline._load_component(section, c) for c in self._mp_inline[section] or []]
+                components = [
+                    ModelPipeline._load_component(section, c, base_dir=self._yaml_dir)
+                    for c in self._mp_inline[section] or []
+                ]
                 setattr(mp, section, components)
         if "information_set" in self._mp_inline:
             info = self._mp_inline["information_set"]
@@ -359,9 +375,8 @@ class Workflow:
     def _run_data(self, dp: Optional[DataPipeline] = None):  # noqa: ANN202
         if self.data_start is None or self.data_end is None:
             raise ValueError("data_pipeline.start and end are not set: this workflow is live-only (epf forecast)")
-        cache = self.cache_path if self.cache_path else self.data_cache
         dp = dp if dp is not None else self._build_data_pipeline()
-        return dp.run(start=self.data_start, end=self.data_end, cache=cache)
+        return dp.run(start=self.data_start, end=self.data_end, cache=self._cache())
 
     def run(self) -> EvaluationReport:
         refuse_forecast_only_into_save_dir(self.model_forecast_only, self.model_save_dir)  # set after load, too
@@ -502,7 +517,7 @@ class Workflow:
     def _live_cache(self) -> Any:
         """The cache of a live refresh: the workflow's cache path or setting, and the per-source caches when it sets none (the
         fallback to the cache, `on_failure="cache"`, needs them)."""
-        return (self.cache_path or self.data_cache) or True
+        return self._cache() or True
 
     def _live_data_options(self) -> dict:
         """What a refresh of the data pipeline takes besides its range (`refit` and `monitor`): the live section's limits and

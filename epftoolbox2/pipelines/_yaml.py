@@ -6,7 +6,7 @@ import inspect
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import yaml
@@ -80,6 +80,33 @@ def portable_path(value: str, base_dir: Optional[Path], was_relative: bool) -> s
         return Path(os.path.relpath(os.path.abspath(local), os.path.abspath(base_dir))).as_posix()
     except ValueError:  # e.g. different drives on Windows
         return os.path.abspath(local)
+
+
+def read_paths(params: Mapping, base_dir: Union[str, Path]) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """``params`` of an exporter with each file path as it is read: ``$VAR`` and ``~`` expanded, and a relative one taken from
+    ``base_dir``, the YAML's directory. And ``{key: {raw, value, relative}}`` of those paths, for ``written_paths``."""
+    read, refs = dict(params), {}
+    for key, raw in params.items():
+        if is_path_param(key) and isinstance(raw, str) and raw:
+            local = os.path.expanduser(os.path.expandvars(raw))
+            read[key] = os.path.join(os.path.abspath(base_dir), local)
+            refs[key] = {"raw": raw, "value": read[key], "relative": not os.path.isabs(local)}
+    return read, refs
+
+
+def written_paths(params: Mapping, refs: Mapping, base_dir: Optional[Path]) -> Dict[str, Any]:
+    """The reverse of ``read_paths`` for a file saved in ``base_dir``: a path with ``$VAR`` or ``~`` as it was written, another
+    relative one relative to ``base_dir``, an absolute one as it is."""
+    written = dict(params)
+    for key, value in params.items():
+        if is_path_param(key) and isinstance(value, str) and value:
+            ref = refs.get(key)
+            unchanged = ref is not None and Path(ref["value"]) == Path(value)
+            if unchanged and ("$" in ref["raw"] or ref["raw"].startswith("~")):
+                written[key] = ref["raw"]
+            else:
+                written[key] = portable_path(value, base_dir, was_relative=unchanged and ref["relative"])
+    return written
 
 
 def class_path(cls: type, where: str) -> str:

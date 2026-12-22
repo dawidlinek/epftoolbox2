@@ -105,7 +105,7 @@ from ..results.vintages import read_vintages
 from ..verification import VerifyReport, sample_issue_days, verify_model
 from ..logging import get_logger
 from ._frozen import model_differences
-from ._yaml import check_keys, class_path, dump_yaml, read_mapping, to_yaml_value
+from ._yaml import check_keys, class_path, dump_yaml, read_mapping, read_paths, to_yaml_value, written_paths
 
 logger = get_logger(__name__)
 
@@ -2805,12 +2805,21 @@ class ModelPipeline:
             return self._serialize_component(value)
         return to_yaml_value(value, where)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def _serialize_exporter(self, exporter: Exporter, base_dir: Optional[Path]) -> Dict[str, Any]:
+        """An exporter as `{class, params}`, its file paths as `load` reads them from a file in `base_dir`."""
+        out = self._serialize_component(exporter)
+        out["params"] = written_paths(out["params"], getattr(exporter, "_yaml_refs", {}), base_dir)
+        return out
+
+    def to_dict(self, base_dir: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
+        """The pipeline's configuration as plain Python values (see `save`); an exporter's relative path is written relative to
+        `base_dir`, the directory of the file it goes to, or as it is without one."""
+        base = Path(base_dir) if base_dir is not None else None
         out = {
             "models": [self._serialize_component(m) for m in self.models],
             **({"ensembles": [self._serialize_component(e) for e in self.ensembles]} if self.ensembles else {}),
             "evaluators": [self._serialize_component(e) for e in self.evaluators],
-            "exporters": [self._serialize_component(e) for e in self.exporters],
+            "exporters": [self._serialize_exporter(e, base) for e in self.exporters],
         }
         if self.information_set is not None:
             out["information_set"] = self.information_set.to_dict()
@@ -2824,13 +2833,18 @@ class ModelPipeline:
         return out
 
     def save(self, path: Union[str, Path]) -> None:
+        """Write the configuration to YAML. An exporter's relative path is written relative to the file's directory, from which
+        `load` reads it, so the reloaded pipeline writes where this one does."""
         path = Path(path)
         # The text is built before the file is opened: a pipeline that can't be saved must not truncate it.
-        path.write_text(dump_yaml(self.to_dict()))
+        path.write_text(dump_yaml(self.to_dict(base_dir=path.parent)))
         logger.info(f"Pipeline: Saved configuration to {path}")
 
     @classmethod
-    def _load_component(cls, component_type: str, config: Dict[str, Any]) -> Any:
+    def _load_component(
+        cls, component_type: str, config: Dict[str, Any], base_dir: Optional[Union[str, Path]] = None
+    ) -> Any:
+        """Build one component. With `base_dir`, the YAML's directory, an exporter's file paths are read from it (`read_paths`)."""
         class_name = config["class"]
         params = dict(config.get("params") or {})
         if class_name not in COMPONENT_REGISTRY[component_type]:
@@ -2847,7 +2861,12 @@ class ModelPipeline:
         for key in getattr(component_class, "_NESTED_MODELS", ()):
             if isinstance(params.get(key), dict):
                 params[key] = cls._load_component("models", params[key])
+        refs = {}
+        if component_type == "exporters" and base_dir is not None:
+            params, refs = read_paths(params, base_dir)
         component = component_class(**params)
+        if refs:
+            component._yaml_refs = refs  # what `_serialize_exporter` writes back
         if component_type == "models" and isinstance(config.get("search"), dict):
             component._search = dict(config["search"])  # where a search chose it (`_serialize_component`)
         return component
@@ -2860,7 +2879,8 @@ class ModelPipeline:
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> "ModelPipeline":
-        """The pipeline a YAML file describes. A null section is an empty one, and an unknown key raises `ValueError`."""
+        """The pipeline a YAML file describes. A null section is an empty one, an unknown key raises `ValueError`, and an exporter's
+        relative path is relative to the file's directory."""
         path = Path(path)
         config = read_mapping(path, "ModelPipeline")
         check_keys(config, PIPELINE_KEYS, "ModelPipeline")
@@ -2878,6 +2898,6 @@ class ModelPipeline:
         for c in config.get("evaluators") or []:
             pipeline.add_evaluator(cls._load_component("evaluators", c))
         for c in config.get("exporters") or []:
-            pipeline.add_exporter(cls._load_component("exporters", c))
+            pipeline.add_exporter(cls._load_component("exporters", c, base_dir=path.parent))
         logger.info(f"Pipeline: Loaded configuration from {path}")
         return pipeline
