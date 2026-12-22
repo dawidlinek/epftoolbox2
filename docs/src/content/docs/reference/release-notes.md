@@ -14,10 +14,20 @@ Notes for changes that need something from you. The full list of changes of a re
   `is_holiday_d+7` issued on 2018-11-05 read Poland's 2018-11-12 (act of 2018-11-07) and `is_holiday_d+10` issued on 2022-09-09 the
   UK's 2022-09-19 (announced 2022-09-10) as known. They are now a rule over time: each one-off day of the `holidays` package from
   2015 is known from the end of its announcement date (the table, with its sources, is in
-  `epftoolbox2/data/sources/_one_off_holidays.py`; a day without an established date, or one a newer `holidays` release adds, counts
-  as known on the day itself). Regular holidays and every value of the data are unchanged. A model that reads such a day too far
+  `epftoolbox2/data/sources/_one_off_holidays.py`; one a newer `holidays` release adds counts as known on the day itself). Regular
+  holidays and every value of the data are unchanged. A model that reads such a day too far
   ahead is now reported late; the check also warns that, under a rule over time, only the issue day's row is judged unless
   `training_rows` is passed (a model run passes it). See [CalendarSource](/epftoolbox2/data-sources/calendar/#one-off-holidays).
+  - **What moves.** The calendars with one-off days: Poland, Germany (without the five states where 31 October is a yearly holiday,
+    and with Berlin's own days), Galicia, the Basque Country, Slovakia, Hungary, Bulgaria, the UK and Ireland. The others keep the
+    static rule. A model with a list of predictors gives the same numbers, bit for bit: a one-off day it reads too early is now
+    refused at `"raise"` and listed at `"warn"`. A predictor function that asks `ctx` whether a holiday is known gets the new answer.
+  - **Resuming.** Results of a sequence model with `is_holiday` (or another holiday column) among its series, for one of these
+    calendars, refuse to resume with `ManifestMismatchError` on `training_cut`: the rule it records there for the column is now a
+    list, where it was static. That is right: the rule says which values a forecast may read, and under the static one a forecast
+    issued before an announcement read the one-off day with nothing refused or listed, so the old records can hold a look-ahead the
+    file wouldn't show. The rules are compared, not their effect, so a period with no one-off day in reach is refused too, though its
+    numbers are the same. Use a new `save_dir`. Other models' results resume.
 
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E
   for the EXAA auction (A44, classificationSequence position 2) of `DE_AT_LU` on 2018-01-15 and 2018-07-15 and got "No matching data

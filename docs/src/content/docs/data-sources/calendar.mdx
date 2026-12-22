@@ -118,10 +118,25 @@ Poland is late; issued on 2018-11-08 it is not. The data are unchanged.
 
 The announcement dates are in `epftoolbox2/data/sources/_one_off_holidays.py`, one row per one-off day from 2015 with the source
 read: the date the act was published in the official gazette, or the official announcement where that is documented and came
-first. A day whose date could not be established from a source (Germany 2017-10-31, which each state legislated on its own;
-Bulgaria 2015) counts as known only on the day itself. So does a one-off day that a newer release of `holidays` lists and the
-table lacks: it logs a warning, and a test fails until the table has its date. Not covered: a new recurring holiday (Ireland's
-St Brigid's Day from 2023, Poland's Christmas Eve from 2025) and the school-holiday columns.
+first. Five days have a bound instead, the latest date their source allows, so they count as known later than they were, never
+earlier:
+
+| Day | Known from the end of | Why a bound |
+|---|---|---|
+| Germany 2017-10-31 | 2016-12-30 | eleven states made it a holiday, each by its own act; all had by this date |
+| Bulgaria 2015-01-02, 2015-03-02, 2015-09-21 and 2015-12-31 | 2014-12-31 | one decision of November 2014, in a gazette issue of 2014 whose day the source doesn't give |
+
+No day of the table is without a date. A one-off day that a newer release of `holidays` lists and the table lacks counts as known
+only on the day itself: it logs a warning, and a test fails until the table has its date. A one-off day that is a regular holiday
+of the region anyway stays known in advance: 2017-10-31 in Brandenburg, Mecklenburg-Vorpommern, Saxony, Saxony-Anhalt and
+Thuringia, where 31 October is a holiday every year.
+
+Not covered, so known in advance at any lead:
+
+- a regular holiday moved to another date for one year: the UK's early May bank holiday of 2020 (to 2020-05-08) and spring bank
+  holiday of 2022 (to 2022-06-02), which the package lists among its regular days;
+- a new recurring holiday (Ireland's St Brigid's Day from 2023, Poland's Christmas Eve from 2025);
+- the school-holiday columns.
 
 ### Weekday
 

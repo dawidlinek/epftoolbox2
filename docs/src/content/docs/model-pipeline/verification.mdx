@@ -121,7 +121,8 @@ the boundary, one local day back, and the forecasts must move. A value is replac
 - its availability rule says it is known at the issue time on D;
 - it is delivered on D-1 or later, or first known on D-1 or later;
 - it sits on a row dated D-1 or later;
-- its rule isn't `static`, and it isn't missing.
+- its rule isn't `static`, and it isn't missing. A `CalendarSource`'s holiday column counts as `static` here, except for a
+  [one-off holiday](/epftoolbox2/data-sources/calendar/#one-off-holidays) announced on D-1.
 
 So on D's row, for an issue at 11:45:
 
@@ -269,7 +270,9 @@ For a daily model (`freq="1D"`) whose `rebuild` cuts hourly source rows to one a
 
 An input that stays the same whatever the source data holds isn't built from it, so a leak in it can't be seen, and the
 model is `inconclusive`. If it really is known in advance, for example a column computed from the index, declare it:
-`InformationSet(rules={"peak": Availability.static()})`.
+`InformationSet(rules={"peak": Availability.static()})`. The calendar columns need no declaration: their rule is static, and the
+holiday columns of a `CalendarSource` with [one-off holidays](/epftoolbox2/data-sources/calendar/#one-off-holidays) count as known in
+advance too, unless a row the forecast can read on a checked day holds a one-off that wasn't announced yet.
 
 ---
 
