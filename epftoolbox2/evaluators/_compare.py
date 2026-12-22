@@ -12,6 +12,11 @@ is a clone of what it chose as a matter of course. In a Holm family the keys com
 are one hypothesis when those slices are the same, and one that repeats the benchmark tests nothing (`pair_clone_groups`,
 `adjust_family`). A confidence set or a ranking is on the keys of the whole set: it is made without the extra copies and gives each
 twin the result of the one kept (`clone_groups`, `SetComparison.kept`, `.twin_of`). Nothing changes for a table without clones.
+
+With several horizons pooled, one target day is forecast from several run dates (horizons 1 to 7 issued every day: neighbouring run
+dates share six), so the losses by run date share their errors with their neighbours. The default tests and bootstraps are then made
+twice, on the losses by run date and on the same errors grouped by target day (`TargetDays`), and the more cautious answer counts. A
+slice of one horizon has one run date per target day: the two groupings are the same thing, and there is one test as ever.
 """
 
 import functools
@@ -37,6 +42,8 @@ _WHOLE_DAY_PERIODS = (23, 24, 25, 92, 96, 100)
 # Below this many days nothing here gives a verdict, whatever its p-value: the normal approximation of the DM test
 # rejects a true null 9 % of the time at 30 days, 21 % at 7 and 35 % at 3.
 MIN_VERDICT_DAYS = 30
+# Block length of the bootstraps of daily losses: a week of a run of every day.
+DEFAULT_BLOCK = 7
 # Test lengths behind the messages of the comparison tables, in calendar days from the first issue day to the last: below the
 # first a comparison says very little, and below the second it lacks a whole year of seasons. A run issued on Fridays alone has
 # 104 days of forecasts over two years, so its length is that span, while its `n_days` (the observations, which the verdict,
@@ -116,6 +123,7 @@ class LossPanel:
             self.errors = np.empty((0, len(self.models)))
             self.predictions = np.empty((0, len(self.models)))
             self.hour = self.horizon = self._day = self._run_of_day = self._run_days = np.empty(0, dtype=np.int64)
+            self._target_of_day = np.empty(0, dtype=np.int64)
             return
 
         coded, radix = [], []
@@ -167,16 +175,17 @@ class LossPanel:
                 stacklevel=2,
             )
 
-        run_code, _, horizon_code, hour_code = _digits(keys, sizes)
+        run_code, target_code, horizon_code, hour_code = _digits(keys, sizes)
         # Each run date as a count of days, for the calendar span of a comparison.
         self._run_days = np.asarray(pd.to_datetime(radix[0]).values.astype("datetime64[D]"), dtype=np.int64)
         self.horizon = np.asarray(radix[2], dtype=np.int64)[horizon_code]
         self.hour = np.asarray(radix[3], dtype=np.int64)[hour_code]
         # A day of a model's forecasts is (run_date, horizon); codes in calendar order, then by horizon.
         day_key = run_code * sizes[2] + horizon_code
-        day_keys, self._day = np.unique(day_key, return_inverse=True)
+        day_keys, first, self._day = np.unique(day_key, return_index=True, return_inverse=True)
         self._day = self._day.ravel()
         self._run_of_day = day_keys // sizes[2]
+        self._target_of_day = np.asarray(target_code, dtype=np.int64)[first]  # in calendar order, as the run dates
 
     def __contains__(self, model: str) -> bool:
         return model in self._column
@@ -260,6 +269,30 @@ class LossPanel:
         span = int(self._run_days[run_ids[-1]] - self._run_days[run_ids[0]] + 1) if len(run_ids) else 0
         return DailyLosses(losses=losses, sums=sums, n_forecasts=len(rows), partial_days=partial, span_days=span)
 
+    def target_days(self, rows: np.ndarray, models: Sequence[str]) -> Optional["TargetDays"]:
+        """The errors behind `daily(rows, models)` grouped by target day, or None when no target day of `rows` is forecast from
+        two run dates: one horizon, or issues further apart than the horizons reach (Fridays at horizons 3 to 9)."""
+        day = self._day[rows]
+        count = np.bincount(day, minlength=len(self._run_of_day))
+        present = np.flatnonzero(count)
+        targets, target = np.unique(self._target_of_day[present], return_inverse=True)
+        if len(targets) == len(present):
+            return None
+        target = target.ravel()
+        runs, run = np.unique(self._run_of_day[present], return_inverse=True)
+        run = run.ravel()
+        # The weight of a (run date, horizon) in the mean of `daily().losses`.
+        weight = 1 / (len(runs) * np.bincount(run)[run])
+        losses = np.empty((len(targets), len(models)))
+        sums = np.empty((len(targets), len(models)))
+        for i, model in enumerate(models):
+            day_sum = np.bincount(day, weights=self.errors[rows, self._column[model]], minlength=len(count))[present]
+            loss = day_sum / count[present]
+            mean = float(weight @ loss)
+            losses[:, i] = mean + len(targets) * np.bincount(target, weights=weight * (loss - mean))
+            sums[:, i] = np.bincount(target, weights=day_sum)
+        return TargetDays(losses=losses, sums=sums)
+
 
 @dataclass(frozen=True)
 class DailyLosses:
@@ -282,6 +315,34 @@ class DailyLosses:
         if self.n_forecasts == 0:
             return np.full(self.losses.shape[1], np.nan)
         return self.sums.sum(axis=0) / self.n_forecasts
+
+
+@dataclass(frozen=True)
+class TargetDays:
+    """The daily losses of a slice that pools horizons, one row per target day in calendar order.
+
+    Issued every day at horizons 1 to 7, two neighbouring run dates forecast six target days in common. An error is mostly
+    that of its target day (the price nobody foresaw), so the losses by run date are a moving average of the target days' and
+    strongly autocorrelated, 0.8 at lag 1, which neither the Newey-West lag nor blocks of a week allow for: a true null was
+    rejected 13 % of the time at 5 % over 365 run dates and 16 % over 182. Grouped by target day, the same errors depend on each other no more than those of
+    one horizon do. An error of the issue (a model that got that day's inputs wrong at every horizon) is the other way round:
+    independent by run date, a moving average by target day. Each grouping sees all of one kind and part of the other, and
+    either one alone understates the variance in the other's case, so the default tests take both and keep the larger variance,
+    the wider interval, the larger set. With a good part of both kinds in one series the larger variance is still a little small
+    (7 % over 365 run dates, 8 % over 182, as before). The lag and the block stay those of one horizon: longer ones at the run dates neither
+    reach the size (longer blocks made the confidence set worse) nor help weekly issues.
+
+    `losses[t]` is `m + T * sum(w * (l - m))` over the (run date, horizon) pairs with target day t: `l` a pair's daily loss, `w`
+    its weight in the mean `m` of `DailyLosses.losses`, T the number of target days. So its mean is that same `m`, whatever
+    forecasts are missing, and only the variance of a test reads the grouping. `sums` are the error sums per target day.
+    """
+
+    losses: np.ndarray
+    sums: np.ndarray
+
+    @property
+    def n_days(self) -> int:
+        return self.losses.shape[0]
 
 
 def _digits(codes: np.ndarray, sizes: Sequence[int]) -> Tuple[np.ndarray, ...]:
@@ -322,6 +383,8 @@ class PairComparison:
     mde: float
     partial_days: int = 0
     span_days: int = 0  # calendar days from the first run date to the last: what the test-length messages read
+    target_days: int = 0  # rows of the `TargetDays` a default setting also read; 0 when all ran on the run dates alone
+    tested_days: int = 0  # observations behind `p_value`: `n_days`, or the target days if fewer: what `verdict` reads
 
 
 def compare_pair(
@@ -332,7 +395,7 @@ def compare_pair(
     variance: str = "hac",
     lag: Optional[int] = None,
     interval: Optional[float] = 0.95,
-    block: float = 7,
+    block: Optional[float] = None,
     reps: int = 4000,
     seed: int = 0,
 ) -> PairComparison:
@@ -342,6 +405,12 @@ def compare_pair(
     sums, so it agrees with that ratio on 23 and 25-hour days. The DM test takes daily mean losses. With 24 periods on
     every day the two are the same thing up to a factor. With days of very different lengths they can disagree: see
     `verdict`. There is no interval when the days fit in one block: every resample would hold all of them.
+
+    `lag=None` and `block=None` are the defaults: `stats.default_lag` and `DEFAULT_BLOCK`, on the losses by run date and, where
+    `rows` forecast a target day from several run dates (pooled horizons), on those by target day too (`TargetDays`). Of the
+    two, the test is the one with the smaller statistic, `mde` the larger one, and the interval covers both. A `lag` or a `block`
+    given is used as it is, on the losses by run date alone. The plain variance knows no dependence and stays there too
+    (epftoolbox's test); `mde` is always the HAC one.
     """
     shared = panel.common(rows, (model, benchmark))
     nan = float("nan")
@@ -355,23 +424,33 @@ def compare_pair(
     else:
         ratio = math.inf if mae > 0 else nan
     n_days = daily.n_days
-    loss_model, loss_benchmark = daily.losses[:, 0], daily.losses[:, 1]
     statistic = p_value = ci_low = ci_high = mde = nan
+    pooled = panel.target_days(shared, (model, benchmark)) if lag is None or block is None else None
 
-    if n_days >= 2 and (lag is None or lag < n_days):
-        result = stats.dm_test(loss_model, loss_benchmark, variance=variance, lag=lag)
-        statistic, p_value = result.statistic, result.p_value
-        if mae_benchmark > 0:
-            mde = stats.minimum_detectable_effect(loss_model, loss_benchmark, lag=lag)
-    if n_days > block and interval is not None and mae_benchmark > 0:
+    hac = [daily] if pooled is None or lag is not None else [daily, pooled]
+    tested = [daily] if variance == "plain" else hac
+    if lag is None or lag < n_days:
+        if min(days.n_days for days in tested) >= 2:
+            results = [stats.dm_test(d.losses[:, 0], d.losses[:, 1], variance=variance, lag=lag) for d in tested]
+            result = min(results, key=lambda r: abs(r.statistic))
+            statistic, p_value = result.statistic, result.p_value
+        if min(days.n_days for days in hac) >= 2 and mae_benchmark > 0:
+            mde = max(stats.minimum_detectable_effect(d.losses[:, 0], d.losses[:, 1], lag=lag) for d in hac)
+
+    resampled = [daily] if pooled is None or block is not None else [daily, pooled]
+    length = DEFAULT_BLOCK if block is None else block
+    if min(days.n_days for days in resampled) > length and interval is not None and mae_benchmark > 0:
         with np.errstate(divide="ignore", invalid="ignore"):  # a sample of days on which the benchmark is exact
-            found = stats.ratio_interval(
-                daily.sums[:, 0],
-                daily.sums[:, 1],
-                level=interval,
-                indices=bootstrap_indices(n_days, block, reps, seed),
-            )
-        ci_low, ci_high = found.low, found.high
+            found = [
+                stats.ratio_interval(
+                    days.sums[:, 0],
+                    days.sums[:, 1],
+                    level=interval,
+                    indices=bootstrap_indices(days.n_days, length, reps, seed),
+                )
+                for days in resampled
+            ]
+        ci_low, ci_high = float(np.min([f.low for f in found])), float(np.max([f.high for f in found]))
     return PairComparison(
         n_days=n_days,
         n_forecasts=daily.n_forecasts,
@@ -385,6 +464,8 @@ def compare_pair(
         mde=mde,
         partial_days=daily.partial_days,
         span_days=daily.span_days,
+        target_days=0 if pooled is None or (lag is not None and interval is None) else pooled.n_days,
+        tested_days=min(days.n_days for days in tested),
     )
 
 
@@ -429,11 +510,12 @@ def adjust_family(
 def verdict(pair: PairComparison, p_value: float, alpha: float) -> Optional[str]:
     """`better`, `worse` or `no difference` for a model against its benchmark, `p_value` being the one to read at `alpha`.
 
-    None when nothing was tested, on fewer than `MIN_VERDICT_DAYS` days, and when the test and the ratio point in opposite
-    directions. The test weighs every day the same and the ratio every forecast, so that takes days of very different
-    lengths, and a row must not say `better` next to an interval above 1.
+    None when nothing was tested, on fewer than `MIN_VERDICT_DAYS` days (run dates, or target days where the test also ran on
+    those and they are fewer), and when the test and the ratio point in opposite directions. The test weighs every day the same
+    and the ratio every forecast, so that takes days of very different lengths, and a row must not say `better` next to an
+    interval above 1.
     """
-    if math.isnan(p_value) or pair.n_days < MIN_VERDICT_DAYS:
+    if math.isnan(p_value) or pair.tested_days < MIN_VERDICT_DAYS:
         return None
     if p_value >= alpha:
         return "no difference"
@@ -481,12 +563,29 @@ def warn_if_short(n_days: int, stacklevel: int = 2, span_days: Optional[int] = N
 class SetComparison:
     """Models on the keys all of them hold. `limited_by`: how many forecasts each model lacks against the others. `clones`:
     the groups of models with the same predictions on those keys. A kernel takes the columns `kept`, the first of each group and
-    every other model, and `twin_of` gives each model's place among them."""
+    every other model, and `twin_of` gives each model's place among them. `pooled`: the same losses by target day, where the keys
+    forecast one from several run dates."""
 
     models: List[str]
     daily: DailyLosses
     limited_by: Dict[str, int]
     clones: Tuple[Tuple[str, ...], ...] = ()
+    pooled: Optional[TargetDays] = None
+
+    def resampled(self, block: Optional[float]) -> Tuple[List[np.ndarray], float]:
+        """`(losses of each bootstrap, block)`: by run date, and by default (`block` None: `DEFAULT_BLOCK`) by target day too where
+        `pooled` has them. A `block` given resamples the run dates alone."""
+        if block is not None:
+            return [self.daily.losses], block
+        return [self.daily.losses] + ([] if self.pooled is None else [self.pooled.losses]), DEFAULT_BLOCK
+
+    def days(self, block: Optional[float]) -> int:
+        """How many days those bootstraps rest on: the run dates, or the target days if they are fewer."""
+        return min(len(losses) for losses in self.resampled(block)[0])
+
+    def day_kind(self, block: Optional[float]) -> str:
+        """What `days` counts, for a message: "day", or "target day" where those are fewer than the run dates of `n_days`."""
+        return "day" if self.days(block) == self.daily.n_days else "target day"
 
     @property
     def kept(self) -> List[int]:
@@ -509,24 +608,38 @@ def compare_set(panel: LossPanel, models: Sequence[str], rows: np.ndarray) -> Se
     limited_by = dict(sorted(((m, k) for m, k in short.items() if k > 0), key=lambda item: (-item[1], item[0])))
     common = rows[held.all(axis=1)]
     clones = tuple(tuple(group) for group in panel.clone_groups(common, models))
-    return SetComparison(list(models), panel.daily(common, models), limited_by, clones)
+    return SetComparison(
+        list(models), panel.daily(common, models), limited_by, clones, panel.target_days(common, models)
+    )
 
 
 def confidence_set(
-    compared: SetComparison, alpha: float, statistic: str, block: float, reps: int, seed: int
+    compared: SetComparison, alpha: float, statistic: str, block: Optional[float], reps: int, seed: int
 ) -> stats.MCSResult:
     """The model confidence set of `compared`, in which twins have one result: the set is made without the extra copies, whose
     difference has no variance, and twins fall together. Raises ValueError on a degenerate set, naming the models. It takes two
-    distinct models at least, and its callers ask for `MIN_SET_MODELS`."""
-    indices = bootstrap_indices(compared.daily.n_days, block, reps, seed, kind="stationary")
+    distinct models at least, and its callers ask for `MIN_SET_MODELS`. With two bootstraps (`compared.resampled`) a model is in the
+    set if it is in either: its p-value is the larger one."""
+    resampled, length = compared.resampled(block)
     kept = compared.kept
     names = [compared.models[j] for j in kept]
     try:
-        result = stats.model_confidence_set(
-            compared.daily.losses[:, kept], alpha=alpha, statistic=statistic, indices=indices
-        )
+        results = [
+            stats.model_confidence_set(
+                losses[:, kept],
+                alpha=alpha,
+                statistic=statistic,
+                indices=bootstrap_indices(len(losses), length, reps, seed, kind="stationary"),
+            )
+            for losses in resampled
+        ]
     except ValueError as exc:
         raise ValueError(f"{exc} (models by column: {', '.join(names)})") from exc
+    result = results[0]
+    if len(results) > 1:
+        p_values = np.maximum.reduce([found.p_values for found in results])
+        order = tuple(sorted(result.elimination_order, key=lambda j: p_values[j]))
+        result = replace(result, p_values=p_values, elimination_order=order)
     if len(kept) == len(compared.models):
         return result
     twin_of = compared.twin_of

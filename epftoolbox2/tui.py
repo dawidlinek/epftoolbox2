@@ -2426,7 +2426,7 @@ PARAM_SCHEMAS: dict[str, list[dict]] = {
         },
         {
             "name": "lag",
-            "description": "Newey-West lag (empty: chosen from the number of days)",
+            "description": "Newey-West lag (empty: chosen from the number of days; pooled horizons also tested by target day)",
             "required": False,
             "default": None,
             "kind": "int",
@@ -2455,9 +2455,9 @@ PARAM_SCHEMAS: dict[str, list[dict]] = {
         },
         {
             "name": "block",
-            "description": "Bootstrap block length in days",
+            "description": "Bootstrap block length in days (empty: 7, by run date and, for pooled horizons, by target day too)",
             "required": False,
-            "default": "7",
+            "default": None,
             "kind": "int",
         },
         {"name": "reps", "description": "Bootstrap repetitions", "required": False, "default": "4000", "kind": "int"},
@@ -2481,9 +2481,9 @@ PARAM_SCHEMAS: dict[str, list[dict]] = {
         },
         {
             "name": "block",
-            "description": "Mean bootstrap block length in days",
+            "description": "Mean bootstrap block length in days (empty: 7, by run date and, for pooled horizons, by target day too)",
             "required": False,
-            "default": "7",
+            "default": None,
             "kind": "int",
         },
         {"name": "reps", "description": "Bootstrap repetitions", "required": False, "default": "1000", "kind": "int"},
