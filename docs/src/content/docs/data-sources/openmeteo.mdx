@@ -79,13 +79,15 @@ source = OpenMeteoSource(latitude=52.2297, longitude=21.0122, timezone="Europe/W
 
 ### Horizon
 
-`previous_dayK` at valid time T comes from the latest run initialised at or before T minus 24K hours, hour by hour rather than by calendar day, so each hour of D+i is read from the lowest `previous_dayK` with K at least i whose runs are all at or before the cutoff. D+7 is out of reach because its late hours would need `previous_day8`, which Open-Meteo does not serve, or a run initialised after the cutoff.
+`previous_dayK` at valid time T comes from the latest run initialised at or before T minus 24K hours, hour by hour rather than by calendar day, so each hour of D+i is read from the lowest `previous_dayK` with K at least i whose runs are all at or before the cutoff. At the default `run`, D+7 is out of reach because its late hours would need `previous_day8`, which Open-Meteo does not serve, or a run initialised after the cutoff.
 
 | Model | Largest horizon (`run="00"`, `Europe/Warsaw`) |
 |---|---|
 | `jma_seamless`, `gfs_seamless`, `ecmwf_ifs025`, `ecmwf_ifs` | 6 |
 | `icon_seamless` (no `previous_day7`) | 5 |
 | Any other model (assumed hourly runs and a 6 h store) | 5 |
+
+The table is for `run="00"`. A later `run` can allow one more day for some models (`max_previous_runs_horizon(model, timezone, run)` in `epftoolbox2.data.sources.open_meteo` gives the value for your setting).
 
 ### Local calendar days and DST
 

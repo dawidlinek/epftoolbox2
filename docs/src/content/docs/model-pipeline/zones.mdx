@@ -121,7 +121,7 @@ forecasts read nothing of its own frame (predictors it lacks, given as zeros by 
 zone's issue row is forecast on its own. A sampled day costs two pooled runs of that day plus one per zone. `rebuild=` is for one frame
 and refused over zones.
 
-## Not in this step
+## Not supported
 
 Validation windows with a `PooledModel`, `Workflow` and SLURM array jobs over several zones, a zone axis in the store's keys (each
 zone has its own files), and `newest_target="published"`, a predictor function of `ctx` or a list of training windows in a pooled

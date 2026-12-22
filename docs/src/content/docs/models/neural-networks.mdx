@@ -103,7 +103,7 @@ inputs only, never dates or targets, and its outputs are in the scaled target sp
 - **Device, threads, TF32.** Each fit runs on one torch thread with TF32 off (unless `tf32=True`), and puts both back after the
   fit. One fit at a time per worker process: `THREADS_PER_PROCESS` is not used for these models, and `MAX_PROCESSES` (every
   usable CPU by default, one process when the device is a GPU) is how many fits run at once.
-- **Not in this step:** a network can't be pooled over the zones of a run (`PooledModel`, refused when it is built: its fits
+- **Not supported:** a network can't be pooled over the zones of a run (`PooledModel`, refused when it is built: its fits
   come outside the units its seeds are drawn from), nor be a [ResidualModel](/epftoolbox2/models/residual/)'s learner (refused
   when the `ResidualModel` is built).
 
@@ -391,7 +391,7 @@ The trainer is a port of the research's stacked trainer, and on the research's o
 
 ## Many networks at once: torch stacks
 
-A loop of `add_model` calls (a search, plan section 3.12) trains its networks together. `ModelPipeline.run` puts the torch
+A loop of `add_model` calls (a search) trains its networks together. `ModelPipeline.run` puts the torch
 models of a run whose fits are stacks on their device (`stack="vmap"`, or `"auto"` on a GPU) and that share a **stack key** in
 one group, and trains their networks in stacks of `pad_to` members on one device: each network on its own rows, with its own
 seeds, learning rate and dropout rate. It is speed only: every forecast, record and manifest is the one the model gives alone,

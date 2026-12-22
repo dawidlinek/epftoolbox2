@@ -1,6 +1,6 @@
 ---
 title: Resolution Study
-description: The 15-minute, hourly and daily price and load study (DE-LU, AT) and quality Q2's daily aggregates reproduced — every published cell scored exactly from the stored forecasts, and the study rebuilt from library models, cell by cell and verdict by verdict on identical keys
+description: The 15-minute, hourly and daily price and load study (DE-LU, AT) and the follow-up study's daily aggregates (Q2) reproduced — every published cell scored exactly from the stored forecasts, and the study rebuilt from library models, cell by cell and verdict by verdict on identical keys
 ---
 
 The research behind the library's 15-minute support asked how to forecast day-ahead prices once the auction moved to 15-minute
@@ -11,7 +11,7 @@ products (delivery day 1 October 2025 in DE-LU and AT):
 - **R3**: are a day's base, peak, minimum and maximum better forecast directly or derived from the intraday forecasts?
 - **R4**: the same structures for the day-ahead load, against the TSO's own forecast.
 
-Quality Q2 asked R3's question on the five markets of Lago et al. (2021). The studies ran their own code. This page reproduces
+A follow-up study (Q2) asked R3's question on the five markets of Lago et al. (2021). The studies ran their own code. This page reproduces
 their tables in two tiers.
 
 - **Tier S, scoring.** The studies' stored forecasts, turned into library records and scored by `EvaluationReport`. Every published
@@ -47,9 +47,9 @@ their tables in two tiers.
 - **DM tests.** On the daily mean absolute errors, Newey–West lag 6, two-sided, the study's sign (negative: A better),
   significant at p < 0.05 (`report.tests(lag=6)`). The study's variance divides each autocovariance by its n − k products, the
   library's by n; tier S checks the library against the usual estimator (within 1e-10) and its verdicts against the study's.
-  Q2's tests are quality's: one-sided, no lag.
-- **Machines.** Tier S on a workstation. Tier R on WCSS Bem2 (R1, R2 and R4 with 24 worker processes per run, 3 to 10 minutes
-  each; R3 with 8) and S02 (Q2), the numba kernels.
+  Q2's tests are one-sided, with no lag.
+- **Machines.** Tier S on a workstation. Tier R on a compute cluster (R1, R2 and R4 with 24 worker processes per run, 3 to 10 minutes
+  each; R3 with 8) and a server (Q2), the numba kernels.
 
 ## The Variants as Library Components
 
@@ -100,7 +100,7 @@ naive_model = NaiveModel(naive, name="naive")
 ## Tier S: The Published Tables From the Stored Forecasts
 
 The study's stored forecast arrays (R1 in four settings and nine variants, the 16 R2 runs, R4, the R3 rows derived from them) and
-step 4's stored `"d-1"` LEAR path (quality Q2's derived rows) become library records on the study's own scored days: a slot the
+the follow-up study's stored `"d-1"` LEAR path (Q2's derived rows) become library records on the study's own scored days: a slot the
 clock skips is left out, the repeated autumn hour has no actual. The library's report scores them: `summary()` for MAE15,
 `aggregate("1h", agg="mean")` for MAEh, `ShapeMAEEvaluator` for the shape MAE (each quarter-hour's deviation from its hour's
 mean, forecast against actual), `error_split()` for the shares of the squared error in the day's level, the hour profile and the
@@ -237,7 +237,7 @@ plus a 15-minute-era dummy (A96_QLOC only).
 | B24_flat | 16.8 (-4.1) | 25.0 (-1.5) | 37.9 (+11.1) | 48.4 (-45.6) |
 | naive | 21.2 (-0.7) | 29.0 (+0.2) | 42.6 (+1.8) | 55.6 (+2.3) |
 
-### Quality Q2: Derived Daily Statistics on the Lago Benchmark, MAE (Bias)
+### Q2: Derived Daily Statistics on the Lago Benchmark, MAE (Bias)
 
 The five markets of Lago et al. (2021) over their 728 test days, from the hourly LEAR path averaged over four windows, issued
 with `newest_target="d-1"` (see [Benchmark Reproduction](/epftoolbox2/models/lear-benchmark/)).
@@ -524,7 +524,7 @@ MAE, library (study); the study's days: 242.
 | derived_TSO | 238 | 306.5 (304.9) | 416.4 (415.2) | 261.9 (259.6) | 377.7 (374.8) |
 | derived_naive | 238 | 386.6 (385.1) | 521.8 (521.0) | 291.7 (289.1) | 459.9 (455.3) |
 
-### Quality Q2: Direct Daily Models
+### Q2: Direct Daily Models
 
 `LEARModel.lago()`'s estimator is the original epftoolbox's within 1e-9, so this tier R is exact in all but name.
 
@@ -702,7 +702,7 @@ hourly means (A96_QLOC against C96_HAGG, all four), flat spreading is clearly wo
 R1, R2 and R4), all history beats 15-minute days only in DE-LU (B24_dyn and A96_QLOC, 728 against 182 days), the model with the
 TSO's forecast as input beats the TSO's forecast by 18 % in DE-LU and 16 % in AT (the study's 17 and 16.5 %), and derived base
 and peak beat the direct daily models (R3: DE-LU base 19.5 to 20.0 against 22.8 to 23.5, load 1438 to 1441 MW against 1500 to
-1504) while the extremes are about even. Every one of quality Q2's 100 cells and 60 verdicts is the study's.
+1504) while the extremes are about even. Every one of Q2's 100 cells and 60 verdicts is the study's.
 
 ## B24_dyn Against B24_static
 

@@ -7,6 +7,45 @@ Notes for changes that need something from you. The full list of changes of a re
 
 ## Unreleased
 
+### In short
+
+#### Highlights
+
+- **Live operation.** `ModelPipeline.forecast()` and `epf forecast`, `refit`, `mark-delivered`, `status`, `monitor` and `snapshot` issue one day into a live directory with revisions, stored fits (`ModelPipeline.refit()`), waits for late inputs, deadlines and exit codes a scheduler can act on, from a Workflow YAML with a `live:` section. `refit_from=` and `refit="once"` train once and keep the fit for a period.
+- **Bounded refreshes and archives.** `DataPipeline.run(budget=, deadline=, timeout=, retries=, on_failure=)` with `last_refresh`; snapshot archives and `ArchiveSource` replay what the sources returned, when.
+- **Leak checks.** The information set has three levels (`availability="none"`, `"warn"`, `"raise"`), vintage classes and rules over time, `verify` checks determinism, and `checks=ForecastChecks(...)` tests each day's forecasts before export.
+- **More models.** `LEARModel` (and `LEARModel.lago()`), `RidgeModel`, `NaiveModel`, gradient-boosted trees (`LightGBMModel`, `XGBoostModel`, `CatBoostModel`), `ResidualModel`, `ShapeModel`, neural networks (`TorchModel`, `MLPHourlyModel`, `MLPDailyModel`), foundation models and the in-context `TabPFNModel` and `TabICLModel`, each family with an extra, a model card and a pre-flight for its weights.
+- **Ensembles and search.** `AverageEnsemble` (also `top=` chosen on validation), `FallbackEnsemble`, `tune.BayesSearch` and `validation_every`.
+- **Studies of many models.** The engine fits OLS, Ridge, LassoCV and LEAR from shared sums; Parquet results (`save_format="parquet"`, `epf results`); SLURM arrays with a block of models per task (`epf array`, `epf report`).
+- **Windows and resolutions.** `validation=` with `test=` in one run, `horizons=`, `issue_days=`, `freq="1D"` and 15-minute runs; several zones in one run and `PooledModel`; `report.aggregate()`, `by_quarter()`, `by_day()`, `by_price_level()`, `by_column()` and `error_split()`.
+- **New data.** `PseSource`, `EnergyChartsSource`, `ForecastSource`, EXAA prices (`price_exaa`), `SolarGeometryTransformer`, `RollingStatsTransformer` and `PeriodStatsTransformer`; generation targets (`normalise_by`, `bounds`, `zero_when`).
+- **Install.** `pip install 'epftoolbox2[all]'` and one extra per model family.
+
+#### Breaking changes
+
+- `EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`: drop `price_exaa` for Germany before 2018-10-01.
+- `run(forecast_only=True, save_dir=...)` raises (also in a Workflow YAML and `epf model`): drop `save_dir`, or use `ModelPipeline.forecast()`.
+- `forecast_only`'s "today" is the issue zone's date when there is an information set: pass `test_start` and `test_end` to pin it.
+- Results files hold skip records and every record ends with `status`, `list_hash`, `refit_anchor` and `revision`: a script reading the JSONL itself keeps the records with `status` `"ok"` or none.
+- The built-in rules of `load_forecast_daily_min`/`_max`, `load_forecast` and `generation_*_forecast` follow each area's own week or day: nothing moves for CET zones; eastern zones get later availability.
+- `training_window` must be an int of at least 1 or `"expanding"`: write the int.
+- `ModelPipeline.report()` reads `freq` from the manifests and refuses one they contradict, and reads only the horizons it plans: pass what the runs had, or leave them out.
+- Training rows are chosen by date, so results made before are refused on resume: use a new `save_dir`.
+- A `weather_cutoff` rule is in UTC, even one built without a zone, and another zone raises: express the run's hour in UTC.
+- A reversed test period raises `ValueError`.
+- An issue time warns instead of raising (see Changed defaults): add `availability="raise"` to keep refusing.
+- `report.mcs()` and `ranks()` treat exact clones as one model instead of raising or splitting.
+
+#### Changed defaults
+
+- `availability` is `"warn"` with an issue time or an information set (also in YAML and `epf model --issue-time`): set `"raise"` for the old refusal.
+- `binary_mask=None` reads each fit's binary columns from its own rows, so no forecast depends on `test_start`: `binary_mask="first_day"` gives the rule up to 2.3.
+- The engine is on by default for OLS, Ridge, LassoCV and LEAR, within 1e-8 EUR/MWh of before: `engine="off"` runs every model on its own.
+- `MLPDailyModel`'s inputs go through Lago's Invariant (`scaler`), where they were standardised: pass `scaler="standard"` for the old inputs.
+- `epf model` no longer needs `--test-start` and `--test-end` when `--validation` gives the window.
+
+Full details follow.
+
 ### Breaking changes
 
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E

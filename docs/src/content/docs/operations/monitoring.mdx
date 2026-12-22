@@ -6,7 +6,7 @@ description: How a live directory's forecasts did against what happened, by skil
 import { Aside } from '@astrojs/starlight/components';
 
 A live pipeline is judged on what it delivered, a day at a time. The raw error of a month says little about it: when prices swing
-wider, every model's RMSE rises and the benchmark's rises more. In the S02 pipelines the RMSE of a German price forecast rose 41 %
+wider, every model's RMSE rises and the benchmark's rises more. In the research's operational pipelines the RMSE of a German price forecast rose 41 %
 from August to September while its skill against naive d-1 improved. So `ModelPipeline.monitor` leads with **skill**, the ratio of
 a member's MAE to a benchmark's on the keys both have, and reports every number with how many forecasts stand behind it.
 

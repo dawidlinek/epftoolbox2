@@ -84,7 +84,7 @@ settings, then `random_state`, `threads` (and XGBoost's `device`) and `name`; `s
 | `scaler` | scaler spec | `INVARIANT_TARGET` | Keyword-only. The predictors as they are (a tree splits on order) and the target as epftoolbox's Invariant; a pooled fit transforms its targets by `target_transform` whatever this says |
 | `target_transform` | str | `"per_period"` | Keyword-only. How a pooled fit transforms its targets: `"per_period"`, each period's own Invariant; `"pooled"`, one Invariant over every row; `"none"`, the raw target (see [Target transform](#target-transform)). `periods="each"` takes the default alone (its targets go through `scaler`); written to YAML only when set |
 | `newest_target`, `binary_mask` | | `"d-1"`, `None` | Keyword-only, as for every model ([Time and Calendars](/epftoolbox2/model-pipeline/time-and-calendars/)) |
-| `normalise_by`, `bounds`, `zero_when` | | `None` | Keyword-only. A per-row target, as for every model, with either `periods`: a pooled fit divides each row's target by its own period row's scale ([Generation targets](/epftoolbox2/models/common-parameters/#generation-targets)). Not on a `ResidualModel`'s learner in this step |
+| `normalise_by`, `bounds`, `zero_when` | | `None` | Keyword-only. A per-row target, as for every model, with either `periods`: a pooled fit divides each row's target by its own period row's scale ([Generation targets](/epftoolbox2/models/common-parameters/#generation-targets)). Not on a `ResidualModel`'s learner |
 
 `LightGBMModel` (`name="lgbm"`), LightGBM's
 [`LGBMRegressor`](https://lightgbm.readthedocs.io/en/stable/pythonapi/lightgbm.LGBMRegressor.html) with `deterministic=True` and
@@ -233,7 +233,7 @@ is in the manifest and in `report.provenance()`, with the package's version; see
 
 `lgbm_global` of the research (`recent`: `gbm.py --mode global --window 728 --recal 1 --target asinh --obj l2`, lightgbm 4.7.0,
 DE_LU and AT HONEST, validation 2024-10-02 to 2025-09-30 and test 2025-10-01 to 2026-09-30) was checked outside CI
-(`epftoolbox2-research/library_check_step6/gbm/`) with
+(research code, not part of this repository) with
 `LightGBMModel(tree_predictors(["load_forecast"]), training_window=728, refit="1D", objective="l2")`:
 
 - **On the research's rows** (B1): the research's frame (`presets.tree_predictors(["load_forecast"])`, 183 inputs in the
@@ -241,7 +241,7 @@ DE_LU and AT HONEST, validation 2024-10-02 to 2025-09-30 and test 2025-10-01 to 
   research script's `fit_block` rerun on lightgbm 4.7.0 to the bit (192 of 192 per market), and the stored forecasts within their
   CSV rounding (5e-5).
 - **Over the two years** (B2), 728 daily fits per market: validation and test MAE 19.6726 and 22.8881 (DE_LU), 17.3634 and
-  18.9094 (AT), the research's own to 15 significant digits (the step-6 table's 22.89 and 18.91), every one of the 8,736 and
+  18.9094 (AT), the research's own to 15 significant digits (the research's table's 22.89 and 18.91), every one of the 8,736 and
   8,760 forecasts made and within the CSV rounding.
 - **Cost**: the 728 daily fits of 17,472 rows took 1.7 (DE_LU) and 1.5 (AT) core-hours, about 3 minutes on 32 processes of a shared
   128-core machine. On the research's speed problem (Lago's DE, the 4-year window: 34,752 rows of 258 inputs, squared error) a

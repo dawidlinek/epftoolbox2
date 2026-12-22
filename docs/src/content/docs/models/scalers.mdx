@@ -42,7 +42,7 @@ A scaler instance works too, e.g. `scaler=AsinhScaler(apply_to="target")` with `
   slope `c` there, and strictly increasing, with an inverse defined for every value: the mirror-log grows like a logarithm for
   spikes, `log(1 + c·|u|)`, the polynomial like `|u|^λ`, a Box-Cox generalisation (λ > 0, not 1). The defaults are the paper's
   (mirror-log c = 1/3; polynomial λ = 1/8, c = 1/20). They are computed in a form that keeps the last digits near the median
-  (`log1p`, `expm1`), equal to the paper's formulas within 4e-15 and inverted within 1e-14. In the forecasting plan's research
+  (`log1p`, `expm1`), equal to the paper's formulas within 4e-15 and inverted within 1e-14. In the research behind this library's defaults
   (LEAR on DE and AT, 2022–26) each beat the Invariant asinh in DE's 2022 crisis (−2.3 and −2.4 % MAE) and was slightly worse in
   2023–25 (not significantly in DE, significantly in AT); averaged with asinh and N-PIT they are part of the
   [recommended LEAR](/epftoolbox2/models/lear/#recommended-settings).

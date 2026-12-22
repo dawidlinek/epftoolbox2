@@ -19,7 +19,7 @@ from epftoolbox2.presets import lear_predictors
 model = LEARModel(lear_predictors(exogenous=["load_forecast", "residual_load"]), name="LEAR")
 ```
 
-The defaults are the recommended single model of the forecasting plan: BIC, the exact refit, `AsinhScaler` and the average of four
+The defaults are the recommended single model of the research behind this library: BIC, the exact refit, `AsinhScaler` and the average of four
 training windows, `[56, 84, 728, "expanding"]`. They need no information set: the newest target is D-1, as for every model by default.
 With an issue time, `newest_target="published"` also trains on the issue day's prices once they are published.
 
@@ -53,7 +53,7 @@ pipeline.add_ensemble(AverageEnsemble(members=[f"LEAR_{v}" for v in vsts], name=
 them have (an [ensemble](/epftoolbox2/model-pipeline/ensembles/), which counts a key one member lacks as `member_missing` and never
 averages the other three there); each member is an ordinary `LEARModel` with its own results file. It costs four LEAR fits per
 forecast. [`examples/lear_lago.py`](https://github.com/dawidlinek/epftoolbox2/blob/main/examples/lear_lago.py) runs both on a
-benchmark market. What each setting rests on, from the forecasting plan's research on recent data (LEAR on DE-LU and AT day-ahead
+benchmark market. What each setting rests on, from the research on recent data (LEAR on DE-LU and AT day-ahead
 prices, 2022 to 2026, out of sample, one day ahead):
 
 - **The average of four VSTs** (Lago's Invariant asinh, `{"name": "asinh", "params": {"standardise": False}}`,

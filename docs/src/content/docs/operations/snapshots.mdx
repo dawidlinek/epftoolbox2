@@ -53,8 +53,8 @@ One call of `record(data_pipeline, days_back=3, days_ahead=2)`:
 with warnings, else 0. The transformers and validators of the pipeline don't
 run: the archive holds what the sources returned, before anything was made of it.
 
-`record` also takes `budget`, `deadline`, `timeout` and `retries`, the refresh budget of `DataPipeline.run` that is still to come
-(step 8b). Until it lands, setting any of them raises `NotImplementedError`, and each source retries as it always does.
+`record` has the parameters `budget`, `deadline`, `timeout` and `retries` of `DataPipeline.run`'s [refresh budget](/epftoolbox2/data-pipeline/caching/), but doesn't use
+them yet: setting any of them raises `NotImplementedError`, and each source retries as it always does.
 
 ### Source keys
 

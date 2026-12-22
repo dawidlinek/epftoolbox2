@@ -696,7 +696,7 @@ from epftoolbox2.data.archive import EXIT_WARNING, RecordResult, SnapshotArchive
 class SnapshotArchive:  # LOCK_TIMEOUT = 600.0: seconds record waits for catalog.lock, then ArchiveLockedError
     def __init__(self, path: Union[str, os.PathLike]): ...
     def record(self, data_pipeline: DataPipeline, days_back: int = 3, days_ahead: int = 2, *,
-               budget: Any = None, deadline: Any = None,  # step 8b's refresh budget: pending, any set raises
+               budget: Any = None, deadline: Any = None,  # DataPipeline.run's refresh budget, not used yet: any set raises NotImplementedError
                timeout: Any = None, retries: Any = None) -> RecordResult: ...
     def catalog(self, source: Optional[str] = None) -> pd.DataFrame: ...  # one row per fetch, in the order written
     def keys(self) -> List[str]: ...  # the source keys it holds
@@ -1120,7 +1120,7 @@ def lear_predictors(exogenous: Sequence[str], price: str = "price", freq: str = 
 def tree_predictors(exogenous: Sequence[str], price: str = "price", freq: str = "1h", calendar_prefix: str = "") -> list[str]: ...
 def expert_predictors(exogenous: Sequence[str] = ("load_forecast",), price: str = "price", weekdays: Sequence[str] = WEEKDAYS, calendar_prefix: str = "") -> list[str]: ...
 def week_ahead_predictors(which: str = "regional_nwp", stat: Optional[str] = None, study: bool = False) -> list[str]: ...  # which: "calendar_x" | "regional_nwp" | "expert"; study=True: the study's 266 names
-def live_defaults(zone: str, exaa: bool = False) -> dict[str, Any]: ...  # issue_time, issue_timezone, deadline, wait_for; for step 8e's forecast()
+def live_defaults(zone: str, exaa: bool = False) -> dict[str, Any]: ...  # issue_time, issue_timezone, deadline, wait_for; what forecast() takes
 ```
 
 ## Hyper-parameter search

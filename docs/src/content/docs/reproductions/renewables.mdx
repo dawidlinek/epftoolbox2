@@ -15,7 +15,7 @@ every table of its two experiments next to what the library computes, in two tie
 - **Tier R (re-estimation).** The study rebuilt from library components: the generation models as `RidgeModel` and pooled
   `HistGBModel` (`target_transform="none"`) with `normalise_by`, `bounds` and `zero_when`, the price models reading them through
   `ForecastSource`. Its
-  estimators are not the study's in every detail (listed [below](#what-differs-from-the-study)), so the bar is the plan's: every
+  estimators are not the study's in every detail (listed [below](#what-differs-from-the-study)), so the bar is: every
   significance verdict the study states holds on identical keys, and every MAE cell is within 5 % of the study's or explained.
 
 The test period is 2025-07-01 to 2026-10-10 (467 target days), the validation period 2025-H1. Data: day-ahead prices (A44), the
@@ -484,14 +484,14 @@ hgb_anchor by 1.15 GW (study 1.24) and wind ridge by 3.13 GW (study 3.13), A69 b
 - Stage 2: 467 issue days (2025-06-30 to 2026-10-09), 11,206 planned per model; DE produces 11,066 to 11,114 per variant and AT
   10,606 to 10,651 (the hours whose load forecast is missing, the spring switch's next day, DE's two days above), and the tables
   use the keys every model of the table and the study share: 11,066 in DE and 10,605 in AT.
-- On S02, 5 or 6 processes a run: under 1 minute for each series' stage 1, 2 to 7 minutes for each zone's honest and post-gate
+- On a server, 5 or 6 processes a run: under 1 minute for each series' stage 1, 2 to 7 minutes for each zone's honest and post-gate
   price runs (ridge and LEAR), about 2 minutes for each zone's 467 trained-on-actuals runs at 12 workers. The trees were rerun
   with `target_transform="none"`, and with them the price variants that read DE solar (DE's own, own + residual load, own + A69
   and trained on actuals, AT's own AT + own DE); the other variants read inputs that didn't change and are the first run's. The
-  rerun's ridge stage 1 is the first run's to the bit. Ridge runs are the same to the bit on S02 and on a workstation; the trees
+  rerun's ridge stage 1 is the first run's to the bit. Ridge runs are the same to the bit on the server and on a workstation; the trees
   differ in the last bits (up to 7e-13 relative) between the two machines and are the same at any process count on one.
 
-The scripts and logs are outside the repository (`epftoolbox2-research/library_check_step7/reproduction/renewables/`):
+The scripts and logs are the research code behind this reproduction, not part of this repository:
 `convert.py` (the study's arrays as local frames), `stage1.py`, `stage2.py`, `trainact.py`, `score.py`.
 
 ## See Also

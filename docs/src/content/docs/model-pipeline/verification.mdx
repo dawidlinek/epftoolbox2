@@ -189,7 +189,7 @@ given a batch of issue days, can break either. Two checks test that:
   `inconclusive`. A late value a [predictor function](/epftoolbox2/model-pipeline/predictor-functions/#the-issue-time-check)
   reads is a `leak` whatever the noise: seeing it needs no comparison of forecasts. Verify a nondeterministic model on the CPU or
   with its deterministic settings. One draw the rerun can't see: a model that first imports torch inside a worker starts from
-  torch's fixed default seed in both runs, so its draws agree; seed it from `random_state` (step 6's torch families do).
+  torch's fixed default seed in both runs, so its draws agree; seed it from `random_state` (the library's torch families do).
 - **Co-batch.** The model names the other items of the call that predicts the issue day's forecasts (the other days of its
   refit block, the other days of its batch). The probe and the control run once more, over runs widened to cover those days, so
   that the call holds them, and only the issue day's forecasts are compared. The perturbation is the probe's: every value not
@@ -278,7 +278,7 @@ model is `inconclusive`. If it really is known in advance, for example a column 
 `verify(..., through="serve")` makes every forecast of the probe and its control through the serve path of
 [`forecast()`](/epftoolbox2/operations/live/): each issue day planned as a backtest of that day alone and fitted inline, as a
 live call fits it without a stored fit, by the backtest's own lines. A leak in what a live call runs (its planning, its rows, its
-fits) shows as in a backtest. A model whose fits aren't stored (the step-6 families, `NaiveModel`) runs through its own run either
+fits) shows as in a backtest. A model whose fits aren't stored (the tree, network, foundation and in-context families, `NaiveModel`) runs through its own run either
 way, as `forecast()` runs it. One frame only, not a run over zones.
 
 ```python
