@@ -93,7 +93,8 @@ If a requested column does not exist in the source dataset, it is silently skipp
 ## Model Provenance
 
 A report with a model that has a card (a family with an extra or pretrained weights, see
-[Licences and Weights](/epftoolbox2/models/licences-and-weights/)) also gets `report.provenance()` written to
+[Licences and Weights](/epftoolbox2/models/licences-and-weights/)), or whose results mix
+[epftoolbox2 releases](/epftoolbox2/model-pipeline/caching/#how-it-works), also gets `report.provenance()` written to
 `<stem>.provenance.csv` next to the file (`results.csv` -> `results.provenance.csv`): each such model's licence, attribution,
 weights and contamination verdicts. Without one nothing more is written.
 

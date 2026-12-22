@@ -33,7 +33,7 @@ import pandas as pd
 from .._progress import run_progress, step
 from ..information_set import InformationSet, InformationSetError, frame_first_day, over_time
 from ..results.availability import listing_rows, merge_listings
-from ..results.manifest import manifest_path
+from ..results.manifest import manifest_path, settle_versions
 from ..results.ref import ModelResultRef
 from ..scalers.registry import make_scaler
 from ..scalers.standard import StandardScaler
@@ -585,7 +585,8 @@ def run_pooled(pooled: PooledModel, zones: Dict[str, Tuple[BaseModel, Dict[str, 
 def check_resumes(zones: Dict[str, Tuple[BaseModel, Dict[str, Any]]]) -> None:
     """Prepare each of these zones' members as its run will (`_prepare_run`: its manifest compared with the one on file) and let
     go of it: what a resume of the pooled model refuses, raised naming the zone, before a run writes any file elsewhere. A
-    preparation that passes writes nothing a run wouldn't (the manifest it compared, the skips decided before any fit)."""
+    preparation that passes writes nothing a run wouldn't (the manifest it compared, the skips decided before any fit), and no
+    release into the manifest's versions: it made no forecast (`settle_versions`)."""
     for zone, (member, arguments) in zones.items():
         try:
             state = member._prepare_run(**run_arguments(**arguments))
@@ -594,6 +595,8 @@ def check_resumes(zones: Dict[str, Tuple[BaseModel, Dict[str, Any]]]) -> None:
             if named is exc:
                 raise
             raise named from exc
+        if state.store:
+            settle_versions(manifest_path(state.store.path), state.manifest, added=False)
         member._release()
         state.close()
 

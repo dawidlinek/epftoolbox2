@@ -784,8 +784,9 @@ def manifest_fields(model: Any, starts: Mapping[str, Optional[str]]) -> Dict[str
 def run_provenance(model: Any, manifest: Any, windows: Any, test_start: Optional[str]) -> Optional[Dict[str, Any]]:
     """What a run's ref holds for `EvaluationReport.provenance()`: the manifest's `card`, `runtime` and `weights` when the run
     wrote one, else the model's own; None for a model without a card. A model a search chose (`tune.SearchResult.best`) adds
-    `search`, and one holding such models (a `ResidualModel`'s base or learner, `models._nested`) or reading their stored
-    forecasts (`ForecastSource`) `nested_search`, their `search` by path, for `EvaluationReport.choices()`."""
+    `search`, one holding such models (a `ResidualModel`'s base or learner, `models._nested`) or reading their stored forecasts
+    (`ForecastSource`) `nested_search`, their `search` by path, for `EvaluationReport.choices()`, and results whose forecasts were
+    made with more than one epftoolbox2 release or commit the manifest's `version_history`, any model's."""
     out = _card_provenance(model, manifest, windows, test_start)
     search = getattr(model, "_search", None)
     nested = {
@@ -798,6 +799,9 @@ def run_provenance(model: Any, manifest: Any, windows: Any, test_start: Optional
         out = {**(out or {}), "search": dict(search)}
     if nested:
         out = {**(out or {}), "nested_search": nested}
+    history = getattr(manifest, "version_history", None)
+    if history:
+        out = {**(out or {}), "version_history": [dict(entry) for entry in history]}
     return out
 
 
@@ -813,24 +817,24 @@ def _card_provenance(model: Any, manifest: Any, windows: Any, test_start: Option
 
 
 def read_provenance(stored: Union[str, "os.PathLike", Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
-    """`run_provenance` of a manifest file (its path, or its content as a dict), or None without a manifest or a card in it."""
+    """`run_provenance` of a manifest file (its path, or its content as a dict), or None without a manifest or anything of it in
+    there: a card, a search's choice, more than one epftoolbox2 release."""
     if not isinstance(stored, Mapping):
         path = Path(stored)
         if not path.is_file():
             return None
         stored = json.loads(path.read_text())
     base = stored.get("residual_base")  # a ResidualModel's carded base
-    search = {"search": stored["search"]} if stored.get("search") else {}  # a model a search chose
-    if stored.get("nested_search"):  # models a search chose inside it
-        search["nested_search"] = stored["nested_search"]
+    # Any model's: the search that chose it or a model inside it, and the releases and commits of results made with more than one.
+    others = {name: stored[name] for name in ("search", "nested_search", "version_history") if stored.get(name)}
     if not stored.get("card"):
-        return {**({"base": base} if base else {}), **search} or None
+        return {**({"base": base} if base else {}), **others} or None
     out = {"card": stored["card"], "runtime": stored.get("runtime"), "weights": stored.get("weights")}
     if stored.get("weights_history"):
         out["weights_history"] = stored["weights_history"]
     if base:
         out["base"] = base
-    return {**out, **search}
+    return {**out, **others}
 
 
 def _short_hashes(weights: Optional[Mapping[str, Any]]) -> str:
@@ -847,28 +851,42 @@ def _weights_text(weights: Optional[Mapping[str, Any]], history: Optional[Sequen
     return ref
 
 
-def _runtime_text(runtime: Optional[Mapping[str, Any]]) -> str:
+def version_text(entry: Mapping[str, Optional[str]]) -> str:
+    """An entry of a manifest's `version_history` as a warning and a report name it: `2.4.0 (0123456789ab)`, or
+    `2.4.0 (no git SHA)`."""
+    sha = entry.get("git_sha")
+    return f"{entry.get('package_version')} ({sha[:12] if sha else 'no git SHA'})"
+
+
+def _runtime_text(runtime: Optional[Mapping[str, Any]], versions: Optional[Sequence[Mapping[str, Any]]] = None) -> str:
+    """The `runtime` column: the card's packages and settings, then, for results whose forecasts were made with more than one
+    epftoolbox2 release or commit (the manifest's `version_history`), each of them."""
     runtime = dict(runtime or {})
     packages = runtime.pop("packages", {}) or {}
     shown = [f"{name} {version if version is not None else 'not installed'}" for name, version in packages.items()]
     settings = [f"{name}={value}" for name, value in runtime.items()]
-    return "; ".join(part for part in (", ".join(shown), ", ".join(settings)) if part)
+    mixed = ""
+    if versions:
+        each = " and ".join(version_text(entry) for entry in versions)
+        mixed = f"epftoolbox2 {each} (the results file mixes them: version_history)"
+    return "; ".join(part for part in (", ".join(shown), ", ".join(settings), mixed) if part)
 
 
 def provenance_frame(
     records: Mapping[str, Optional[Mapping[str, Any]]], starts: Mapping[str, Mapping[str, Any]]
 ) -> "pd.DataFrame":
     """`EvaluationReport.provenance()`: one row per model whose record (`run_provenance`) has a card, in `records` order, with
-    the verdict of each window in `starts[model]` (window -> first issue day). Empty, with the same columns, when none has."""
+    the verdict of each window in `starts[model]` (window -> first issue day), and per model without a card whose results mix
+    epftoolbox2 releases (`version_history`), with `runtime` alone. Empty, with the same columns, when there is none."""
     import pandas as pd
 
     rows = []
     for name, record in records.items():
         if not record:
             continue
-        own = [(name, record, starts.get(name, {}))] if record.get("card") else []
+        own = [(name, record, starts.get(name, {}))] if _has_row(record) else []
         base = record.get("base")
-        if base and base.get("card"):
+        if base and _has_row(base):
             # A ResidualModel's base, judged from its own first issue day, the warm-up's: the learner trains on its forecasts
             # from then on, so a corpus that reaches into the warm-up reaches every window.
             first = base.get("first_issue_day")
@@ -881,11 +899,17 @@ def provenance_frame(
     return pd.DataFrame(rows, columns=PROVENANCE_COLUMNS)
 
 
+def _has_row(record: Mapping[str, Any]) -> bool:
+    """Whether a record is a row of `provenance_frame`: it has a card, or results that mix epftoolbox2 releases."""
+    return bool(record.get("card") or record.get("version_history"))
+
+
 def _provenance_row(name: str, record: Mapping[str, Any], starts: Mapping[str, Any]) -> Dict[str, Any]:
-    """One row of `provenance_frame`: a model's (or a ResidualModel's base's) card record and the verdict of each window."""
-    card = record["card"]
+    """One row of `provenance_frame`: a model's (or a ResidualModel's base's) card record and the verdict of each window; without
+    a card, no verdict and only the releases its results mix."""
+    card = record.get("card") or {}
     weights = record.get("weights")
-    verdicts = {window: contamination_verdict(card, start) for window, start in starts.items()}
+    verdicts = {window: contamination_verdict(card, start) for window, start in starts.items()} if card else {}
     return {
         "model": name,
         "family": card.get("family"),
@@ -896,7 +920,7 @@ def _provenance_row(name: str, record: Mapping[str, Any], starts: Mapping[str, A
         "attribution": card.get("attribution"),
         "weights": _weights_text(weights, record.get("weights_history")),
         "sha256": _short_hashes(weights) or None,
-        "runtime": _runtime_text(record.get("runtime")) or None,
+        "runtime": _runtime_text(record.get("runtime"), record.get("version_history")) or None,
         "corpus": card.get("corpus"),
         "corpus_end": card.get("corpus_end"),
         "released": card.get("released"),

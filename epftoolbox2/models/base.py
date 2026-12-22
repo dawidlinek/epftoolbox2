@@ -51,6 +51,8 @@ from ..results.manifest import (
     read_windows,
     record_pool_start,
     record_skips,
+    settle_versions,
+    warn_about_versions,
 )
 from ..results.windows import TEST, RunWindows, mask_key
 from ..results.vintages import vintage_rows
@@ -1311,6 +1313,8 @@ class BaseModel(ABC):
                     training_day_rows(self.name, self._matching_uses(plan, counts), matching_lists), stacklevel=3
                 )
             pending = store.get_missing(all_tasks) if store else all_tasks
+            if store:
+                warn_about_versions(manifest, store.path, self.name, adds=bool(pending))
             unpublished = self._unpublished(data, rules, freq, expanded, plan, test_days, run_days, pending)
 
             state = _RunState(
@@ -1401,7 +1405,14 @@ class BaseModel(ABC):
 
         if not state.pending:
             print(f"All {len(state.all_tasks)} tasks completed")
-        produced = len(state.all_tasks) - len(store.get_missing(state.all_tasks)) if store else len(state.in_memory)
+        if store:
+            missing = set(store.get_missing(state.all_tasks))
+            produced = len(state.all_tasks) - len(missing)
+            settle_versions(
+                manifest_path(store.path), state.manifest, added=any(task not in missing for task in state.pending)
+            )
+        else:
+            produced = len(state.in_memory)
         self._report_counts(len(state.all_tasks), produced, state.skipped, state.skip_examples)
 
         ref = ModelResultRef(

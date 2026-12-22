@@ -2,6 +2,8 @@
 (roadmap item 7)."""
 
 import json
+import shutil
+import subprocess
 
 import numpy as np
 import pandas as pd
@@ -442,3 +444,28 @@ def test_results_resumed_with_no_manifest_are_recorded_as_unverified(tmp_path):
     path.unlink()
     check_and_write(path, make_manifest(data), has_existing_results=False)
     assert "data_unverified" not in _written(path)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_repository_that_doesn_t_track_the_package_gives_no_sha(tmp_path, monkeypatch):
+    """An installed package lies inside the project that installed it (`.venv`), whose commits aren't its code's: its SHA is
+    None, not the project's, so a commit there is no other epftoolbox2. A repository that tracks the package gives its HEAD."""
+    installed = tmp_path / ".venv" / "epftoolbox2" / "manifest.py"
+    tracked = tmp_path / "src" / "manifest.py"
+    for module in (installed, tracked):
+        module.parent.mkdir(parents=True)
+        module.write_text("")
+    (tmp_path / ".gitignore").write_text(".venv\n")
+
+    def git(*arguments):
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
+        out = subprocess.run(["git", *identity, *arguments], cwd=tmp_path, check=True, capture_output=True, text=True)
+        return out.stdout.strip()
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "first")
+    monkeypatch.setattr(manifest, "__file__", str(tracked))
+    assert manifest._git_sha() == git("rev-parse", "HEAD")
+    monkeypatch.setattr(manifest, "__file__", str(installed))
+    assert manifest._git_sha() is None

@@ -29,6 +29,12 @@ records can differ in their last digits, by up to about 3e-9 EUR/MWh for [`LEARM
 benchmark data: resume where a file was started if it must be one machine's. A resume on the other backend of LEAR's kernels warns,
 and so does a resume of OLS, Ridge or LassoCV under another scikit-learn release than the file's (the manifest's `scikit_learn`).
 
+**A resume under another epftoolbox2 release or commit** than the file's warns too, any model's: a release can change numbers (its
+[release notes](/epftoolbox2/reference/release-notes/) say where), and the file then mixes forecasts of both. The resume goes on, the
+manifest lists every release and commit in `version_history`, each later run into the file warns, and
+[`report.provenance()`](/epftoolbox2/models/licences-and-weights/#in-the-report) shows them. For results of one release, use a new
+`save_dir`. Finished results read back after an upgrade mix nothing: a run that adds no forecast changes none of this.
+
 ## Cache Directory Structure
 
 Each model gets a results file (a directory with [Parquet results](#parquet-results)) and a manifest next to it, and a lock file that a run holds while it writes them:
@@ -226,9 +232,11 @@ value's own representation, not the zone label), how the training rows are chose
 (those forecasts agree with the model path's within its tolerances, not to the bit), and with
 [checks before export](/epftoolbox2/model-pipeline/checks/) the `checks` (no key without them): everything that defines what a
 forecast in the file actually *is*. A manifest without `training_cut` was [made with counted rows](/epftoolbox2/model-pipeline/time-and-calendars/#results-made-with-counted-rows)
-and is refused; results accepted anyway are marked unverified, for good. It also records provenance (package version and git SHA if available, read once at the start of a pipeline
+and is refused; results accepted anyway are marked unverified, for good. It also records provenance (the package version, and the git SHA of an epftoolbox2 that runs from its repository, of
+the last run that added a forecast, read once at the start of a pipeline
 run so that its model and ensemble manifests name the code the process runs, a SHA that can't be read being tried again at the
-next manifest; when it was first and last written, and for [`LEARModel`](/epftoolbox2/models/lear/#kernels) the backend of its kernels, `kernels`, a list once a resume
+next manifest; `version_history`, a list of `{"package_version", "git_sha"}` in the order first used, once the file's forecasts were
+made with more than one; when it was first and last written, and for [`LEARModel`](/epftoolbox2/models/lear/#kernels) the backend of its kernels, `kernels`, a list once a resume
 used the other, whose two agree within 1e-9 and not to the bit, so a resume warns while a file mixes them; for a model an engine
 group fits from shared statistics, `engine`, the counts of the last run that fitted anything, not of the whole file) and the
 [information set](/epftoolbox2/model-pipeline/information-set/) settings, but neither is compared: a

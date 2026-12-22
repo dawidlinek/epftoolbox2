@@ -71,7 +71,8 @@ class ModelResultRef:
     and the comparisons read; None when no input has a class, or without an information set. An ensemble's holds its models'.
 
     `provenance` is a carded model's `card`, `runtime` and `weights` as its manifest records them (`models._cards.run_provenance`),
-    which `EvaluationReport.provenance()` shows; None for a model without a card and for an ensemble.
+    which `EvaluationReport.provenance()` shows, with any model's `version_history` where its results mix epftoolbox2 releases;
+    None for a model with none of these and for an ensemble.
 
     Results in a live directory (step 8c, `results.live`) are revisions, read once committed: `policy` says which of an issue
     day's committed revisions a key is read from ("latest", the default there, the newest; "first"; "delivered", up to the

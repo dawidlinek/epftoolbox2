@@ -66,8 +66,9 @@ class ExcelExporter(Exporter):
             sheets: Which sheets to include. Options: "summary", "hour", "horizon",
                     "hour_horizon", "year", "year_horizon", "details". Defaults to all.
 
-        A report with a model that has a card (licence, corpus, weights) gets a last sheet,
-        "Provenance", with `report.provenance()`, whatever `sheets` lists.
+        A report with a model that has a card (licence, corpus, weights), or whose results mix
+        epftoolbox2 releases, gets a last sheet, "Provenance", with `report.provenance()`, whatever
+        `sheets` lists.
         """
         self.path = Path(path)
         self.sheets = sheets or [

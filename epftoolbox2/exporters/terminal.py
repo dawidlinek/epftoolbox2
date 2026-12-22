@@ -119,7 +119,7 @@ class TerminalExporter(Exporter):
 
     def _print_provenance(self, console: Console, provenance) -> None:
         """Each carded model's licence, attribution, weights, runtime and contamination verdicts, whatever `show` asks for, and
-        only if some model has a card: every report says what its models are under."""
+        only if some model has a card or results that mix epftoolbox2 releases: every report says what its models are under."""
         if provenance.empty:
             return
         console.print("\n[bold]Model provenance[/bold]")
