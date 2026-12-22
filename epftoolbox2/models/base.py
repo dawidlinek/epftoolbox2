@@ -615,6 +615,9 @@ class BaseModel(ABC):
     # Why the fits of this model may train on fewer days than its window says, set on the base of a `ResidualModel` given
     # `warmup=`; None for every other model (`_why_short_fits`).
     _short_fits_accepted: Optional[str] = None
+    # Set on the model of a search's trial (`tune.bayes`), whose score is compared with other windows': a frame too short for it on
+    # any day of the validation period is refused, one its rung leaves out too, whatever its settings accept.
+    _searched: bool = False
     # The card of a family whose fit needs an extra or weights (`models._cards.ModelCard`: licence, corpus, runtime packages,
     # weights): the pre-flight checks it before any model of a run fits, and the manifest and `report.provenance()` record it.
     # None for every core model, whose manifests don't change. A class with sizes lists each one's in `_card_variants`.
@@ -2596,7 +2599,7 @@ class BaseModel(ABC):
 
     def _why_short_fits(self) -> Optional[str]:
         """The setting that accepts fits on fewer days than the training window says, as a clause for the warning, or None: a frame
-        that starts too late for a window is then refused (`_check_reaches_back`)."""
+        that starts too late for a window is then refused (`_check_reaches_back`), as it always is in a search."""
         return self._short_fits_accepted
 
     def _lists_read(
@@ -2667,9 +2670,11 @@ class BaseModel(ABC):
         after midnight but before those periods (at 01:00 to 03:00, say) is asked for the whole date, since the periods are held
         to one first date.
 
-        A model whose settings accept shorter fits (`_why_short_fits`) warns instead."""
+        A model whose settings accept shorter fits (`_why_short_fits`) warns instead, except in a search (`_searched`), which is
+        held to every day of its validation period: a day this rung leaves out is a dearer one's."""
         if windows is not None:
-            issued = [datetime.date.fromisoformat(day) for day in windows.issue_days(weekdays)]
+            days = windows.calendar_days() if self._searched else windows.issue_days(weekdays)
+            issued = [datetime.date.fromisoformat(day) for day in days]
         elif test_start is None or test_end is None:
             return
         else:
@@ -2748,7 +2753,7 @@ class BaseModel(ABC):
                 f"from {row}{read_on}, but {begins}: it would train on fewer days than the window says. Start the frame on "
                 f"{needed} or earlier{ways}"
             )
-        accepted = self._why_short_fits()
+        accepted = None if self._searched else self._why_short_fits()
         if accepted is not None:
             warnings.warn(f"{message} It runs as asked: {accepted}.", UserWarning, stacklevel=outside_stacklevel())
             return

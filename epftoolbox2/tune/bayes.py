@@ -985,6 +985,8 @@ class BayesSearch:
             return _Score(None, error=reason)
         rung = self._rungs[r]
         model, fingerprint = self._model(values, rung.seeds, f"rungs[{r}]")
+        # A frame too short for its window on any day of the period, not this rung's alone, is refused before the first fit.
+        model._searched = True
         if r == 0:  # every rung's seeds against this model, before the dear rungs run
             for i, other in enumerate(self._rungs):
                 if other.seeds is not None:
