@@ -251,9 +251,12 @@ TRAINING_CUT_BY_DATE = {"rows": "dates"}
 TRAINING_CUT_UNVERIFIED = {**TRAINING_CUT_BY_DATE, "stored": "unverified"}
 
 
-def _cut_rule(cut: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """How a run chooses rows, without what is known of the records stored: what a resume compares."""
-    return None if cut is None else {key: value for key, value in cut.items() if key != "stored"}
+def _cut_rule(cut: Optional[Dict[str, Any]], skip: Sequence[str] = ()) -> Optional[Dict[str, Any]]:
+    """How a run chooses rows, without what is known of the records stored: what a resume compares. `skip` names parts to leave
+    out, as `"training_cut.<part>"` (`LIVE_UNCOMPARED`)."""
+    if cut is None:
+        return None
+    return {key: value for key, value in cut.items() if key != "stored" and f"training_cut.{key}" not in skip}
 
 
 def _rows_by_date(cut: Optional[Dict[str, Any]]) -> bool:
@@ -517,7 +520,7 @@ class Manifest:
                 out.extend(_runtime_differences(name, theirs, mine))
                 continue
             if name == "training_cut":
-                mine, theirs = _cut_rule(mine), _cut_rule(theirs)
+                mine, theirs = _cut_rule(mine, skip), _cut_rule(theirs, skip)
             if mine != theirs:
                 note = _OLD_RESULTS_NOTE if name == "training_cut" and theirs is None else ""
                 if name == "training_cut" and theirs is not None:
@@ -1272,8 +1275,8 @@ def check_and_write(
 
 
 # What a live manifest doesn't compare of today's compared fields: the data, which grows every day (each revision's inputs are
-# hashed in its snapshot instead).
-LIVE_UNCOMPARED = ("data_columns_hash", "history_ahead")
+# hashed in its snapshot instead), and with it the periods its values came from, which a frame that rolls on can lose.
+LIVE_UNCOMPARED = ("data_columns_hash", "history_ahead", "training_cut.native_periods")
 
 
 def check_and_write_live(

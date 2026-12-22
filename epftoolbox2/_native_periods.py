@@ -91,6 +91,15 @@ class NativePeriods:
         """The lengths in minutes of the periods that were spread, shortest first (a calendar day is 1440)."""
         return tuple(sorted({length for _, length, _, _ in self.runs if length}))
 
+    def longer_than(self, step: float, through: Optional[str] = None) -> Tuple[float, ...]:
+        """`lengths` over `step` minutes, of the runs that begin by the end of the day `through` (every run without it)."""
+        edge = np.inf
+        if through is not None:
+            midnight = pd.Timestamp(through) + pd.Timedelta(days=1)
+            edge = float(_instant_minutes(np.array([midnight.value / _MINUTE_NS]), self.zone)[0])
+        held = {length for start, length, *_ in self.runs if start is None or start < edge}
+        return tuple(sorted(length for length in held if length > step))
+
     def end_of(self, minutes: np.ndarray) -> np.ndarray:
         """For slots that end at these minutes (the record's own: UTC, or a naive index's wall clock), the end of the period of the
         value each holds: the slot's own end, or later."""

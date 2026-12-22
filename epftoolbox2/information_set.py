@@ -1776,18 +1776,24 @@ class InformationSet:
         if user is not None and user.base != base:
             return self._with_native(user)
         source = self.resolve(column)
+        if user is not None:  # the values are the column's, whose own rule may read no period, or be missing
+            source = self._with_native(source, user.rule)
         ruling = source if user is None else user
         return ResolvedColumn(
             name, base, shifts, ruling.rule, ruling.key, ruling.layer, source, self._slot_length_of(base, column)
         )
 
-    def _with_native(self, col: ResolvedColumn) -> ResolvedColumn:
-        """`col` (a plain column) with the periods its values came from, if its rule reads a period's end (`realised`). Recorded
-        for its base, or for a shifted name (`x_h-2`) where the lag was taken before the frame was resampled."""
+    def _with_native(self, col: ResolvedColumn, rule: Optional[Rule] = None) -> ResolvedColumn:
+        """`col` with the periods its values came from, if its rule (or `rule`, that of a feature built from it) reads a period's
+        end (`realised`). Recorded for its base, or for a shifted name (`x_h-2`) where the lag was taken before the frame was
+        resampled."""
+        rule = col.rule if rule is None else rule
         if not self._frame_periods and not self._resamplers:
             return col
-        if col.rule is None or all(one.kind != "realised" for one in rule_elements(col.rule)):
+        if rule is None or all(one.kind != "realised" for one in rule_elements(rule)):
             return col
+        if col.built_from is not None:
+            return replace(col, built_from=self._with_native(col.built_from, rule))
         native = tuple(
             (record, shifts) for name, shifts in parse_predictor(col.name) for record in self._periods_recorded(name)
         )
@@ -4197,13 +4203,14 @@ def _rule_available(
     return (known, delivery_day) if with_day else known
 
 
-def native_lengths(col: ResolvedColumn) -> List[float]:
-    """The lengths in minutes of the periods longer than a slot that `col`'s realised values came from, shortest first; empty when
-    none was spread. What a manifest records of them, since they decide when such a value is known: not where in time each
-    holds, which can grow with the frame, so that a resume over more days still compares equal."""
+def native_lengths(col: ResolvedColumn, step: float = 0.0, through: Optional[str] = None) -> List[float]:
+    """The lengths in minutes of the periods longer than a slot of `step` minutes that `col`'s realised values came from, shortest
+    first, up to the day `through`; empty when none was spread. What a manifest records of them, since they decide when such a
+    value is known: not where in time each holds, and nothing after the test period, so that a resume on a frame that grew
+    compares equal."""
     while col.built_from is not None:
         col = col.built_from
-    return sorted({length for record, _ in col.native for length in record.lengths})
+    return sorted({length for record, _ in col.native for length in record.longer_than(step, through)})
 
 
 def _period_end(

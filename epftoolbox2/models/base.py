@@ -1229,7 +1229,7 @@ class BaseModel(ABC):
                     binary_masks=self._fixed_mask_digests(plan, windows, masks, horizons),
                     read_columns=() if plan is None else sorted(plan.queried),
                     frame_hashes=frame_hashes,
-                    training_cut=self._training_cut(rules, target, freq),
+                    training_cut=self._training_cut(rules, target, freq, test_end),
                     issue_days=weekdays,
                     vintages=vintages,
                     kernels=kernels,
@@ -1455,12 +1455,19 @@ class BaseModel(ABC):
         information_set: Optional["InformationSet"],
         cut_rules: Optional["InformationSet"],
         stacklevel: int,
+        queried: Iterable[str] = (),
     ) -> None:
-        """`_contract.warn_about_step_filled_realised` for the predictors used, and the target where `newest_target="published"`
-        reads its rule: a realised column spread from hours over quarter-hours that the information set wasn't told of."""
-        names = list(self._used_predictors or ())
+        """`_contract.warn_about_step_filled_realised` for the predictors used, the columns a predictor function read (`queried`), a
+        sequence model's series, and the target where `newest_target="published"` reads its rule: a realised column spread from
+        hours over quarter-hours that the information set wasn't told of."""
+        names = [*(self._used_predictors or ()), *sorted(queried)]
+        spec = history_spec_of(self, target)
+        if spec is not None:
+            names += [*spec.past, *spec.known_ahead]
         if self.newest_target == "published":
             names.append(target)
+        elif spec is not None:
+            names.append(f"{target}_d-1")  # its context ends at D-1, as its training targets do
         _contract.warn_about_step_filled_realised(
             data, freq, names, self._cut_rules(information_set, cut_rules), self.name, stacklevel=stacklevel
         )
@@ -1505,14 +1512,16 @@ class BaseModel(ABC):
         days = list(issue_days) if self.refit is None else self._anchor_days(issue_days)
         return NewestTargets(days, rules.newest_targets(target, freq, data.index, days, horizon, window))
 
-    def _training_cut(self, rules: Optional["InformationSet"], target: str, freq: str) -> Dict[str, Any]:
+    def _training_cut(
+        self, rules: Optional["InformationSet"], target: str, freq: str, test_end: Optional[str] = None
+    ) -> Dict[str, Any]:
         """What a manifest's `training_cut` says of this run: rows by date, with an `"expanding"` training window the frame's
         first local date its rows start on (`expanding_from`; read after `_load_periods`), with `refit` the rule and its epoch (and
         with `"auto"` each member's resolved rule, `refit_rules`), with the `"fit"` rule (`_mask_rule`: None, the default, or
         `"fit"`) and no `refit` that rule (`binary_mask`: with `refit` it is the refit's own, and `"first_day"`, the default up to
         2.3, is what results without it were written with, so neither is written), and with
         `newest_target="published"` what the newest target is read from. The information set isn't compared on resume, but these
-        decide numbers."""
+        decide numbers, and so do the periods up to `test_end` that such columns' values were spread from (`native_periods`)."""
         cut = dict(TRAINING_CUT_BY_DATE)
         if EXPANDING in self._members:
             # Where an expanding window's rows start: the frame's first local date, day id 0 (the data hash covers it too).
@@ -1534,37 +1543,48 @@ class BaseModel(ABC):
             # Where a sequence model's series are cut (`models._history`): every series' rule, the issue time and its zone decide
             # what each context holds, whatever the newest target.
             cut["history"] = self._history_rules_of(spec, rules, freq)
+        periods = {} if rules is None else self._deciding_periods(rules, spec, target, freq, test_end)
+        if periods:
+            # Written only then, so every other manifest is as it was.
+            cut["native_periods"] = periods
         if self.newest_target == "d-1":
             return cut
-        resolved = rules._resolve_for(target, _STEP_MINUTES[freq])
-        out = {
+        rule = rules._resolve_for(target, _STEP_MINUTES[freq]).rule
+        return {
             **cut,
             "newest_target": self.newest_target,
             # Without the note and the class, which decide nothing: a list of rules with their periods for a `RuleChain`.
-            "target_rule": rule_dict(resolved.rule, ("note", "vintage")),
+            "target_rule": rule_dict(rule, ("note", "vintage")),
             "issue_time": rules.issue_time,
             "issue_timezone": rules.issue_timezone,
         }
-        periods = native_lengths(resolved)
-        if periods:
-            # A target an information set was told a ResampleTransformer spread over several slots is known after its own period:
-            # written only then, so every other manifest is as before.
-            out["target_periods"] = periods
-        return out
+
+    def _deciding_periods(
+        self, rules: "InformationSet", spec: Any, target: str, freq: str, test_end: Optional[str]
+    ) -> Dict[str, List[float]]:
+        """Column -> the lengths in minutes of the periods longer than a slot that its realised values were spread from
+        (`native_lengths`), of the columns whose availability decides the forecasts: a published target, a sequence model's
+        series, a `known_only` model's inputs that a longer period can make unknown."""
+        step = _STEP_MINUTES[freq]
+        names = [target] if self.newest_target == "published" else []
+        names += [] if spec is None else list(spec.names)
+        if self._known_only:
+            names += [
+                name for name in self._used_predictors if not _contract.known_whatever_the_period(name, rules, step)
+            ]
+        found = {name: native_lengths(rules._resolve_for(name, step), step, test_end) for name in dict.fromkeys(names)}
+        return {name: lengths for name, lengths in found.items() if lengths}
 
     @staticmethod
     def _history_rules_of(spec: Any, rules: "InformationSet", freq: str) -> Dict[str, Any]:
         """What decides where a sequence model's series are cut: each series' resolved rule (without the note and the class, which
         decide nothing, as `target_rule`; None for one without a rule, which no run gets past), the issue time and its zone."""
         step = _STEP_MINUTES[freq]
-        resolved, periods = {}, {}
+        resolved = {}
         for name in spec.names:
-            col = rules._resolve_for(name, step)
-            resolved[name] = None if col.rule is None else rule_dict(col.rule, ("note", "vintage"))
-            if native_lengths(col):
-                periods[name] = native_lengths(col)
-        out = {"rules": resolved, "issue_time": rules.issue_time, "issue_timezone": rules.issue_timezone}
-        return {**out, "periods": periods} if periods else out
+            rule = rules._resolve_for(name, step).rule
+            resolved[name] = None if rule is None else rule_dict(rule, ("note", "vintage"))
+        return {"rules": resolved, "issue_time": rules.issue_time, "issue_timezone": rules.issue_timezone}
 
     def _newest_of(self, period: int, day: Any) -> Any:
         """The newest target, relative to each issue day, of these day ids of a run: -1 with `newest_target="d-1"`. With
@@ -1577,14 +1597,11 @@ class BaseModel(ABC):
         """What decides which forecasts of a `known_only` model exist: the issue time and each input's resolved rule (without the
         note and the vintage class, which decide nothing, as `target_rule`; None for a column without one, which counts as known)."""
         step = _STEP_MINUTES[freq]
-        resolved, periods = {}, {}
+        resolved = {}
         for name in self._used_predictors:
-            col = rules._resolve_for(name, step)
-            resolved[name] = None if col.rule is None else rule_dict(col.rule, ("note", "vintage"))
-            if native_lengths(col):
-                periods[name] = native_lengths(col)
-        out = {"issue_time": rules.issue_time, "issue_timezone": rules.issue_timezone, "rules": resolved}
-        return {**out, "periods": periods} if periods else out
+            rule = rules._resolve_for(name, step).rule
+            resolved[name] = None if rule is None else rule_dict(rule, ("note", "vintage"))
+        return {"issue_time": rules.issue_time, "issue_timezone": rules.issue_timezone, "rules": resolved}
 
     def _unpublished(
         self,
@@ -2086,7 +2103,7 @@ class BaseModel(ABC):
                 self.name,
                 stacklevel=stacklevel,
             )
-            self._warn_about_step_filled(data, target, freq, information_set, cut_rules, stacklevel)
+            self._warn_about_step_filled(data, target, freq, information_set, cut_rules, stacklevel, plan.queried)
             if kind == DAY:
                 self._check_day_level(data, freq, test_start, test_end, windows, weekdays, horizons, newest)
             if information_set is not None and availability == "raise":

@@ -288,21 +288,19 @@ def warn_about_step_filled_realised(
     periods = [length for length in _STEP_FILLED_PERIODS if length > minutes and length % minutes == 0]
     if not periods:
         return
-    issue = _parse_time(information_set.issue_time)
     bases: Dict[str, Any] = {}
     for name in names:
         if not isinstance(name, str):
             continue
         col = information_set._resolve_for(name, minutes)
-        shifts = list(col.shifts)
+        rule = col.rule  # that of a feature's own name, where it has one
         while col.built_from is not None:
             col = col.built_from
-            shifts += col.shifts
-        if col.rule is None or col.native or col.base not in data.columns or col.base in bases:
+        if rule is None or col.native or col.base not in data.columns or col.base in bases:
             continue
-        realised = [one for one in rule_elements(col.rule) if one.kind == "realised"]
-        if realised and not _known_whatever_the_period(shifts, realised, issue):
-            bases[col.base] = col.rule
+        reads_a_period = any(one.kind == "realised" for one in rule_elements(rule))
+        if reads_a_period and not known_whatever_the_period(name, information_set, minutes, max(periods)):
+            bases[col.base] = rule
     for base, rule in bases.items():
         length = _step_filled_period(data, base, periods, minutes)
         if length is None:
@@ -313,7 +311,7 @@ def warn_about_step_filled_realised(
             f"like a {length}-minute series spread over the {freq} grid. Such a slot holds the whole period's value, known only "
             f"after the period ends, but it is read as one {freq} slot here, so the check can accept a value that isn't known "
             "yet. ResampleTransformer records the periods in df.attrs, which this frame doesn't have for the column: keep them "
-            "(Parquet and most pandas operations do, a CSV file and pd.concat don't), or tell the information set the transformer "
+            "(Parquet does, a CSV file, join, merge and pd.concat don't), or tell the information set the transformer "
             "that built the frame, information_set.with_source_rules([*data_pipeline.sources, *data_pipeline.transformers]), or "
             f"give '{base}' a rule of its own with {length - minutes} minutes more delay.",
             UserWarning,
@@ -321,15 +319,23 @@ def warn_about_step_filled_realised(
         )
 
 
-def _known_whatever_the_period(shifts: Sequence[Any], rules: Sequence[Any], issue: float) -> bool:
-    """Whether a name reads only whole days k >= 1 before its row (`x_d-1`, `x_day_max_d-2`) whose every value is known by the
-    issue time on D whatever its period within the day: its last period ends by midnight of D-k+1, and the longest delay of its
-    realised rules ends before the issue time, with three hours to spare for the zones. Then spreading changes no verdict."""
-    if not shifts or any(shift.unit != "d" for shift in shifts):
-        return False
-    back = -sum(shift.offset for shift in shifts)
-    delay = max(_parse_delay(one.delay) for one in rules)
-    return back >= 1 and (back - 1) * 1440.0 + issue - 180.0 >= delay
+def known_whatever_the_period(name: str, information_set: Any, step: int, longest: float = 1440.0) -> bool:
+    """Whether every value a predictor reads through a `realised` rule from its row on D is known by the issue time on D,
+    whatever period up to `longest` minutes it was spread from: spreading then changes no verdict. A name shifted by whole days
+    k >= 1 alone (`x_d-1`, `x_day_max_d-2`) reads up to the end of D-k, and one shifted by hours too (`x_h-24`) up to the end
+    of the period that holds its last slot; three hours are to spare for the zones and their switches."""
+    col = information_set._resolve_for(name, step)
+    delays = [_parse_delay(one.delay) for one in rule_elements(col.rule) if one.kind == "realised"] if col.rule else []
+    shifts = list(col.shifts)
+    while col.built_from is not None:
+        col = col.built_from
+        shifts += col.shifts
+    if not delays or not shifts:
+        return not delays
+    whole_days = all(shift.unit == "d" for shift in shifts)
+    end = 1440.0 + sum(shift.minutes for shift in shifts)
+    end += 0.0 if whole_days and longest <= 1440.0 else longest
+    return end + max(delays) + 180.0 <= _parse_time(information_set.issue_time)
 
 
 def _step_filled_period(data: pd.DataFrame, column: str, periods: Sequence[int], step: int) -> Optional[int]:

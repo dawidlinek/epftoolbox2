@@ -996,7 +996,7 @@ def config_digest(
     the fit path, a carded family's runtime), with a predictor function's fingerprint, the chained columns' upstreams, what
     decides when an input is known in the information set, and this format, as a sha256."""
     from ..ensembles._compute import _what_decides_availability
-    from ..results.manifest import _COMPARED_FIELDS, CHAINED_IDENTITY, LIVE_UNCOMPARED, build_manifest
+    from ..results.manifest import _COMPARED_FIELDS, CHAINED_IDENTITY, LIVE_UNCOMPARED, _cut_rule, build_manifest
 
     rules = model._cut_rules(information_set, None)
     manifest = build_manifest(
@@ -1019,6 +1019,7 @@ def config_digest(
         chained_inputs=getattr(model, "_chained_record", None),
     ).to_dict()
     kept = {name: manifest.get(name) for name in _COMPARED_FIELDS if name not in LIVE_UNCOMPARED}
+    kept["training_cut"] = _cut_rule(kept["training_cut"], LIVE_UNCOMPARED)
     kept["predictor_function"] = manifest.get("predictor_function")
     kept["chained_inputs"] = {
         column: {key: entry.get(key) for key in CHAINED_IDENTITY}
