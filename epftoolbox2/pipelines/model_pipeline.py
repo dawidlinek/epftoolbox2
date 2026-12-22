@@ -15,6 +15,7 @@ import yaml
 from .._clock import current_clock, one_now
 from .._date_utils import resolve_date, resolve_span
 from ..information_set import DATA_ZONE, InformationSet, InformationSetError, check_level
+from ..models._contract import day_not_in_data
 from ..models._calendar import (
     DAILY,
     IssueCalendar,
@@ -188,10 +189,7 @@ def _check_days_in_frame(
     dates = set(local.normalize().date)
     for label, day in named:
         if day is not None and datetime.date.fromisoformat(str(day)) not in dates:
-            last = local.max().date()
-            raise ValueError(
-                f"'{label}' date '{day}' is not in the data (data ends at {last}). Fetch data through at least '{day}'."
-            )
+            raise ValueError(day_not_in_data(label, str(day), local.min().date(), local.max().date()))
 
 
 COMPONENT_REGISTRY = {

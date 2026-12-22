@@ -862,13 +862,11 @@ class BaseModel(ABC):
         """The day id of a local date the data has a row on. By date, not by `.loc[date_str]`: on a daily frame stamped at
         midnight pandas reads that as the one row's timestamp rather than its date."""
         day = datetime.date.fromisoformat(date_str).toordinal() - self._first_ordinal
-        if not (self._data["day"].to_numpy() == day).any():
-            last = self._data.index[-1].date()
-            raise ValueError(
-                f"'{label}' date '{date_str}' is not in the data "
-                f"(data ends at {last}). Fetch data through at least '{date_str}'."
-            )
-        return int(day)
+        days = self._data["day"].to_numpy()
+        if (days == day).any():
+            return int(day)
+        first, last = (datetime.date.fromordinal(int(d) + self._first_ordinal) for d in (days.min(), days.max()))
+        raise ValueError(_contract.day_not_in_data(label, date_str, first, last))
 
     def run(
         self,

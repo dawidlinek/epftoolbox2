@@ -218,6 +218,8 @@ an issue day it didn't sample.
 
 ### Fixed
 
+- **A test or validation day before the data says so.** The error for a `test_start` before the first row said where the data ends
+  and to fetch data through that day. It now names the first date and asks for data from before the day.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the

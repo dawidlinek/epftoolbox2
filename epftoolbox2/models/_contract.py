@@ -42,6 +42,21 @@ def period_index(index: pd.DatetimeIndex, freq: str) -> np.ndarray:
     raise ValueError(f"Unsupported freq '{freq}'. Supported: {list(_FREQ_STEPS)}")
 
 
+def day_not_in_data(label: str, day: str, first: datetime.date, last: datetime.date) -> str:
+    """The message for a day a run names (`label`, such as `test_start`) that the data, from `first` to `last`, has no row on: which
+    end of the data is short, and by what."""
+    missing = f"'{label}' date '{day}' is not in the data"
+    asked = datetime.date.fromisoformat(day)
+    if asked < first:
+        return (
+            f"{missing} (data starts on {first}). Fetch data from before '{day}': a forecast issued then trains on the days of its "
+            "training window, which starts the window, the largest horizon and the predictors' deepest lag before it."
+        )
+    if asked > last:
+        return f"{missing} (data ends at {last}). Fetch data through at least '{day}'."
+    return f"{missing}, which has no row on that date between its first ({first}) and its last ({last})."
+
+
 def wall_clock(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
     """Local wall-clock times as a naive index in nanoseconds."""
     return (index.tz_localize(None) if index.tz is not None else index).as_unit("ns")
