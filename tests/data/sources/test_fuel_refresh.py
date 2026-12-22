@@ -208,9 +208,13 @@ def fake(monkeypatch):
     return provider
 
 
-@pytest.mark.parametrize("vintage, window", [("snapshot", 7), ("latest_revision", 21)])
-def test_recent_rows_stay_unsettled_on_the_clock_for_late_and_for_revised_values(fake, monkeypatch, vintage, window):
-    monkeypatch.setitem(_fuel.CATALOGUE, "fake", fake_series(vintage, revision_days=21))
+@pytest.mark.parametrize(
+    "vintage, revised, window", [("snapshot", 0, 7), ("latest_revision", 21, 21), ("latest_revision", 3, 7)]
+)
+def test_recent_rows_stay_unsettled_on_the_clock_for_late_and_for_revised_values(
+    fake, monkeypatch, vintage, revised, window
+):
+    monkeypatch.setitem(_fuel.CATALOGUE, "fake", fake_series(vintage, revision_days=revised))
     source = FuelSource("fake", timezone=WARSAW, freq="1D")
     start, end = pd.Timestamp("2026-09-01", tz="UTC"), pd.Timestamp("2026-10-22", tz="UTC")
     with use_clock(FakeClock("2026-10-20 23:30")):  # already 21 October in Warsaw

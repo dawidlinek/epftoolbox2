@@ -267,13 +267,12 @@ class FuelSource(DataSource):
     def _unsettled_from(
         self, spec: FuelSeries, dates: pd.DatetimeIndex, ages: np.ndarray, zone: str
     ) -> Optional[pd.Timestamp]:
-        """The first instant from which this series' rows may still change: a revisable series' rows whose observation is
-        recent enough to be restated, any other's recent enough for a late observation to come in. Read on `settled_now`, so a
+        """The first instant from which this series' rows may still change: rows whose observation is recent enough for a late
+        one to come in, or, of a revisable series, to be restated, whichever reaches further back. Read on `settled_now`, so a
         clock ahead of the machine's settles nothing early."""
+        window = _LATE_DAYS
         if spec.vintage == "latest_revision":
-            window = spec.revision_days or _REVISION_DEFAULT_DAYS[spec.period]
-        else:
-            window = _LATE_DAYS
+            window = max(window, spec.revision_days or _REVISION_DEFAULT_DAYS[spec.period])
         cutoff = settled_now().tz_convert(zone).tz_localize(None).normalize() - pd.Timedelta(days=window)
         recent = dates >= cutoff
         if not recent.any():
