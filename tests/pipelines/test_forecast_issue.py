@@ -281,7 +281,7 @@ def test_the_first_call_into_a_directory_without_fits_says_why_it_skips(tmp_path
         assert {r["status"] for name in "ab" for r in first.records[name]} == {"no_stored_fit"}
         assert {r["status"] for r in first.records["c"]} == {"ok"}
         assert len(first.notes) == 1 and said(caught, "no stored fit") == first.notes
-        for part in (ISSUE, "48 forecast(s) of a, 48 forecast(s) of b,", "`epf refit`", 'fit_missing="fit"'):
+        for part in (ISSUE, "48 forecast(s) of a, 48 forecast(s) of b on", "`epf refit`", 'fit_missing="fit"'):
             assert part in first.notes[0]
         assert " of c" not in first.notes[0]
     # A lower rung that serves the day doesn't hide it.
@@ -569,6 +569,29 @@ def exaa_when_out(ctx):
 def late_when_out(ctx):
     """`late` is out at 12:30, after the 11:45 issue time: no list may ever use it, live or not."""
     return [*PREDICTORS, "late_d+{horizon}"] if ctx.published("late_d+{horizon}") else PREDICTORS
+
+
+def test_an_older_fit_without_today_s_list_is_named_as_no_fit_that_can_serve_it(tmp_path):
+    """The older fit that stands in for a missed refit was planned before `extra` came: it holds no unit of today's list at
+    horizon 1, so those forecasts are skips while horizon 2, whose list never has `extra`, is served from it. The note says so
+    without denying that fit."""
+
+    def make():
+        return pipeline(OLSModel(exaa_when_out, training_window=21, name="a", refit="7D"))
+
+    early = DATA.copy()
+    early.loc[early.index.normalize() == pd.Timestamp("2023-02-28", tz="Europe/Warsaw"), ["extra_d+1", "extra_d+2"]] = (
+        np.nan
+    )
+    live = tmp_path / "live"
+    make().refit(early, live, issue="2023-02-28", horizon=2)
+    result = make().forecast(DATA, ISSUE, live, horizon=2)
+    assert result.models["a"]["fits"]["2023-03-06"]["source"] == "previous"
+    assert {(r["horizon"], r["status"]) for r in result.records["a"]} == {(1, "no_stored_fit"), (2, "ok")}
+    assert len(result.notes) == 1
+    assert result.notes[0].startswith(
+        "no stored fit, the anchor's or an older one, can serve 24 forecast(s) of a on 2023-03-07"
+    )
 
 
 def test_a_revision_before_an_input_is_out_uses_the_list_without_it_and_the_last_the_backtest_s(tmp_path):
@@ -949,6 +972,14 @@ def test_a_call_before_the_newest_training_target_is_out_is_refused_whatever_the
         with pytest.raises(FitTooEarlyError, match="2023-03-07"):
             pipeline(EARLY_FITS[family]()).forecast(too_early_frame(), "2023-03-08", live, horizon=2)
     assert LiveStore(live).committed() == {}
+
+
+def test_a_refit_model_without_a_save_dir_is_refused_too_early_as_any_fit_made_now():
+    """Issue Tuesday 14 March, called on the 7th: the anchor, Monday the 13th, trains on the price of the 12th, which isn't out.
+    The default `fit_missing="previous"` fits it inline without a live directory, held to the same rule."""
+    with use_clock(FakeClock(AT)):
+        with pytest.raises(FitTooEarlyError, match="2023-03-12"):
+            pipeline(ols(refit="7D")).forecast(DATA, "2023-03-14", None, horizon=2)
 
 
 def test_a_model_that_fits_nothing_has_no_training_target_to_wait_for(tmp_path):

@@ -727,13 +727,14 @@ def unplanned_note(
 
 def missing_fits_note(made: Mapping[str, Mapping[str, Any]], day: datetime.date) -> Optional[str]:
     """What a call under `fit_missing="previous"` says of the models with forecasts no stored fit serves, the anchor's own or an
-    older one (`no_stored_fit` skips), None where there is none: the first call into a live directory `refit` never ran on."""
+    older one (`no_stored_fit` skips), None where there is none: the first call into a live directory `refit` never ran on, or
+    an older fit that is past its age limit or lacks a predictor function's list of today."""
     lacking = {name: entry["skipped"].get(SKIP_NO_STORED_FIT, 0) for name, entry in made.items()}
     models = ", ".join(f"{count} forecast(s) of {name}" for name, count in lacking.items() if count)
     if not models:
         return None
     return (
-        f"no stored fit on {day} for {models}, nor an older one to serve in its place: they are {SKIP_NO_STORED_FIT} skips. "
+        f"no stored fit, the anchor's or an older one, can serve {models} on {day}: they are {SKIP_NO_STORED_FIT} skips. "
         "Store the fits with `epf refit` (ModelPipeline.refit) and forecast again, or fit them in the call with "
         'fit_missing="fit" (`fit_missing: fit` in the live section of a workflow).'
     )

@@ -299,7 +299,7 @@ def test_forecast_says_which_models_have_no_stored_fit_on_the_first_call(tmp_pat
     out = capsys.readouterr().out
     assert "status skipped, exit 20" in out
     notes = [line for line in out.splitlines() if line.startswith("note: ")]  # one line however wide the terminal
-    assert len(notes) == 1 and "48 forecast(s) of main," in notes[0]
+    assert len(notes) == 1 and "48 forecast(s) of main on" in notes[0]
     assert "`epf refit`" in notes[0] and "`fit_missing: fit`" in notes[0]
     assert refit(path) == 0 and forecast(path) == 0
     assert "note: " not in capsys.readouterr().out
