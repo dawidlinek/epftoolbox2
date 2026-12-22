@@ -7,11 +7,11 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 from pandas.tseries.frequencies import to_offset
 
+from ..._attrs import carry_attrs
 from ..._native_periods import (
     CALENDAR_DAY_NS,
     NativePeriods,
     Records,
-    carry_attrs,
     native_periods_of,
     set_native_periods,
     with_new_periods,

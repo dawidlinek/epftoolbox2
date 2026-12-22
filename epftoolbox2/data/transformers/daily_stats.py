@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from ..._native_periods import carry_attrs
+from ..._attrs import carry_attrs
 from ._daily import (
     PEAK_HOURS,
     as_column_list,

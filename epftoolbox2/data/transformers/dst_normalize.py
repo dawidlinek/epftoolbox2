@@ -4,8 +4,8 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from ..._attrs import carry_attrs
 from ..._date_utils import is_utc_index
-from ..._native_periods import carry_attrs
 from .base import Transformer
 
 FLAG_COLUMN = "is_dst_adjusted"

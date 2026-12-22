@@ -4,7 +4,7 @@ from it, the within-hour shape of quarter-hourly prices or generation."""
 import numpy as np
 import pandas as pd
 
-from ..._native_periods import carry_attrs
+from ..._attrs import carry_attrs
 from ._daily import as_column_list, check_index, check_new_columns, check_unique_index, parse_step, slot_of_day
 from .base import Transformer
 

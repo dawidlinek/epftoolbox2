@@ -19,10 +19,10 @@ from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from ._attrs import ATTRS_PREFIX
 from ._date_utils import zone_name
 
-_ATTRS_PREFIX = "epftoolbox2_"
-NATIVE_PERIODS_ATTR = _ATTRS_PREFIX + "native_periods"
+NATIVE_PERIODS_ATTR = ATTRS_PREFIX + "native_periods"
 
 _MINUTE_NS = 60 * 1_000_000_000
 _DAY_MINUTES = 1440.0
@@ -157,15 +157,6 @@ def with_new_periods(
         held = tuple(before.get(name, ()))
         out[name] = held if record is None or record in held else (*held, record)
     return out
-
-
-def carry_attrs(before: pd.DataFrame, after: pd.DataFrame) -> pd.DataFrame:
-    """`after`, with what the library's transformers wrote into the `attrs` of the frame it was made from (every key that starts with
-    "epftoolbox2_"), where it has none: a transformer that builds a new frame drops `attrs`."""
-    for key, value in before.attrs.items():
-        if isinstance(key, str) and key.startswith(_ATTRS_PREFIX):
-            after.attrs.setdefault(key, value)
-    return after
 
 
 def read_naive_as_utc(df: pd.DataFrame) -> None:

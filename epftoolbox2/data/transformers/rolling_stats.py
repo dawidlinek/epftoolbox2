@@ -6,7 +6,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from ..._native_periods import carry_attrs
+from ..._attrs import carry_attrs
 from ._daily import check_index, check_new_columns, check_spacing, local_days, parse_step, slot_of_day, slots_in_day
 from .base import Transformer
 
