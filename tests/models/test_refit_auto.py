@@ -485,11 +485,19 @@ def test_the_frame_must_reach_back_from_each_member_s_own_anchor():
 
 
 def test_predictor_lags_count_back_whole_days():
-    """A day lag counts its days and an hour lag the days it reaches into, rounded up; a lead or a profile slot counts none."""
+    """A day lag counts its days and an hour lag the days it reaches into, rounded up; a lead or a profile slot counts none, and
+    neither takes away what a lag around it looks back, nor hides that of the column it was built from."""
     assert _days_back(["price_h05_d-6", "load_h-1", "is_monday_d+1", "price"]) == (6, "price_h05_d-6")
     assert _days_back(["load_h-1"]) == (1, "load_h-1") and _days_back(["load_h-25"]) == (2, "load_h-25")
     assert _days_back(["x_d-1_h-1", "y_d-1"]) == (2, "x_d-1_h-1")
     assert _days_back(["load_d+1", "price_h23"]) == (0, None)
+    assert _days_back(["wind_d+1_d-7"])[0] == 7 and _days_back(["price_d-1_d+1"]) == (0, None)
+    assert _days_back(["wind_d+1_h-1"])[0] == 1 and _days_back(["price_h-1_day_mean_d-1"])[0] == 2
+    assert _days_back(["price_d-7_h05"])[0] == _days_back(["price_d-7_day_mean"])[0] == 7
+    assert _days_back(["price_d-7_roll7mean_d-1"])[0] == 14 and _days_back(["wind_d+1_roll7max_d-1"])[0] == 7
+    assert (
+        _days_back(["fc_d-20240101", "fc_h-999999999"])[0] > 365 * 1000
+    )  # a name that ends in a number, no lag anyone built
 
 
 def built_from(data, first):
@@ -544,7 +552,9 @@ def test_the_frame_must_hold_the_lags_of_the_earliest_training_row(lagged, kind)
 def test_lago_with_auto_can_start_on_monday_4_january_2016_in_de(newest):
     """`lago()` under "auto": the 1449-row window of the forecasts issued on Sunday 3 January 2016 is fitted on 28 December 2015,
     whose earliest row (9 January 2012 under "published", the 8th under "d-1") has its six-day price lag before the file's first
-    day, so that start is refused; one on Monday the 4th isn't. `refit=None` is not checked so, as before."""
+    day, so that start is refused; one on Monday the 4th isn't. With `refit=None` the 3rd is its own fit, whose rows start a day
+    or more after the 8th: the file holds their lags under "published", the paper's setting, to the day, and under "d-1" it
+    starts a day too late."""
     frame = lear_frame(FixtureSource("DE"), "2012-01-09", "2016-01-05")
     info = InformationSet(
         "11:45", "Europe/Brussels", rules={"price": Availability.published("13:00", 1, timezone="Etc/GMT-1")}
@@ -559,7 +569,11 @@ def test_lago_with_auto_can_start_on_monday_4_january_2016_in_de(newest):
     with pytest.raises(ValueError, match=rf"dated {row}, and its price_h00_d-6 reads 6 days before that"):
         check("2016-01-03")
     check("2016-01-04")
-    check("2016-01-03", refit=None)
+    if newest == "published":
+        check("2016-01-03", refit=None)
+    else:
+        with pytest.raises(ValueError, match="1449-day training window .* Start the frame on 2012-01-08 or earlier"):
+            check("2016-01-03", refit=None)
 
 
 # ---------------------------------------------------------------------------

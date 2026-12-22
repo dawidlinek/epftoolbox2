@@ -166,7 +166,9 @@ seasonal_indicators = [
     "daylight_hours_d+{horizon}",
 ]
 
-model = OLSModel(predictors=["load_actual_d-1", *seasonal_indicators], name="OLS")
+# Each forecast trains on the 56 days before it. The default, 365, needs data from more than a year before the first test day:
+# a run on data that starts too late for its window raises and names the date the data must start on.
+model = OLSModel(predictors=["load_actual_d-1", *seasonal_indicators], training_window=56, name="OLS")
 ref = model.run(df, test_start="2024-04-01", test_end="2024-06-01", target="price")  # where the forecasts are
 ```
 
@@ -203,8 +205,8 @@ from epftoolbox2.exporters import ExcelExporter
 
 pipeline = (
     ModelPipeline(issue_time="11:45", issue_timezone="Europe/Warsaw")  # issued before the 12:00 CET gate closure
-    .add_model(OLSModel(predictors=["load_actual_d-1", *seasonal_indicators], name="OLS"))
-    .add_model(LassoCVModel(predictors=["load_actual_d-1", *seasonal_indicators], name="Lasso"))
+    .add_model(OLSModel(predictors=["load_actual_d-1", *seasonal_indicators], training_window=56, name="OLS"))
+    .add_model(LassoCVModel(predictors=["load_actual_d-1", *seasonal_indicators], training_window=56, name="Lasso"))
     .add_evaluator(MAEEvaluator())
     .add_exporter(ExcelExporter("results.xlsx"))
 )
@@ -226,7 +228,7 @@ relative to the target day.
 
 ## Examples
 
-See the `examples/` folder for complete working examples. Each script defines a `main()` that takes the date ranges it uses (and a directory for its output files when it writes any), so it can also be imported and called on a short window, for example `main(data_start="2024-01-01", data_end="2024-03-01")`. Most read ENTSO-E data and need `ENTSOE_API_KEY`; three need no API key. `examples/lear_lago.py` runs LEAR on the Lago et al. (2021) benchmark, exactly as the paper did and with the recommended settings. `examples/mlp_search.py` runs the default network search on the same benchmark (a random loop of `MLPDailyModel` configurations and an `AverageEnsemble` of the 4 best on validation; `[torch]` extra). `examples/chained_solar_price.py` chains a solar generation forecast into a day-ahead price forecast for DE-LU through `ForecastSource`, on Energy-Charts and Open-Meteo data, and compares the price model with and without it on identical keys.
+See the `examples/` folder for complete working examples. Each script defines a `main()` that takes the date ranges it uses (and a directory for its output files when it writes any), so it can also be imported and called on a short window, for example `main(data_start="2024-01-01", data_end="2024-03-01")`. One that trains models takes its `training_window` too, which a shorter data range must cover. Most read ENTSO-E data and need `ENTSOE_API_KEY`; three need no API key. `examples/lear_lago.py` runs LEAR on the Lago et al. (2021) benchmark, exactly as the paper did and with the recommended settings. `examples/mlp_search.py` runs the default network search on the same benchmark (a random loop of `MLPDailyModel` configurations and an `AverageEnsemble` of the 4 best on validation; `[torch]` extra). `examples/chained_solar_price.py` chains a solar generation forecast into a day-ahead price forecast for DE-LU through `ForecastSource`, on Energy-Charts and Open-Meteo data, and compares the price model with and without it on identical keys.
 
 ## License
 

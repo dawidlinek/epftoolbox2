@@ -347,6 +347,12 @@ def test_the_warm_up_start(market):
     assert warm_start(residual(training_window=28), market, ("2023-03-15", "2023-03-26")) == datetime.date(2023, 2, 11)
     expanding = residual(training_window="expanding")
     assert warm_start(expanding, market) == datetime.date(2023, 1, 1) + datetime.timedelta(days=21 + 1 + 2)
+    held = market[
+        market.index.tz_localize(None) >= pd.Timestamp("2023-01-02")
+    ]  # its price_d-1 is there from the first row
+    assert warm_start(expanding, held) == datetime.date(2023, 1, 2) + datetime.timedelta(days=21 + 2)
+    late = market[market.index.tz_localize(None) >= pd.Timestamp("2023-01-02 01:00")]
+    assert warm_start(expanding, late) == datetime.date(2023, 1, 3) + datetime.timedelta(days=21 + 2)
     weekly = residual(training_window="expanding", base_model=base(refit="7D"))
     assert warm_start(weekly, market) == datetime.date(2023, 1, 30)  # 25 January is a Wednesday: the next Monday
     assert warm_start(residual(warmup=10), market) == datetime.date(2023, 3, 3)
@@ -499,7 +505,7 @@ def test_a_check_left_by_a_failed_pipeline_isn_t_run_for_a_changed_base(market):
     """A pipeline whose other model fails its check leaves the residual model's check of its base behind; replacing the base
     afterwards runs the new one, as a fresh model with it does."""
     model = residual(base_model=base(refit="7D"))
-    bad = OLSModel(["no_such_column_d+{horizon}"], name="bad")
+    bad = OLSModel(["no_such_column_d+{horizon}"], training_window=14, name="bad")
     with pytest.raises(ValueError, match="not in the data"):
         ModelPipeline().add_model(model).add_model(bad).run(market, *TEST, horizon=2)
     model.base = base(training_window=14, refit="7D")
@@ -538,6 +544,37 @@ def test_a_resume_continues_the_base_from_its_file_and_a_changed_base_refuses(ma
     path.write_text(json.dumps({**manifest, "residual": {"base_manifest": "another base"}}))
     with pytest.raises(ManifestMismatchError, match="  - residual:"):
         run(residual(), market, save_dir=resumed)
+
+
+def test_a_resume_from_another_base_start_refuses_for_an_expanding_learner(market, tmp_path, monkeypatch):
+    """Without `warmup=` the base starts where the frame fills its window, which a version can work out otherwise than the one
+    that made the results: an expanding learner trains on the base's forecasts from then on, so a run killed part-way would go on
+    with another learner. It refuses before anything is written; from the same start it gives the fresh run's records. An int
+    learner window reads none of the days between."""
+    expanding, own = dict(training_window="expanding"), ResidualModel._base_full_window
+
+    def killed(model, folder):
+        run(model, market, save_dir=folder)
+        path = folder / "residual.jsonl"
+        kept = [line for line in path.read_text().splitlines() if json.loads(line)["run_date"] <= "2023-03-18"]
+        assert 0 < len(kept) < len(lines(path))
+        path.write_text("".join(f"{line}\n" for line in kept))
+
+    run(residual(**expanding), market, save_dir=tmp_path / "fresh")
+    killed(residual(**expanding), tmp_path / "same")
+    run(residual(**expanding), market, save_dir=tmp_path / "same")
+    assert lines(tmp_path / "same" / "residual.jsonl") == lines(tmp_path / "fresh" / "residual.jsonl")
+
+    with monkeypatch.context() as patch:  # a version that started the base two days later
+        patch.setattr(ResidualModel, "_base_full_window", lambda *a: own(*a) + datetime.timedelta(days=2))
+        killed(residual(**expanding), tmp_path / "other")
+        killed(residual(training_window=28), tmp_path / "int")
+    before = {path.name: path.read_bytes() for path in (tmp_path / "other").iterdir()}
+    with pytest.raises(ManifestMismatchError, match="the base's first day: 2023-01-27 .* vs 2023-01-25") as refused:
+        run(residual(**expanding), market, save_dir=tmp_path / "other")
+    assert "Use a different save_dir" in str(refused.value)
+    assert {path.name: path.read_bytes() for path in (tmp_path / "other").iterdir()} == before
+    run(residual(training_window=28), market, save_dir=tmp_path / "int")
 
 
 def test_the_adapter_suite(market, tmp_path, monkeypatch, registered):
@@ -623,6 +660,29 @@ def test_a_dated_warmup_makes_no_forecast_depend_on_the_test_start_and_an_int_on
         run(residual(**days), market, ("2023-03-13", "2023-03-26"), save_dir=tmp_path)
     with pytest.raises(ValueError, match="after the first issue day"):
         warm_start(residual(warmup="2023-03-20"), market)
+
+
+@pytest.mark.parametrize("refit", [None, "7D"])
+def test_a_warmup_accepts_a_base_on_fewer_days_than_its_window_and_says_so(market, refit):
+    """A 60-day base from 1 February has 29 days before it in the frame: a plain run of it is refused, and `warmup=`, which says
+    where the base starts whatever its window, runs it with a warning that names the day the frame would have to start on."""
+    # 60 rows, horizon 2 and a day's lag before Wednesday 1 February, or before Monday 30 January, its refit day
+    needed = "2022-11-30" if refit is None else "2022-11-28"
+    with pytest.raises(ValueError, match=f"Start the frame on {needed} or earlier"):
+        base(training_window=60, refit=refit).run(market, "2023-02-01", TEST[1], horizon=2)
+    model = residual(base_model=base(training_window=60, refit=refit), training_window="expanding", warmup="2023-02-01")
+    with pytest.warns(UserWarning, match=f"Start the frame on {needed} or earlier.*runs as asked: warmup='2023-02-01'"):
+        report = run(model, market)
+    assert report.refs["residual"].produced > 0
+
+
+def test_a_warmup_shorter_than_the_learner_s_window_says_so(market):
+    """The learner's window of 28 days with 10 days of base forecasts before the test: it trains on what they give, told so."""
+    with pytest.warns(UserWarning, match="residual: warmup=10 .* reads rows from 2023-02-11: it trains on fewer days"):
+        run(residual(warmup=10), market)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*trains on fewer days")
+        run(residual(warmup="2023-02-11"), market)
 
 
 def test_an_expanding_base_needs_a_warmup(market):

@@ -140,7 +140,7 @@ def test_daily_rows_before_hourly_ones_raise():
     early = hourly.index < pd.Timestamp("2023-02-01", tz=hourly.index.tz)
     df = hourly[~early | (hourly.index.hour == 0)]
     with pytest.raises(ValueError, match="from 2023-01-01 00:00:00\\+01:00 to 2023-01-31 00:00:00\\+01:00"):
-        run_ols(df, run_day="2023-02-15")
+        run_ols(df, run_day="2023-02-17")
 
 
 def test_rows_off_the_hourly_grid_raise():
@@ -240,9 +240,10 @@ def test_unread_coarse_history_leaves_the_forecasts_bitwise_identical(
     assert (full.count, full.produced, full.skipped) == (sliced.count, sliced.produced, sliced.skipped)
 
 
-def test_a_run_reads_exactly_the_days_inside_the_margin(long_history):
+def test_a_run_reads_exactly_the_days_inside_the_margin(long_history, monkeypatch):
     """`read_days` is one day wider on each side than what is read: with exactly those rows nothing changes, and
-    without the first or the last of them something does, so the bound is neither too narrow nor needlessly wide."""
+    without the first or the last of them something does, so the bound is neither too narrow nor needlessly wide. Without the
+    first the run is refused, naming that day, and with the refusal off its forecasts move."""
 
     def run(frame):
         return records(OLSModel(PREDICTORS, training_window=90).run(frame, **LAST_MONTH))
@@ -252,8 +253,11 @@ def test_a_run_reads_exactly_the_days_inside_the_margin(long_history):
     day = pd.Timedelta(days=1)
     baseline = run(long_history)
     assert run(local_days(long_history, first + day, last - day)) == baseline
-    assert run(local_days(long_history, first + 2 * day, last - day)) != baseline
     assert run(local_days(long_history, first + day, last - 2 * day)) != baseline
+    with pytest.raises(ValueError, match="Start the frame on 2025-12-26 or earlier"):
+        run(local_days(long_history, first + 2 * day, last - day))
+    monkeypatch.setattr("epftoolbox2.models.base.BaseModel._check_reaches_back", lambda self, *args: None)
+    assert run(local_days(long_history, first + 2 * day, last - day)) != baseline
 
 
 def test_training_window_reaching_the_coarse_part_raises(long_history):
@@ -629,3 +633,41 @@ def test_run_that_produces_nothing_raises():
     df.loc[df.index.date == pd.Timestamp("2023-04-12").date(), "load_d+1"] = np.nan
     with pytest.raises(RuntimeError, match="no forecasts"):
         run_ols(df, horizon=1)
+
+
+# ---------------------------------------------------------------------------
+# A day the data doesn't have
+# ---------------------------------------------------------------------------
+
+
+def test_a_day_the_data_does_not_have_says_what_to_fetch():
+    first, last = datetime.date(2023, 1, 1), datetime.date(2023, 4, 30)
+    before = str(_contract.day_not_in_data("test start", "2022-12-31", first, last))
+    assert "'test start' date '2022-12-31' is not in the data (data starts on 2023-01-01)" in before
+    assert "training window" in before and "horizon" in before and "lag" in before
+    after = str(_contract.day_not_in_data("test end", "2023-05-01", first, last))
+    assert "data ends at 2023-04-30" in after and "through at least '2023-05-01'" in after
+    within = str(_contract.day_not_in_data("test end", "2023-02-01", first, last))
+    assert "2023-02-01" in within and "starts on" not in within and "ends at" not in within
+
+
+def test_a_run_past_the_data_s_end_still_says_so():
+    market = make_market_data(start="2022-12-01", days=130, horizon=1)
+    with pytest.raises(ValueError, match="'2023-12-01' is not in the data .data ends at 2023-04-10.*through at least"):
+        OLSModel(PREDICTORS, training_window=20).run(market, "2023-03-24", "2023-12-01", horizon=1)
+
+
+def test_a_zone_s_day_before_its_data_says_what_to_fetch():
+    """The same words from a run over zones, which checks each zone's days before any model."""
+    from epftoolbox2.models import NaiveModel
+    from epftoolbox2.pipelines import ModelPipeline
+
+    frames = {
+        "A": make_market_data(start="2023-01-01", days=40, horizon=1),
+        "B": make_market_data(start="2023-01-20", days=21, horizon=1),
+    }
+    pipeline = ModelPipeline().add_model(NaiveModel(["load_d+{horizon}"], name="n"))
+    with pytest.raises(
+        ValueError, match="'2023-01-19' is not in the data .data starts on 2023-01-20.*from before '2023-01-19'"
+    ):
+        pipeline.run(frames, test=("2023-01-19", "2023-01-21"), horizon=1)

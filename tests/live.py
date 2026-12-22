@@ -12,6 +12,8 @@ import pandas as pd
 DATA_START, DATA_END = "2023-12-01", "2024-02-12"
 TEST_START, TEST_END = "2024-02-01", "2024-02-03"
 RUN_DAYS, HORIZON = 3, 6
+# What the examples' models train on here: the default of 365 days needs a year of data before the test, and a run on less raises.
+TRAINING_WINDOW = 42
 
 PRICE_COLUMNS = [
     "price",

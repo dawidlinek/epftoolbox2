@@ -91,8 +91,10 @@ would train on the few native days inside it: a fit of 91 days issued a week aft
 (`min_native_days=None`) such a forecast is skipped as `too_few_native_days`, decided before any fit and counted in
 `forecast_counts()`, so a short-trained shape never enters a comparison; one warning per run names the issue days. Give
 `min_native_days=` the fewest native days a fit may train on to forecast them anyway (the skip record's `detail` says how many a
-fit had), or start the test a window after the switch. A native date missing later on (a day stored hourly) drops its rows but
-doesn't count against the minimum.
+fit had), or start the test a window after the switch. It also accepts a frame that starts too late for the window, with a
+warning; without it, and in a [search](/epftoolbox2/model-pipeline/hyperparameter-search/) either way, such a frame
+[is refused](/epftoolbox2/model-pipeline/training-windows/#a-frame-that-starts-too-late), as for every model. A native date
+missing later on (a day stored hourly) drops its rows but doesn't count against the minimum.
 
 ## The forecast
 

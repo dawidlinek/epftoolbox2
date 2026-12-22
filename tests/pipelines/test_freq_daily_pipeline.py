@@ -67,8 +67,8 @@ def single_process(monkeypatch):
 
 @pytest.fixture(scope="module")
 def frames():
-    """Hourly rows from February to mid-April 2023, and the daily frame of their noons."""
-    hourly = with_daily_columns(make_market_data(start="2023-02-01", days=75, horizon=3, noise=5.0, seed=11))
+    """Hourly rows from mid-January to mid-April 2023, and the daily frame of their noons."""
+    hourly = with_daily_columns(make_market_data(start="2023-01-15", days=92, horizon=3, noise=5.0, seed=11))
     return hourly, hourly.at_time("12:00")
 
 
@@ -237,7 +237,7 @@ def test_a_workflow_keeps_freq_1d_through_yaml_and_runs_a_daily_csv(frames, tmp_
     loaded = Workflow.load(tmp_path / "workflow.yaml")
     loaded.run()
     read = loaded._run_data()  # the CSV's numbers, which a parser may round in the last bit
-    assert len(read) == 64 and np.array_equal(read.index, daily.index[:64])  # 1 February to 5 April, at noon
+    assert len(read) == 64 and np.array_equal(read.index, daily.index[17:81])  # 1 February to 5 April, at noon
     in_process = OLSModel(PREDICTORS, training_window=WINDOW).run(read, *TEST, horizon=2, freq="1D")._results
     assert lines(file_records(tmp_path / "results" / "model.jsonl")) == lines(in_process)
     assert len(in_process) == 14 * 2

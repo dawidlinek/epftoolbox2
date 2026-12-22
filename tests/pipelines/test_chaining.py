@@ -172,7 +172,7 @@ def test_the_prototype_s_chain_runs_with_the_upstream_issue_time(shared):
 def test_every_training_row_holds_the_upstream_record_issued_on_its_date(tmp_path, monkeypatch):
     """A frame over the autumn switch: each training row dated d of every fit holds, in load_fc_d+1, the record issued on d at
     horizon 1 for its period, or nothing where the upstream has no such record."""
-    frame = make_market_data(start="2023-09-01", days=80, noise=5.0, seed=3)
+    frame = make_market_data(start="2023-08-15", days=97, noise=5.0, seed=3)
     run_upstream(frame, tmp_path / "up", test=("2023-09-20", "2023-11-15"))
     source = ForecastSource(str(tmp_path / "up"), model="load_up", column="load_fc")
     data = chained(frame, source)
@@ -658,7 +658,7 @@ def test_a_changed_upstream_digest_warns_and_other_numbers_are_refused_by_the_da
         _resume(df, tmp_path, source)
     # Rerun with another window: other numbers in the column.
     shutil.rmtree(tmp_path / "up")
-    run_upstream(df, tmp_path / "up", window=40)
+    run_upstream(df, tmp_path / "up", window=20)
     with pytest.raises(ManifestMismatchError, match="data_columns_hash"):
         _resume(df, tmp_path, source)
 

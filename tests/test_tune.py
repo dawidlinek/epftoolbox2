@@ -152,8 +152,11 @@ def test_a_frame_too_short_for_a_trials_window_stops_the_search(df):
     short = df[df.index.tz_localize(None).normalize() >= pd.Timestamp("2023-02-20")]
     windowed = BayesSearch(lambda p: make({"window": p["window"], "drivers": ["load"]}), {"window": [56, 84, 364]}, n_trials=3,
                            sampler="random", seed=0)  # fmt: skip
-    with pytest.raises(ValueError, match=r"training window of \d+ days .* but the frame starts on 2023-02-20"):
+    with pytest.raises(
+        ValueError, match=r"training_window=\d+ the validation forecast .* but the frame starts on 2023-02-20"
+    ) as refused:
         windowed.run(short, horizon=2, validation=V)
+    assert any("trial of the settings {'window': " in note for note in refused.value.__notes__)
 
     # window 27 at horizon 1: rows from 20 February, the first day of the frame; a lag of a day needs the 19th
     def lagging(params):
@@ -167,7 +170,7 @@ def test_a_frame_too_short_for_a_trials_window_stops_the_search(df):
     with pytest.raises(
         ValueError, match="and its price_d-1 reads 1 day before that, but the frame starts on 2023-02-20"
     ):
-        lagged.run(short, horizon=1, validation=V)
+        lagged.run(short.assign(**{"price_d-1": calendar_shift(short["price"], -1)}), horizon=1, validation=V)
 
 
 def test_a_target_published_late_reads_further_back(monkeypatch):
@@ -229,6 +232,66 @@ def test_a_lag_in_the_planned_lists_reads_further_back(predictors):
         ValueError, match="price_d-7 reads 7 days before that.*Start the frame on 2023-02-11 or earlier"
     ):
         searching.run(with_week_lag("2023-02-12"), horizon=2, validation=validation)
+
+
+def count_fits(monkeypatch):
+    fits, own = [], OLSModel._fit_predict
+
+    def counted(self, train_x, train_y, test_x):
+        fits.append(len(train_y))
+        return own(self, train_x, train_y, test_x)
+
+    monkeypatch.setattr(OLSModel, "_fit_predict", counted)
+    return fits
+
+
+def test_a_day_the_first_rung_leaves_out_is_checked_before_any_fit(monkeypatch):
+    """A list with the week's lag on Tuesdays alone, and a first rung that issues on Mondays: the frame that is too short for the
+    Tuesday is refused before the first rung spends a fit, not by the second one."""
+    fits = count_fits(monkeypatch)
+
+    def on_tuesdays(ctx):
+        return WEEK_LAGGED if ctx.issue_day.weekday() == 1 else PREDICTORS
+
+    searching = BayesSearch(
+        lambda p: OLSModel(on_tuesdays, training_window=p["w"], name="m"),
+        {"w": [28]},
+        n_trials=1,
+        rungs=[{"every_nth_day": 7}, {"every_nth_day": 1}],
+    )
+    arguments = dict(horizon=2, validation=("2023-03-20", "2023-03-26"), engine="off")
+    with pytest.raises(ValueError, match="issued on 2023-03-21 .*Start the frame on 2023-02-12 or earlier"):
+        searching.run(with_week_lag("2023-02-13"), **arguments)
+    assert not fits
+    assert searching.run(with_week_lag("2023-02-12"), **arguments).table()["validation_mae"].notna().all()
+    assert set(fits) == {28}
+
+
+def test_a_search_accepts_no_shorter_fits_of_a_shape_model(monkeypatch):
+    """`min_native_days=` lets a run train on fewer days than the window, so trials of windows of 14 and 28 days on a frame of
+    21 would be one model with one score: refused before any fit, where a run of the model warns."""
+    from epftoolbox2.models import ShapeModel
+
+    frame = make_market_data(start="2023-01-20", days=30, freq="15min", horizon=1, noise=5.0)
+    hourly = frame["price"].groupby(frame.index.floor("h")).transform("mean")
+    frame["fc_d+1"] = calendar_shift(hourly, 1)
+    fits = count_fits(monkeypatch)
+
+    def shape(params):
+        learner = OLSModel(["load_d+{horizon}", "wind_d+{horizon}"], training_window=params["w"], fit_intercept=True)
+        return ShapeModel("fc_d+{horizon}", learner, min_native_days=5, name="s")
+
+    arguments = dict(horizon=1, validation=("2023-02-10", "2023-02-11"), freq="15min")
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=UserWarning)
+        with pytest.raises(ValueError, match="training_window=28 .* Start the frame on 2023-01-12 or earlier"):
+            BayesSearch(shape, {"w": [28]}, n_trials=1).run(frame, **arguments)
+        assert not fits
+        assert (
+            BayesSearch(shape, {"w": [14]}, n_trials=1).run(frame, **arguments).table()["validation_mae"].notna().all()
+        )
+    with pytest.warns(UserWarning, match="Start the frame on 2023-01-12 or earlier.*runs as asked: min_native_days=5"):
+        shape({"w": 28}).run(frame, "2023-02-10", "2023-02-11", horizon=1, freq="15min")
 
 
 @pytest.mark.parametrize(
@@ -1326,7 +1389,8 @@ def test_the_search_record_survives_yaml_for_the_refusal_and_the_choices_row(df,
     """`best(1)` -> `save` -> `load`: the model keeps where it was chosen (a `search:` block next to its params), so a run of
     the loaded pipeline refuses a test on the search's days and shows the model's row in choices()."""
     model = search(n_trials=2).run(df, horizon=1, validation=V).best(1)[0]
-    pipeline = ModelPipeline().add_model(model).add_model(OLSModel(["load_d+{horizon}"] + FIXED, name="plain"))
+    plain = OLSModel(["load_d+{horizon}"] + FIXED, training_window=28, name="plain")
+    pipeline = ModelPipeline().add_model(model).add_model(plain)
     pipeline.save(tmp_path / "p.yaml")
     saved = yaml.safe_load((tmp_path / "p.yaml").read_text())["models"]
     assert saved[0]["search"] == json.loads(json.dumps(model._search)) and "search" not in saved[1]

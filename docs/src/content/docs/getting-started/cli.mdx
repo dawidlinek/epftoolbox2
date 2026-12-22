@@ -133,7 +133,7 @@ sbatch --array=$(epf array experiment.yaml) run_task.sh
 Run a DataPipeline YAML and save the result as a CSV.
 
 ```bash
-epf data data_pipeline.yaml --start 2022-01-01 --end 2024-01-01 --output data.csv
+epf data data_pipeline.yaml --start 2021-12-01 --end 2024-01-01 --output data.csv
 ```
 
 The CSV keeps the local time zone: the index header names it (e.g. `datetime[Europe/Warsaw]`), and `epf model` and the interactive mode read the data back in that zone, so days and hours match an in-process run.

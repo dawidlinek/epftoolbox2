@@ -176,7 +176,8 @@ def test_published_without_an_information_set_or_a_rule_for_the_target_raises_at
         pipeline.run(data, test=("2023-10-10", "2023-10-11"), horizon=2)
     # Without a rule for its target, "d-1" runs at the levels that let a column without a rule through.
     if level != "raise":
-        pipeline = ModelPipeline(information_set=no_rule, availability=level).add_model(OLSModel(PREDICTORS, name="m"))
+        pipeline = ModelPipeline(information_set=no_rule, availability=level)
+        pipeline.add_model(OLSModel(PREDICTORS, training_window=WINDOW, name="m"))
         assert pipeline.run(data, test=("2023-10-10", "2023-10-11"), horizon=2).refs["m"].produced == 96
 
 

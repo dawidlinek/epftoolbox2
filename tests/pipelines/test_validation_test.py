@@ -378,7 +378,11 @@ def test_a_test_period_shorter_than_a_year_is_one_segment_through_the_run():
 
 
 def test_previous_year_needs_the_year_in_the_data(df):
-    with pytest.raises(ValueError, match="validation start"):
+    """The first validation forecast, a year before the test, needs its training window in the data as any other: the refusal
+    names the day the data must start on."""
+    with pytest.raises(
+        ValueError, match="validation forecast issued on 2022-04-03 .* Start the frame on 2022-03-03 or earl"
+    ):
         pipeline(ols()).run(df, validation="previous_year", test=T, horizon=1)
 
 
@@ -469,7 +473,9 @@ def test_forecast_only_still_takes_test(df):
 
 
 def test_a_window_the_data_does_not_have_is_refused(df):
-    with pytest.raises(ValueError, match="validation start"):
+    with pytest.raises(
+        ValueError, match="validation forecast issued on 2022-01-01 .* Start the frame on 2021-12-01 or earl"
+    ):
         pipeline(ols()).run(df, validation=("2022-01-01", "2022-01-02"), test=T, horizon=1)
     with pytest.raises(ValueError, match="test end"):
         pipeline(ols()).run(df, validation=V, test=("2023-04-03", "2025-01-01"), horizon=1)

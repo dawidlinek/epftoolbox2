@@ -29,6 +29,7 @@ def main(
     data_end="2024-04-01",
     test_start="2024-02-01",
     test_end="2024-03-01",
+    training_window=365,
     output_dir=".",
 ):
     output = Path(output_dir)
@@ -93,11 +94,11 @@ def main(
         .add_model(
             OLSModel(
                 predictors=predictors,
-                training_window=365,
+                training_window=training_window,
                 name="OLS",
             )
         )
-        .add_model(LassoCVModel(predictors=predictors, training_window=365, cv=7, name="LassoCV"))
+        .add_model(LassoCVModel(predictors=predictors, training_window=training_window, cv=7, name="LassoCV"))
         .add_evaluator(MAEEvaluator())
         .add_evaluator(RMSEEvaluator())
         .add_exporter(TerminalExporter())

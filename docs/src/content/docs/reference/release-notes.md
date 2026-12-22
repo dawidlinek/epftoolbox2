@@ -120,6 +120,31 @@ Full details follow.
 
 - **`DataPipeline.add_source` gives the source the pipeline's `timezone` at once**, not at the first run, so rules taken from the
   source in between (`with_source_rules`) are in that zone. A source of another zone therefore raises when it is added.
+- **A run on data that starts too late for a training window raises, without `refit` too.** `training_window=365` on 60 days of
+  history trained the first forecasts on whatever was there, without a word, so a comparison of 365 with 728 days could be one of a
+  model with itself; only a model with `refit` was refused. Now every run, `forecast_only=True` included, needs data from W + h days
+  and the predictors' deepest lag before its first issue day (the validation window's, if there is one), and raises `ValueError`
+  naming that day before it fits anything. Start the data there, issue the first forecast later, give a window that fits, or give
+  `training_window="expanding"`, which trains on every row the data has. A run with enough data keeps its numbers. A results
+  directory made on a shorter frame can't be resumed: run it again on enough data or with a window that fits. See
+  [A frame that starts too late](/epftoolbox2/model-pipeline/training-windows/#a-frame-that-starts-too-late).
+  - **LEAR's default windows need two years.** They hold one of 728 days. On less data give, say,
+    `training_window=[56, 84, "expanding"]`.
+  - **`refit` models count days as every model does now.** A lag the data holds from its first row, built before the frame was cut,
+    no longer counts. A rolling statistic (`price_roll7mean_d-1`) counts its whole window, a lag counts inside or around another
+    feature too (`price_d-7_day_mean`, `wind_d+1_h-1`), and a first date that starts after midnight isn't a day, so data that
+    passed by a day or a few can now be refused.
+  - **`ResidualModel(warmup=...)` and `ShapeModel(min_native_days=...)` warn instead.** They accept shorter fits, so data too short for
+    the base's or the shape's window runs with a `UserWarning` naming the day, with `refit` too, where it raised. A `warmup` shorter
+    than the learner's int window warns as well. In a `BayesSearch` a `ShapeModel` is refused as before, `min_native_days=` or not.
+  - **`ResidualModel` without `warmup=`** and with the default expanding learner can start its base's forecasts on another day,
+    and the learner trains on the base's forecasts from that day on, so nearly every forecast of the model then moves. The base
+    starts **later** when it reads a rolling statistic, a lag inside or around another feature (`price_d-7_h05`, `wind_d+1_d-1`) or
+    an hour lag across the spring clock change, or when the data's first date starts after midnight: its first fits were a few
+    days short. It starts **earlier** when the data holds the base's lags from its first row (cut after they were built, after
+    `dropna()`, or read from a file): it waited for lags that were already there. A learner with an int window keeps its numbers,
+    and so does a model whose base starts on the same day. A `save_dir` made before raises `ManifestMismatchError` on resume where
+    the day differs, rather than mix two learners in one file: run it into a new `save_dir`.
 
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E
   for the EXAA auction (A44, classificationSequence position 2) of `DE_AT_LU` on 2018-01-15 and 2018-07-15 and got "No matching data
@@ -476,6 +501,8 @@ an issue day it didn't sample.
 - **`LambdaTransformer(func=)` gets a copy of the frame.** A `func` that edited its argument in place also changed the frame
   passed to `transform`. Its result is the same.
 
+- **A test or validation day before the data says so.** The error for a `test_start` before the first row said where the data ends
+  and to fetch data through that day. It now names the first date and asks for data from before the day.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the

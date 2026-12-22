@@ -220,6 +220,7 @@ Before any model is fitted, `run()` checks every model's input and raises `Value
 - **Timestamps:** no duplicates. Rows are sorted by time.
 - **Names:** the data must not contain the model's target columns (`{target}_d+1` … `{target}_d+{horizon}`, e.g. from a `LagTransformer` with negative lags on the target) or columns named `hour` or `day`, which the model uses internally (use `CalendarSource(prefix=...)` for its `hour` column).
 - **Predictors:** every expanded predictor (for every hour and horizon) must exist, be numeric, and must not be one of the model's targets.
+- **History:** the data must start early enough for the first forecast's whole training window, its horizon and its predictors' deepest lag. The error names the day ([A frame that starts too late](/epftoolbox2/model-pipeline/training-windows/#a-frame-that-starts-too-late)).
 
 Only the target and the predictors are used, so other columns (e.g. text columns such as `holiday_name`) can stay in the data.
 

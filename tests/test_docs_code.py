@@ -52,6 +52,7 @@ from tests.live import (
     RUN_DAYS,
     TEST_END,
     TEST_START,
+    TRAINING_WINDOW,
     assert_data_frame,
     assert_excel,
     assert_forecasts,
@@ -767,11 +768,13 @@ README_EDITS = [
     ('pd.Timestamp("2024-06-01", tz="UTC")', 'pd.Timestamp("2024-01-08", tz="UTC")'),
     ('pipeline.run("2024-01-01", "2024-06-08", cache=True)', f'pipeline.run("{DATA_START}", "{DATA_END}", cache=True)'),
     ('test_start="2024-04-01", test_end="2024-06-01"', f'test_start="{TEST_START}", test_end="{TEST_END}"'),
+    ("training_window=56", f"training_window={TRAINING_WINDOW}"),
 ]
 QUICKSTART_EDITS = [
     ('"your-api-key-here"', 'os.environ["ENTSOE_API_KEY"]'),
     ('start="2023-01-01", end="2024-04-01"', f'start="{DATA_START}", end="{DATA_END}"'),
     ('test_end="2024-03-01"', f'test_end="{TEST_END}"'),
+    ("training_window=365", f"training_window={TRAINING_WINDOW}"),
 ]
 README_COLUMNS = [
     "price",

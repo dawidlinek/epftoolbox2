@@ -31,7 +31,7 @@ data = (
     .add_transformer(TimezoneTransformer())
     .add_transformer(LagTransformer(["solar_fc"], [-1], "day"))
 )
-frame = data.run("2023-01-01", "2024-12-31")
+frame = data.run("2022-12-31", "2024-12-31")  # 364 days, the horizon and a day's lag before the first test day
 
 # 3. Downstream model: its information set knows the source, so it knows when solar_fc is out.
 price = ModelPipeline(issue_time="11:45", issue_timezone="Europe/Brussels", availability="raise")

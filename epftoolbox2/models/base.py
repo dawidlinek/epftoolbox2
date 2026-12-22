@@ -23,7 +23,6 @@ import contextvars
 import datetime
 import gc
 import inspect
-import math
 import os
 import sys
 import warnings
@@ -34,7 +33,7 @@ import pandas as pd
 from .._progress import run_progress
 from ..scalers.standard import StandardScaler
 from ..scalers.registry import ScalerSpec, scaler_spec
-from ..results.store import ResultStore, StoreWriter, open_store
+from ..results.store import ResultStore, StoreWriter, open_store, outside_stacklevel
 from ..results.ref import ModelResultRef, split_by_window, warn_off_the_clock
 from ..results.availability import LISTING_TIMES, history_rows, listing_rows, sort_rows, warn_about
 from ..results.matching import training_day_rows, warn_about_thin
@@ -67,6 +66,7 @@ from ._calendar import (
     NewestTargets,
     REFIT_AUTO,
     REFIT_EPOCH,
+    REFIT_ONCE,
     anchors_of_rules,
     block_days,
     block_rule,
@@ -125,10 +125,12 @@ from ..information_set import (
     DATA_ZONE,
     InformationSetError,
     TrainingRows,
+    _built_from_name,
     check_level,
     frame_first_day,
     native_lengths,
     parse_predictor,
+    rolling_days,
     rule_dict,
 )
 from ._cards import ModelCard, Problem, card_problems, run_provenance, require_extras
@@ -234,17 +236,101 @@ def _test_days(test_start: str, test_end: str) -> List[datetime.date]:
     return [first + datetime.timedelta(days=d) for d in range((last - first).days + 1)]
 
 
-def _days_back(names: Iterable[str]) -> Tuple[int, Optional[str]]:
-    """How many whole days before its row's date the oldest value of these predictors is, by their suffixes (`price_h05_d-6` 6,
-    `load_h-1` an hour, so 1: rounded up to a day), and that predictor; (0, None) if none looks back. A frame built from its
-    first date has no such lag on its first days, so a row there has a missing predictor and doesn't train."""
+def _oldest_read(name: str, at: datetime.datetime, zone: Any = None) -> datetime.datetime:
+    """The oldest wall-clock time a predictor needs a row of, for its value on the row at `at`, by its name. Its last suffix moves
+    the row first and every step counts: `wind_d+1_d-7` is the row 7 days back, whose lead gives no day back. Then come the
+    window of a rolling statistic and what the column it was built from needs (`price_d-7_h05` 7 days, `price_d-7_roll7mean_d-1`
+    14). An hour, minute or second lag is elapsed time, on `zone`'s clock if given: 24 hours before the midnight after a 23-hour
+    day is 23:00 of the day before that one."""
+    base, shifts = parse_predictor(name)[-1]
+    oldest = at
+    for shift in reversed(shifts):
+        step = datetime.timedelta(minutes=shift.minutes)
+        if shift.unit == "d" or zone is None:
+            at += step
+        else:
+            row = pd.Timestamp(at).tz_localize(zone, ambiguous=True, nonexistent="shift_forward")
+            at = (row + step).tz_localize(None).to_pydatetime()
+        oldest = min(oldest, at)
+    at -= datetime.timedelta(days=rolling_days(base) - 1)
+    built_from = _built_from_name(base)
+    return min(oldest, at if built_from is None else _oldest_read(built_from, at, zone))
+
+
+def _days_back(names: Iterable[str], row: int = 730_000, zone: Any = None) -> Tuple[int, Optional[str]]:
+    """How many dates before its row's the oldest value of these predictors is, by their names (`_oldest_read`: `price_h05_d-6` 6,
+    `load_h-1` an hour before midnight, so 1; `price_roll7mean_d-1` the 7 days ending the day before, so 7), and that predictor;
+    (0, None) if none looks back. A frame built from its first date has no such value on its first days, so a row there has a
+    missing predictor and doesn't train. Of ordinary days, whatever `row`, or on `zone`'s clock before the date `row` (an
+    ordinal)."""
     deepest, which = 0, None
     for name in dict.fromkeys(names):
-        minutes = sum(shift.minutes for shift in parse_predictor(name)[-1][1])
-        days = math.ceil(-minutes / 1440) if minutes < 0 else 0
+        try:
+            days = row - _oldest_read(name, datetime.datetime.fromordinal(row), zone).toordinal()
+        except (OverflowError, ValueError):  # before the calendar's year 1: a name that ends in a date (`x_d-20240101`)
+            days = row - 1
         if days > deepest:
             deepest, which = days, name
     return deepest, which
+
+
+class _FrameHead:
+    """From which local date on a frame has its rows whole, and a predictor that looks back has its values.
+
+    `first` is the date of its first row and `whole` the first with a row of its earliest period, the day after where the frame
+    starts later in the day (at 01:00, say, a UTC midnight in Warsaw): the fits of the periods before have no row on `first`. A
+    date that starts late on its zone's clock (01:00 where a spring switch skips midnight) is whole from there.
+    """
+
+    def __init__(self, data: pd.DataFrame, freq: str):
+        self._data = data
+        self._wall = _contract.wall_clock(data.index)
+        self._periods = _contract.period_index(data.index, freq)
+        self._found: Dict[str, int] = {}
+        self.at = self._wall.min()
+        self.first = self.at.date()
+        self.whole = datetime.date.fromordinal(self._from(int(np.argmin(data.index.asi8))))
+
+    def _from(self, row: int) -> int:
+        """The first date (its ordinal) every period of which comes at or after this row."""
+        at, zone = self._wall[row], self._data.index.tz
+        late = self._periods[row] > self._periods.min()
+        if late and zone is not None:
+            late = at > at.normalize().tz_localize(zone, ambiguous=True, nonexistent="shift_forward").tz_localize(None)
+        return at.toordinal() + int(late)
+
+    def holds_from(self, names: Iterable[str]) -> int:
+        """The first date, as an ordinal, from which every period's row has the values of all these predictors: `whole`, or later
+        where one that looks back starts empty. A lag built from the frame itself is empty for as long as it looks back, one
+        built before the frame was cut isn't, or for less. A column empty for longer than that is short of its own data, which
+        an earlier frame wouldn't give, so no more than `_days_back` is counted, and a day more for an elapsed lag across a 23-hour
+        day, where midnight's row reads one date further back."""
+        whole = self.whole.toordinal()
+        latest = whole
+        for name in dict.fromkeys(names):
+            if name not in self._found:
+                back = _days_back([name])[0]
+                if back:
+                    back += _days_back([name], whole + back, self._data.index.tz)[0] > back
+                self._found[name] = whole + back
+                if back and name in self._data.columns:
+                    there = np.flatnonzero(pd.notna(self._data[name].to_numpy()))
+                    if len(there):
+                        earliest = self._from(int(there[np.argmin(self._data.index.asi8[there])]))
+                        self._found[name] = min(whole + back, max(whole, earliest))
+            latest = max(latest, self._found[name])
+        return latest
+
+
+class _FirstRow(NamedTuple):
+    """The earliest row the fits of one training window, (period, horizon) and predictor list train on (`_check_reaches_back`)."""
+
+    row: int  # its date, as an ordinal
+    issued: datetime.date  # the issue day of a forecast whose fit trains on it
+    horizon: int
+    width: int
+    rule: Optional[str]
+    names: Tuple[str, ...]
 
 
 def _without_repeats(rows: List[Dict], more: List[Dict]) -> List[Dict]:
@@ -256,11 +342,6 @@ def _without_repeats(rows: List[Dict], more: List[Dict]) -> List[Dict]:
 
     held = [plain(row) for row in rows]
     return sort_rows([*rows, *(row for row in more if plain(row) not in held)])
-
-
-def _names_of(lists: Dict[Any, List[str]]) -> List[str]:
-    """Every predictor name of these lists, each once, in order."""
-    return list(dict.fromkeys(name for names in lists.values() for name in names))
 
 
 def hour_arrays_of(
@@ -566,6 +647,12 @@ class BaseModel(ABC):
     # True for a model that fits nothing and forecasts a column's value on the issue row (`NaiveModel`): its tasks read that row
     # alone (`_worker._row_value`), with no training rows, scaler or fit.
     _fits_nothing: bool = False
+    # Why the fits of this model may train on fewer days than its window says, set on the base of a `ResidualModel` given
+    # `warmup=`; None for every other model (`_why_short_fits`).
+    _short_fits_accepted: Optional[str] = None
+    # Set on the model of a search's trial (`tune.bayes`), whose score is compared with other windows': a frame too short for it on
+    # any day of the validation period is refused, one its rung leaves out too, whatever its settings accept.
+    _searched: bool = False
     # The card of a family whose fit needs an extra or weights (`models._cards.ModelCard`: licence, corpus, runtime packages,
     # weights): the pre-flight checks it before any model of a run fits, and the manifest and `report.provenance()` record it.
     # None for every core model, whose manifests don't change. A class with sizes lists each one's in `_card_variants`.
@@ -899,13 +986,11 @@ class BaseModel(ABC):
         """The day id of a local date the data has a row on. By date, not by `.loc[date_str]`: on a daily frame stamped at
         midnight pandas reads that as the one row's timestamp rather than its date."""
         day = datetime.date.fromisoformat(date_str).toordinal() - self._first_ordinal
-        if not (self._data["day"].to_numpy() == day).any():
-            last = self._data.index[-1].date()
-            raise ValueError(
-                f"'{label}' date '{date_str}' is not in the data "
-                f"(data ends at {last}). Fetch data through at least '{date_str}'."
-            )
-        return int(day)
+        days = self._data["day"].to_numpy()
+        if (days == day).any():
+            return int(day)
+        first, last = (datetime.date.fromordinal(int(d) + self._first_ordinal) for d in (days.min(), days.max()))
+        raise ValueError(_contract.day_not_in_data(label, date_str, first, last))
 
     def run(
         self,
@@ -2119,8 +2204,8 @@ class BaseModel(ABC):
                 check_lists_by_period(self.name, horizons, self._periods_per_day, fixed=fixed)
             # `normalise_by`'s column is read on the training rows too (`_row_target.with_columns`: the lists themselves
             # without it); `zero_when`'s on the issue row alone.
-            reads = _names_of(_row_target.with_columns(self, fixed, _row_target.SCALE))
-            self._check_reaches_back(data, test_start, test_end, windows, weekdays, horizons, newest, reads)
+            reads = _row_target.with_columns(self, fixed, _row_target.SCALE)
+            self._check_reaches_back(data, test_start, test_end, windows, weekdays, horizons, newest, reads, None)
         # A model that fits nothing has no training target to check.
         check_target = self.newest_target == "d-1" and not self._fits_nothing
         if self._ctx_fn is not None:
@@ -2149,7 +2234,7 @@ class BaseModel(ABC):
             # A per-row target's columns are inputs the model reads, never a list's (`_row_target.with_columns`: the lists
             # themselves without one); `normalise_by`'s alone is read on the training rows.
             back = _row_target.with_columns(self, expanded, _row_target.SCALE)
-            self._check_reaches_back(data, test_start, test_end, windows, weekdays, horizons, newest, _names_of(back))
+            self._check_reaches_back(data, test_start, test_end, windows, weekdays, horizons, newest, None, plan)
             self._used_predictors = _contract.check_predictors(
                 data, _row_target.with_columns(self, expanded), target, horizon
             )
@@ -2639,6 +2724,37 @@ class BaseModel(ABC):
             )
         )
 
+    def _why_short_fits(self) -> Optional[str]:
+        """The setting that accepts fits on fewer days than the training window says, as a clause for the warning, or None: a frame
+        that starts too late for a window is then refused (`_check_reaches_back`), as it always is in a search."""
+        return self._short_fits_accepted
+
+    def _lists_read(
+        self,
+        lists: Optional[Dict[Tuple[int, int], List[str]]],
+        plan: Optional[PredictorPlan],
+        issued: Sequence[datetime.date],
+        by_period: bool,
+    ) -> Dict[Tuple[Optional[int], int], Dict[Tuple[str, ...], Optional[np.ndarray]]]:
+        """(period, horizon) -> each distinct list its training rows are read with and which of the `issued` days use it (None
+        for all of them): the fixed `lists`, or a predictor function's from its `plan`, day by day, with the column of
+        `normalise_by`, which the training rows hold too. Under (None, horizon), of every period, unless `by_period`."""
+        out: Dict[Tuple[Optional[int], int], Dict[Tuple[str, ...], Optional[np.ndarray]]] = {}
+        if plan is None:
+            for (period, horizon), names in lists.items():
+                out.setdefault((period if by_period else None, horizon), {})[tuple(names)] = None
+            return out
+        places = np.array([plan.position_of(day.isoformat()) for day in issued], dtype=np.int64)
+        for (period, horizon), ids in plan.assignment.items():
+            more = _row_target.columns_at(self, horizon, _row_target.SCALE)
+            uses = out.setdefault((period if by_period else None, horizon), {})
+            used = np.asarray(ids)[places]
+            for list_id in np.unique(used).tolist():
+                names = tuple(dict.fromkeys([*(plan.lists[list_id] if list_id >= 0 else ()), *more]))
+                on = used == list_id
+                uses[names] = on if uses.get(names) is None else uses[names] | on
+        return out
+
     def _check_reaches_back(
         self,
         data: pd.DataFrame,
@@ -2648,61 +2764,127 @@ class BaseModel(ABC):
         weekdays: Optional[Sequence[int]],
         horizons: Sequence[int],
         newest: Optional[NewestTargets],
-        predictors: Iterable[str] = (),
+        lists: Optional[Dict[Tuple[int, int], List[str]]],
+        plan: Optional[PredictorPlan],
     ) -> None:
-        """With `refit`, a ValueError if the frame starts after the earliest row a unit of the run trains on, or less than its
-        predictors' deepest lag before it.
+        """A ValueError if the frame starts after the earliest row a fit of the run trains on, or so close before it that its
+        predictors' lags aren't there yet, naming the day it must start on.
 
-        A unit (p, h, a) trains on the rows dated in `training_span(a, W, h, k)`, k its newest target read on the anchor (-1 with
-        `newest_target="d-1"`), and the first anchor can be up to a year before the test starts. The earliest first row over the
-        planned anchors, periods and horizons is the day the frame must start on, exactly: a frame starting a day later drops a
-        row some unit trains on. A frame sized for `refit=None` (from test_start - W - h) would train that block on fewer days,
-        silently: its forecasts move and a comparison keeps identical keys and counts. So that frame is refused, naming the day.
-        A matching list filters the same span, so it needs no more. Without `refit` nothing is checked, as before.
+        A fit of (period p, horizon h) made on day a trains on the rows dated in `training_span(a, W, h, k)`, k its newest target
+        read on a (-1 with `newest_target="d-1"`). Without `refit` a is each issue day, validation and test; with it the anchors of
+        the issue days, the first of which can be up to a year before the test starts, so a frame that is long enough for
+        `refit=None` can be too short for a refit model. On a frame that starts later those fits would train on fewer days than
+        `training_window` says, silently: the forecasts move, and a comparison keeps identical keys and counts. A matching list
+        filters the same span, so it needs no more.
 
-        With a list of training windows each member's units are checked, on the anchors of its own rule (`_refit_rules`: with
-        `"auto"` a long member's anchor can be 6 days before a short one's); an `"expanding"` member trains on whatever the frame has
-        from its first date, so it asks for nothing.
+        With a list of training windows each member's fits are checked, on the anchors of its own rule (`_refit_rules`: with
+        `"auto"` a long member's anchor can be 6 days before a short one's). An `"expanding"` member trains on whatever the frame
+        has from its first date, so it asks for nothing, and neither does a model that fits nothing: those are refused only when
+        an issue day itself is before the frame.
 
-        A predictor with a day lag (`price_d-6`, or an hour lag counted as a day, rounded up: `_days_back`) holds on that row a
-        value 6 days older, which a frame built from the row's date doesn't have: the row would have a missing predictor and drop
-        out of the fit, as silently. So the frame must start the deepest lag of `predictors` before the earliest row. A frame
-        whose lags were built before it was cut is refused too; nothing is checked for `refit=None`, whose rows are cut on the
-        issue day, as before."""
-        widths = [(member, rule) for member, rule in zip(self._members, self._refit_rules) if member != EXPANDING]
-        if self.refit is None or not widths:
-            return
+        A predictor that looks back (`price_d-6`, an hour lag, a rolling statistic: `_days_back`) holds on that row an older
+        value, which a frame built from the row's date doesn't have: the row would have a missing predictor and drop out of the
+        fit, as silently. So the earliest row must be dated where the values start (`_FrameHead.holds_from`), as the forecast's
+        own list has them (`_lists_read`). A lag built before the frame was cut is there from the first row and asks for nothing.
+
+        The day named has every predictor's `_days_back` before the earliest row, on the frame's own clock, which is exact for a
+        frame built from it: a day later drops a row some fit trains on. It is a day or more early only for a rolling statistic
+        that takes fewer days than its window (`min_days`), a lag the frame holds, an hour lag under `"published"` that no late
+        period needs whole, and a value no frame has (the rolling maximum of a lag, over the hour a spring switch skips).
+
+        One frame is refused though every fit has its rows. Under `"published"` with a target known hours after its slot, the late
+        periods' newest target is a day older than the early ones', and so is their first row. A frame that starts on that date
+        after midnight but before those periods (at 01:00 to 03:00, say) is asked for the whole date, since the periods are held
+        to one first date.
+
+        A model whose settings accept shorter fits (`_why_short_fits`) warns instead, except in a search (`_searched`), which is
+        held to every day of its validation period: a day this rung leaves out is a dearer one's."""
         if windows is not None:
-            issued = windows.issue_days(weekdays)
+            days = windows.calendar_days() if self._searched else windows.issue_days(weekdays)
+            issued = [datetime.date.fromisoformat(day) for day in days]
         elif test_start is None or test_end is None:
             return
         else:
-            issued = [day.isoformat() for day in listed_days(_test_days(test_start, test_end), weekdays)]
+            issued = listed_days(_test_days(test_start, test_end), weekdays)
         if not issued or not len(data.index):
             return
-        first = min(datetime.date.fromisoformat(day) for day in issued)
-        earliest = []  # (the earliest first row, the member's window, its rule)
-        for width, rule in widths:
-            anchors = np.array([day.toordinal() for day in refit_anchors(issued, rule)], dtype=np.int64)
-            for period in range(self._periods_per_day) if newest is not None else [None]:
-                newest_of = -1 if newest is None else newest.at(period, anchors)
-                for horizon in horizons:
-                    first_rows, _ = training_span(anchors, width, int(horizon), newest_of)
-                    earliest.append((int(np.min(first_rows)), width, rule))
-        row, width, rule = min(earliest, key=lambda found: found[0])
-        lag, lagged = _days_back(predictors)
-        earliest_row = datetime.date.fromordinal(row)
-        needed = datetime.date.fromordinal(row - lag)
         starts = _contract.wall_clock(data.index).min().date()
-        if starts > needed:
+        first = min(issued)
+        read = self._lists_read(lists, plan, issued, by_period=newest is not None)
+        found: List[_FirstRow] = []
+        for width, rule in zip(self._members, self._refit_rules):
+            if width == EXPANDING or self._fits_nothing:
+                continue
+            fitted = issued if rule is None else [refit_anchor(day, rule) for day in issued]
+            days = np.array([day.toordinal() for day in fitted], dtype=np.int64)
+            for (period, horizon), uses in read.items():
+                rows, _ = training_span(days, width, int(horizon), -1 if newest is None else newest.at(period, days))
+                for names, on in uses.items():
+                    at = int(np.argmin(rows)) if on is None else int(np.flatnonzero(on)[np.argmin(rows[on])])
+                    found.append(_FirstRow(int(rows[at]), issued[at], int(horizon), width, rule, names))
+        back = {names: _days_back(names) for uses in read.values() for names in uses}
+        zone = data.index.tz
+        if not found:
+            # Nothing asks for a day but the first forecast's own row, and an expanding window's one training row.
+            if starts > first:
+                row = first.toordinal() - (0 if self._fits_nothing else 1 + max(int(h) for h in horizons))
+                lag, _ = _days_back((name for names in back for name in names), row, zone)
+                needed = datetime.date.fromordinal(row - lag)
+                raise ValueError(
+                    f"{self.name}: the first forecast is issued on {first}, but the frame starts on {starts}. Start the frame on "
+                    f"{needed} or earlier{'' if self._fits_nothing else ' (one training row; an expanding window trains on every row before)'}, "
+                    "or the test later."
+                )
+            return
+        needed = min(one.row - back[one.names][0] for one in found)
+        if starts.toordinal() < needed - 1:  # a day to spare: the first date may not be whole
+            return
+        head = _FrameHead(data, self._freq)
+        holds = {names: head.holds_from(names) for names in back}
+        worst = max(found, key=lambda one: (holds[one.names] - one.row, back[one.names][0] - one.row))
+        short = holds[worst.names] - worst.row
+        if short <= 0:
+            return
+        validation = None if windows is None else windows.validation
+        kind = "validation " if validation and validation[0] <= worst.issued.isoformat() <= validation[1] else ""
+        # On the frame's clock: an elapsed lag across a 23-hour day reads one date further back than `back` says.
+        needed = min(row - _days_back(names, row, zone)[0] for names, row in {(one.names, one.row) for one in found})
+        needed = datetime.date.fromordinal(min(needed, head.whole.toordinal() - 1))
+        lag, lagged = _days_back(worst.names, worst.row, zone)
+        row = datetime.date.fromordinal(worst.row)
+        read_on = "" if not lag else f", and its {lagged} reads {lag} day{'s' if lag > 1 else ''} before that"
+        begins = f"the frame starts on {starts}"
+        if head.whole != head.first:
+            begins += f" at {head.at:%H:%M}, so its first whole day is {head.whole}"
+        width, rule = worst.width, worst.rule
+        if rule is not None:
             which = "" if self.refit != REFIT_AUTO else f" (training window {width}, refit {rule!r})"
-            back = "" if not lag else f", and its {lagged} reads {lag} day{'s' if lag > 1 else ''} before that"
-            raise ValueError(
+            later = "give a later refit_from" if rule_name(rule) == REFIT_ONCE else f"the {kind or 'test '}later"
+            message = (
                 f"{self.name}: with refit={self.refit!r} the forecasts issued from {first} on are fitted on their refit days, the "
-                f"first {refit_anchor(first, rule)}{which}, and the earliest row they train on is dated {earliest_row}{back}, but "
-                f"the frame starts on {starts}: that block would train on fewer days. Start the frame on {needed} or earlier, or "
-                "the test later."
+                f"first {refit_anchor(first, rule)}{which}, and the earliest row they train on is dated {row}{read_on}, but "
+                f"{begins}: that block would train on fewer days. Start the frame on {needed} or earlier, or {later}."
             )
+        else:
+            window = f"training_window={width}" if len(self._members) == 1 else f"its {width}-day training window"
+            later = f"issue the first {kind}forecast at least {short} day{'s' if short > 1 else ''} later"
+            if width > short:
+                ways = (
+                    f", {later}, or give a training window of at most {width - short} days or training_window='expanding', which "
+                    "trains on every row the frame has."
+                )
+            else:  # no row of the window is there whole, so no other window helps
+                ways = f", or {later}."
+            message = (
+                f"{self.name}: with {window} the {kind}forecast issued on {worst.issued} at horizon {worst.horizon} trains on rows "
+                f"from {row}{read_on}, but {begins}: it would train on fewer days than the window says. Start the frame on "
+                f"{needed} or earlier{ways}"
+            )
+        accepted = None if self._searched else self._why_short_fits()
+        if accepted is not None:
+            warnings.warn(f"{message} It runs as asked: {accepted}.", UserWarning, stacklevel=outside_stacklevel())
+            return
+        raise ValueError(message)
 
     def _check_day_level(
         self,

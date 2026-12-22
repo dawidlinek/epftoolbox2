@@ -28,6 +28,7 @@ from tests.live import (
     RUN_DAYS,
     TEST_END,
     TEST_START,
+    TRAINING_WINDOW,
     assert_csv,
     assert_data_frame,
     assert_excel,
@@ -83,7 +84,11 @@ def test_02_model_pipeline_only(live_dir, monkeypatch, information_set_checks):
     planned = RUN_DAYS * HORIZON * 24
 
     report = example.main(
-        data_path=live_dir / "data_output.csv", test_start=TEST_START, test_end=TEST_END, output_dir=live_dir
+        data_path=live_dir / "data_output.csv",
+        test_start=TEST_START,
+        test_end=TEST_END,
+        training_window=TRAINING_WINDOW,
+        output_dir=live_dir,
     )
 
     assert_data_frame(
@@ -107,7 +112,12 @@ def test_03_full_workflow(live_dir, monkeypatch, information_set_checks):
     planned = RUN_DAYS * HORIZON * 24
 
     report = example.main(
-        data_start=DATA_START, data_end=DATA_END, test_start=TEST_START, test_end=TEST_END, output_dir=live_dir
+        data_start=DATA_START,
+        data_end=DATA_END,
+        test_start=TEST_START,
+        test_end=TEST_END,
+        training_window=TRAINING_WINDOW,
+        output_dir=live_dir,
     )
 
     assert_data_frame(
@@ -136,6 +146,7 @@ def test_04_yaml_workflow(live_dir, monkeypatch, information_set_checks, entsoe_
         data_end=DATA_END,
         test_start=TEST_START,
         test_end=TEST_END,
+        training_window=TRAINING_WINDOW,
         output_dir=live_dir,
         run=True,
     )
@@ -165,7 +176,7 @@ def test_05_forecast_only(live_dir, monkeypatch, information_set_checks):
 
     # The example's dates are relative to today, so the window is too: 60 days of history through today + 5.
     before = dt.date.today()
-    report = example.main(data_start="now_d-60")
+    report = example.main(data_start="now_d-60", training_window=TRAINING_WINDOW)
     after = dt.date.today()
 
     predictions = report.predictions()
@@ -200,7 +211,12 @@ def test_06_15min_forecasting(live_dir, monkeypatch, information_set_checks):
     planned = RUN_DAYS * HORIZON * 96
 
     report = example.main(
-        data_start=DATA_START, data_end=DATA_END, test_start=TEST_START, test_end=TEST_END, output_dir=live_dir
+        data_start=DATA_START,
+        data_end=DATA_END,
+        test_start=TEST_START,
+        test_end=TEST_END,
+        training_window=TRAINING_WINDOW,
+        output_dir=live_dir,
     )
 
     assert_data_frame(

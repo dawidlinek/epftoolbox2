@@ -1083,7 +1083,7 @@ def test_parquet_results_read_the_same_as_jsonl(tmp_path):
     "start, days, test, zone",
     [
         ("2023-03-01", 45, ("2023-03-22", "2023-03-31"), "Europe/Warsaw"),  # the spring switch, 03-26
-        ("2023-10-10", 40, ("2023-10-24", "2023-11-01"), "Europe/Warsaw"),  # the autumn switch, 10-29
+        ("2023-10-03", 47, ("2023-10-24", "2023-11-01"), "Europe/Warsaw"),  # the autumn switch, 10-29
     ],
 )
 def test_the_actual_of_a_key_is_the_one_a_run_scores(start, days, test, zone, monkeypatch):

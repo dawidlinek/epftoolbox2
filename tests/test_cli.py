@@ -164,7 +164,7 @@ def _run_data_pipeline_cli_round_trip(tmp_path, monkeypatch, transformers):
 
     data_path = tmp_path / "data.csv"
     data_args = cli.build_parser().parse_args(
-        ["data", "dp.yaml", "--start", "2024-03-29", "--end", "2024-04-05", "--output", str(data_path)]
+        ["data", "dp.yaml", "--start", "2024-03-27", "--end", "2024-04-05", "--output", str(data_path)]
     )
     cli.cmd_data(data_args)
 

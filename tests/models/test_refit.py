@@ -409,7 +409,7 @@ def starting_on(data, first):
 @pytest.mark.parametrize(
     ("refit", "window", "test", "needed", "extra"),
     [
-        # The reviewer's cases: a frame sized for refit=None, test_start - W - h.
+        # A frame sized for refit=None, test_start - W - h.
         ("1MS", WINDOW, ("2023-02-15", "2023-02-20"), "2023-01-10", {}),
         ("12MS", 364, ("2023-07-03", "2023-07-09"), "2022-01-01", {}),
         # The first issue day of a run of Fridays is 17 February: its anchor, not the test start's, decides.
@@ -422,7 +422,7 @@ def starting_on(data, first):
 def test_a_frame_that_doesn_t_reach_back_from_the_first_anchor_raises(refit, window, test, needed, extra):
     """The first block is fitted on its anchor's rows, from a - W - h(max) - reach: a frame starting later would train it on fewer
     days, silently (up to 5.0 off with "1MS", 1.3 with "12MS"). A frame starting on that day runs; one a day later raises, naming
-    it. refit=None is unchanged: it runs on the shorter frame as before."""
+    it. refit=None fits on each issue day, so it needs less, or with "1D" as much."""
     data = make_market_data(start="2021-12-01", days=600, horizon=1, noise=2.0, seed=3)
     days = {} if "issue_days" not in extra else {"issue_days": extra["issue_days"]}
     late = InformationSet("11:45", "Europe/Brussels", rules={**RULES, "price": Availability.published("13:00", -1)})
@@ -435,7 +435,11 @@ def test_a_frame_that_doesn_t_reach_back_from_the_first_anchor_raises(refit, win
     run(starting_on(data, needed))
     with pytest.raises(ValueError, match=f"start the frame on {needed} or earlier".replace("start", "Start")):
         run(starting_on(data, shift(needed, 1)))
-    run(starting_on(data, shift(needed, 1)), refit=None)
+    if refit == "1D":
+        with pytest.raises(ValueError, match=f"Start the frame on {needed} or earlier"):
+            run(starting_on(data, shift(needed, 1)), refit=None)
+    else:
+        run(starting_on(data, shift(needed, 1)), refit=None)
 
 
 @pytest.mark.parametrize(

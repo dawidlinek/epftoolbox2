@@ -413,7 +413,7 @@ def test_an_ensemble_of_members_run_with_other_horizons_is_refused(tmp_path, spr
 
 def test_validation_forecasts_past_the_first_test_issue_count_per_horizon(tmp_path, spring_data):
     """The last validation day is the day before the test: at horizon h its last h issue days aim at the test."""
-    windows = {"validation": ("2023-02-01", "2023-02-10"), "test": ("2023-02-11", "2023-02-15")}
+    windows = {"validation": ("2023-03-01", "2023-03-10"), "test": ("2023-03-11", "2023-03-15")}
     report = small_pipeline().run(spring_data, horizons=THREE, save_dir=tmp_path, **windows)
     excluded = (1 + 3 + 7) * 24
     counts = report.validation.forecast_counts().set_index("model")
