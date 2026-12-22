@@ -30,6 +30,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from .._date_utils import epoch_ns
 from .._progress import run_progress, step
 from ..information_set import InformationSet, InformationSetError, frame_first_day, over_time
 from ..results.availability import listing_rows, merge_listings
@@ -124,7 +125,7 @@ def issue_instants(information_set: InformationSet, days: Sequence[str]) -> np.n
     """The issue instant of each of these days (ISO dates) on the information set's clock, as UTC nanoseconds."""
     naive = pd.to_datetime([f"{day} {information_set.issue_time}" for day in days])
     zoned = naive.tz_localize(information_set.issue_timezone, ambiguous=True, nonexistent="shift_forward")
-    return zoned.asi8
+    return epoch_ns(zoned)
 
 
 def earlier_issue_zones(infos: Dict[str, Optional[InformationSet]], days: Sequence[str]) -> Dict[str, List[str]]:

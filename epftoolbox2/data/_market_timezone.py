@@ -18,10 +18,22 @@ without a `DataPipeline` never has `_pipeline_timezone` bound, so it falls back 
 raises through `require`.
 """
 
-from typing import Optional
+import uuid
+from typing import Optional, Tuple
 
 PIPELINE_TIMEZONE_ATTR = "_pipeline_timezone"
 PIPELINE_OWNER_ATTR = "_pipeline_timezone_owner"
+_TOKEN_ATTR = "_binding_token"
+
+
+def _owner_key(owner: object) -> Tuple[int, str]:
+    """Tells one pipeline from every other. Its `id` alone doesn't: a later pipeline can be given the address of one that is gone,
+    and then took over its components' zone without an error."""
+    token = getattr(owner, _TOKEN_ATTR, None)
+    if token is None:
+        token = uuid.uuid4().hex
+        setattr(owner, _TOKEN_ATTR, token)
+    return id(owner), token
 
 
 def resolve(own: Optional[str], component: object) -> Optional[str]:
@@ -60,11 +72,16 @@ def bind(
     check_match(own, pipeline_timezone, where)
     bound = getattr(component, PIPELINE_TIMEZONE_ATTR, None)
     bound_owner = getattr(component, PIPELINE_OWNER_ATTR, None)
-    if bound_owner is not None and owner is not None and bound_owner != id(owner) and bound != pipeline_timezone:
+    if (
+        bound_owner is not None
+        and owner is not None
+        and bound_owner != _owner_key(owner)
+        and bound != pipeline_timezone
+    ):
         raise ValueError(
             f"{where} is already used by another DataPipeline with timezone={bound!r}, so it can't also inherit "
             f"timezone={pipeline_timezone!r}. Give each pipeline its own component instance."
         )
     setattr(component, PIPELINE_TIMEZONE_ATTR, pipeline_timezone)
     if owner is not None:
-        setattr(component, PIPELINE_OWNER_ATTR, id(owner))
+        setattr(component, PIPELINE_OWNER_ATTR, _owner_key(owner))

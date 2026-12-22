@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 import requests
 
+from epftoolbox2._date_utils import epoch_ns
 from epftoolbox2.clock import FakeClock, use_clock
 from epftoolbox2.data.sources import PseSource
 from epftoolbox2.data.sources.pse import DATASET_COLUMNS, FLOW_COLUMNS, PseApiError
@@ -78,7 +79,7 @@ def test_a_dst_day_has_92_or_100_quarters_without_a_gap_or_a_repeat(day, quarter
 
     assert len(df) == quarters
     assert df.index[0] == utc(first_utc) and df.index[-1] == utc(last_utc)
-    assert (np.diff(df.index.asi8) == pd.Timedelta(minutes=15).value).all()  # one step each, in elapsed time
+    assert (np.diff(epoch_ns(df.index)) == pd.Timedelta(minutes=15).value).all()  # one step each, in elapsed time
     np.testing.assert_array_equal(df["csdac_pln"].to_numpy(), signal(df.index, 100))
     local = df.index.tz_convert(WARSAW)
     assert local[0].strftime("%H:%M") == "00:00" and local[-1].strftime("%H:%M") == "23:45"
@@ -356,7 +357,7 @@ def test_pdgsz_on_a_dst_day_has_23_or_25_hours_of_four_quarters(day, quarters):
     df = pdgsz_source(day, None).fetch(*day_range(day))
 
     assert len(df) == quarters
-    assert (np.diff(df.index.asi8) == pd.Timedelta(minutes=15).value).all()
+    assert (np.diff(epoch_ns(df.index)) == pd.Timedelta(minutes=15).value).all()
     assert (df["usage_fcst"] == 2.0).all()
 
 
@@ -480,7 +481,7 @@ def test_live_dst_days_have_92_or_100_quarters_of_every_dataset(day, quarters, f
     df = source.fetch(start, start + pd.Timedelta(minutes=15 * quarters))
 
     assert len(df) == quarters and df.index[0] == start
-    assert (np.diff(df.index.asi8) == pd.Timedelta(minutes=15).value).all()
+    assert (np.diff(epoch_ns(df.index)) == pd.Timedelta(minutes=15).value).all()
     assert list(df.columns) == source.output_columns()
     assert df.notna().all().all() or set(df.columns[df.isna().all()]) <= {"jga", "jgo", "jgz1", "jgz3"}
     assert df["csdac_pln"].between(-500, 5000).all() and df["load_actual"].between(5000, 40000).all()

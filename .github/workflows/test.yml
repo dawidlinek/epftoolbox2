@@ -69,6 +69,7 @@ jobs:
     - name: Run tests
       env:
         ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY }}
+        EPF_NEWEST_DEPENDENCIES: ${{ matrix.newest-dependencies && '1' || '' }}
       run: |
         uv run pytest -m "not integration" -n auto --dist worksteal --cov=epftoolbox2 --cov-report=xml --cov-report=term
 
@@ -305,4 +306,6 @@ jobs:
       run: uv pip list
 
     - name: Run tests
+      env:
+        EPF_NEWEST_DEPENDENCIES: "1"  # uv.lock is upgraded above: the tests of what the committed one pins skip
       run: uv run pytest -m "not integration" -q -n auto --dist worksteal

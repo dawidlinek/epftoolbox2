@@ -656,9 +656,15 @@ def hash_columns(data: pd.DataFrame, columns: Sequence[str]) -> str:
 
     The hash is over each value's own representation (e.g. a tz-aware `DatetimeIndex`'s underlying epoch
     values), not over display metadata such as the index's time zone label - two indexes with the same
-    instants but a different `.tz` hash the same. Compare `data_timezone` separately for that.
+    instants but a different `.tz` hash the same. Compare `data_timezone` separately for that. Time stamps are hashed in
+    nanoseconds whatever unit the frame holds them in: pandas 3 reads a cached CSV in microseconds, pandas 2 in nanoseconds.
     """
     frame = data[sorted(set(columns))]
+    if isinstance(frame.index, pd.DatetimeIndex):
+        frame = frame.set_axis(frame.index.as_unit("ns"))
+    stamps = [name for name in frame.columns if pd.api.types.is_datetime64_any_dtype(frame[name].dtype)]
+    if stamps:
+        frame = frame.assign(**{name: frame[name].dt.as_unit("ns") for name in stamps})
     row_hashes = pd.util.hash_pandas_object(frame, index=True).to_numpy()
     return hashlib.sha256(row_hashes.tobytes()).hexdigest()
 

@@ -1,6 +1,7 @@
 """The results manifest: what it records, what it compares, and the resume-compatibility policy
 (roadmap item 7)."""
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -119,6 +120,21 @@ def test_data_hash_changes_with_the_data_and_not_with_column_order():
 
     assert hash_columns(data, ["price", "load"]) == hash_columns(same_columns_reordered, ["price", "load"])
     assert hash_columns(data, ["price", "load"]) != hash_columns(changed, ["price", "load"])
+
+
+@pytest.mark.parametrize("unit", ["us", "ms", "s"])
+def test_the_hash_of_equal_stamps_is_equal_in_every_unit(unit):
+    """pandas 3 reads a cached CSV in microseconds, so a resume on the same data was refused."""
+    index = pd.date_range("2024-03-31", periods=30, freq="h", tz="Europe/Warsaw").as_unit("ns")
+    data = pd.DataFrame({"price": np.arange(30.0), "issued": index - pd.Timedelta(days=1)}, index=index)
+    other = data.set_axis(index.as_unit(unit)).assign(issued=(index - pd.Timedelta(days=1)).as_unit(unit))
+    assert other.index.unit == other["issued"].dt.unit == unit
+
+    assert hash_columns(data, ["price"]) == hash_columns(other, ["price"])
+    assert hash_columns(data, ["price", "issued"]) == hash_columns(other, ["price", "issued"])
+    # What manifests of nanosecond frames hold already.
+    before = hashlib.sha256(pd.util.hash_pandas_object(data[["price"]], index=True).to_numpy().tobytes()).hexdigest()
+    assert hash_columns(data, ["price"]) == before
 
 
 def test_data_hash_excludes_rows_after_test_end():

@@ -752,7 +752,7 @@ def test_a_weekly_input_is_known_on_fridays_and_late_on_mondays(weekly, lists):
     listing = ModelPipeline(information_set=InformationSet(rules=WEEKLY), availability="warn")
     listing.add_model(OLSModel(lists, training_window=WINDOW, name="m"))
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", UserWarning)  # not every warning: Python warns of a fork beside another thread
         report = listing.run(
             weekly, validation=("2023-03-13", "2023-03-24"), test=test, horizons=[9], issue_days=["friday"]
         )

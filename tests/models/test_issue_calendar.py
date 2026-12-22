@@ -151,7 +151,12 @@ def test_the_periods_on_several_dates_at_once():
 
 @pytest.mark.parametrize(
     "zone",
-    ["Europe/Warsaw", dateutil.tz.gettz("Europe/Warsaw"), pytz.timezone("Europe/Warsaw"), ZoneInfo("Europe/Warsaw")],
+    [
+        "Europe/Warsaw",
+        dateutil.tz.gettz("Europe/Warsaw"),
+        *([pytz.timezone("Europe/Warsaw")] if pytz else []),
+        ZoneInfo("Europe/Warsaw"),
+    ],
 )
 def test_the_periods_a_record_s_dates_skip(zone):
     assert skipped_periods("2023-03-26", "1h", zone) == {2}

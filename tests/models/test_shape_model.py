@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from epftoolbox2._date_utils import epoch_ns
 from epftoolbox2.data.sources import ForecastSource
 from epftoolbox2.data.transformers import LagTransformer, PeriodStatsTransformer, ResampleTransformer
 from epftoolbox2.data.transformers.period_stats import hour_starts
@@ -359,12 +360,14 @@ def native_days_of(issue, horizon, window):
     return sum(day >= switch for day in targets)
 
 
-@pytest.mark.parametrize("native", ["distinct", SWITCH])
-def test_a_fit_short_of_native_days_is_skipped_by_default_and_warned_about(frame, native):
+@pytest.mark.parametrize("native, unit", [("distinct", "ns"), (SWITCH, "ns"), ("distinct", "us")])
+def test_a_fit_short_of_native_days_is_skipped_by_default_and_warned_about(frame, native, unit):
     """Issue days within a window of the switch: by default (`min_native_days=None`, each window's length) every fit whose
     window reaches before the first native date is skipped as `too_few_native_days` before any fit, and one warning names the
     issue days. Before, they trained on 1 to 13 rows of their 14 and some forecast prices far off. The window of 2023-03-24
-    (targets 2023-03-10 to 03-23) is the first that is native throughout."""
+    (targets 2023-03-10 to 03-23) is the first that is native throughout. In microseconds, pandas 3's unit and a Parquet file's,
+    every date was taken as native."""
+    frame = frame.set_axis(frame.index.as_unit(unit))
     learner = OLSModel(REGRESSORS, training_window=14, fit_intercept=True)
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=f".*{NOT_CHAINED}", category=UserWarning)
@@ -1148,10 +1151,10 @@ def test_a_training_row_keeps_only_the_hours_its_actual_ramp_reads_when_the_targ
         Availability.realised("1h").during(valid_from="2023-04-11"),
     ]
     info = InformationSet("11:45", ZONE, rules={**RULES, "price": rule, "base_fc": Availability.published("10:00", 1)})
-    cut = pd.Timestamp(f"{issue} 11:45").tz_localize(ZONE).value
+    cut = pd.Timestamp(f"{issue} 11:45").tz_localize(ZONE).value  # nanoseconds, whatever the stamp's unit
     wall_day = ramp_frame.index.tz_localize(None).normalize()
     delay = np.where(wall_day <= pd.Timestamp("2023-04-10"), pd.Timedelta("2D").value, pd.Timedelta("1h").value)
-    unknown = ((ramp_frame.index + pd.Timedelta("15min")).asi8 + delay) > cut
+    unknown = (epoch_ns(ramp_frame.index + pd.Timedelta("15min")) + delay) > cut
     changed = ramp_frame.copy()
     changed.loc[unknown, "price"] += 500.0
     assert unknown.sum() > 100

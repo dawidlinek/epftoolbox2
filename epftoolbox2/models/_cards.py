@@ -356,7 +356,7 @@ def _prefix_matches(candidate: _Version, prefix: List[str]) -> bool:
 
 def _matches(candidate: _Version, operator: str, text: str) -> bool:
     """One PEP 440 specifier, with pre-releases allowed (an installed pre-release is what it is): `<V` excludes V's own
-    pre-releases unless V is one, `>V` V's post-releases unless V is one and V's local versions; `==V` compares the public
+    pre-releases unless V is one, `>V` V's own post-releases unless V is one and V's local versions; `==V` compares the public
     version unless V has a local part; `<=`, `>=` and `~=` compare the public version."""
     if operator == "===":
         return str(candidate).lower() == text.lower()
@@ -377,11 +377,12 @@ def _matches(candidate: _Version, operator: str, text: str) -> bool:
     same_base = candidate.base.key == wanted.base.key
     if operator == "<":
         return candidate.key < wanted.key and not (not wanted.is_prerelease and candidate.is_prerelease and same_base)
-    return (
-        candidate.key > wanted.key
-        and not (wanted.post is None and candidate.post is not None and same_base)
-        and not (candidate.local is not None and same_base)
+    # V's own post-releases and local versions, not those of the release a pre-release V comes before (`packaging` 25 excluded
+    # these too, a later one doesn't).
+    own_post = (
+        candidate.post is not None and dataclasses.replace(candidate, post=None, dev=None, local=None).key == wanted.key
     )
+    return candidate.key > wanted.key and not own_post and candidate.public.key != wanted.key
 
 
 def version_matches(version: str, specifiers: Iterable[Tuple[str, str]]) -> bool:

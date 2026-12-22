@@ -885,7 +885,7 @@ def test_skill_above_fires_exactly_when_the_last_n_due_days_all_exceed_it(live):
         assert len(fired(report, "skill_above")) == 1, n
         alert = fired(report, "skill_above")[0]
         assert alert.value == pytest.approx(weakest) and alert.through == DAYS[9] and DAYS[9] in alert.message
-        for threshold in (float(weakest) + 1e-9, float(weakest)):  # above is strict
+        for threshold in (float(weakest) + 1e-9, float(alert.value)):  # above is strict
             none = run_monitor(
                 live, windows=(10,), alerts=[{"skill_above": threshold, "for_days": n, "member": "lear"}]
             )

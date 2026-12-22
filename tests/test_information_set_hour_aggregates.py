@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from epftoolbox2._date_utils import epoch_ns
 from epftoolbox2.data.transformers import (
     DailyStatsTransformer,
     LagTransformer,
@@ -329,7 +330,7 @@ def held_deliveries(zone: str, switch: str, freq: str) -> pd.DataFrame:
     index = pd.date_range(start, start + pd.Timedelta(days=9), freq=freq, tz=zone, inclusive="left")
     step = _STEP_MINUTES[freq]
     to_last = (60 // step - 1) / 2 * step  # from the mean of an hour's slots to its last
-    data = pd.DataFrame({"px": (index.asi8 // 60_000_000_000).astype(float)}, index=index)
+    data = pd.DataFrame({"px": (epoch_ns(index) // 60_000_000_000).astype(float)}, index=index)
     data = LagTransformer(columns="px", lags=[1], freq="day").transform(data)
     data = PeriodStatsTransformer(["px", "px_d-1"], freq=freq).transform(data)
     for column in ("px", "px_d-1"):
@@ -431,7 +432,7 @@ def test_the_peak_s_verdicts_match_the_latest_delivery_it_holds_on_a_dst_day():
     for switch in ("2024-03-31", "2024-10-27"):
         start = pd.Timestamp(switch) - pd.Timedelta(days=4)
         index = pd.date_range(start, start + pd.Timedelta(days=9), freq="15min", tz="Europe/Warsaw", inclusive="left")
-        data = pd.DataFrame({"px": (index.asi8 // 60_000_000_000).astype(float)}, index=index)
+        data = pd.DataFrame({"px": (epoch_ns(index) // 60_000_000_000).astype(float)}, index=index)
         data = DailyStatsTransformer("px", ["peak", "max"], freq="15min").transform(data)
         data["px_day_peak"] = data["px_day_max"]  # the delivery the peak waits for: the day's last
         data = LagTransformer(["px_day_peak"], [1, -1], "day").transform(data).drop(columns=["px", "px_day_max"])

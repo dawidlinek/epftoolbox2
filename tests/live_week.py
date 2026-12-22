@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+from epftoolbox2._date_utils import epoch_ns
 from epftoolbox2.clock import current_clock
 
 ZONE = "Europe/Berlin"
@@ -184,7 +185,7 @@ class FakeEntsoe:
         when = schedule(frame)
         self.frame = frame
         self.outages = [(start.tz_convert("UTC"), end.tz_convert("UTC")) for start, end in outages]
-        self._ns = frame.index.asi8
+        self._ns = epoch_ns(frame.index)
         self._values = {column: frame[column].to_numpy(dtype=float) for column in (*COLUMNS, "load_forecast_first")}
         self._published = {column: when[column].to_numpy(dtype="datetime64[ns]").astype(np.int64) for column in COLUMNS}
         never = np.iinfo(np.int64).max

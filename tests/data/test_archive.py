@@ -207,10 +207,10 @@ def test_three_recordings_with_a_revision_give_first_seen_and_rewrites_exactly(t
     out = days <= pd.Timestamp("2026-10-25")
     seen_first = pd.DatetimeIndex(
         [fetched[0] if day <= pd.Timestamp("2026-10-24") else fetched[1] for day in days[out]]
-    )
+    ).as_unit("ns")
     expected = pd.DataFrame(
         {"fetched_at": seen_first, "value": [base_value(c) for c in cells[out]]},
-        index=pd.DatetimeIndex(cells[out], name="instant"),
+        index=pd.DatetimeIndex(cells[out], name="instant").as_unit("ns"),
     )
     pd.testing.assert_frame_equal(archive.first_seen("load_forecast"), expected, check_freq=False)
     assert len(expected) == 4 * 24 + 25  # the 21st to the 24th, and the 25-hour day
@@ -218,12 +218,12 @@ def test_three_recordings_with_a_revision_give_first_seen_and_rewrites_exactly(t
     rewrites = archive.rewrites("load_forecast")
     expected = pd.DataFrame(
         {
-            "before_fetched_at": [fetched[1]],
+            "before_fetched_at": pd.DatetimeIndex([fetched[1]]).as_unit("ns"),
             "before": [base_value(revised)],
-            "after_fetched_at": [fetched[2]],
+            "after_fetched_at": pd.DatetimeIndex([fetched[2]]).as_unit("ns"),
             "after": [7777.25],
         },
-        index=pd.DatetimeIndex([revised], name="instant"),
+        index=pd.DatetimeIndex([revised], name="instant").as_unit("ns"),
     )
     pd.testing.assert_frame_equal(rewrites, expected, check_freq=False)
 

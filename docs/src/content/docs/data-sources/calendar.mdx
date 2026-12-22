@@ -133,8 +133,9 @@ earlier:
 | Germany 2017-10-31 | 2016-12-30 | eleven states made it a holiday, each by its own act; all had by this date |
 | Bulgaria 2015-01-02, 2015-03-02, 2015-09-21 and 2015-12-31 | 2014-12-31 | one decision of November 2014, in a gazette issue of 2014 whose day the source doesn't give |
 
-No day of the table is without a date. A one-off day that a newer release of `holidays` lists and the table lacks counts as known
-only on the day itself: it logs a warning, and a test fails until the table has its date. A one-off day that is a regular holiday
+One day of the table has no date: when Barcelona's local holiday of 2016-02-12 was published could not be established, so it counts
+as known only on the day itself. So does a one-off day that a newer release of `holidays` lists and the table lacks: it logs a
+warning, and a test fails until the table has its date. A one-off day that is a regular holiday
 of the region anyway stays known in advance: 2017-10-31 in Brandenburg, Mecklenburg-Vorpommern, Saxony, Saxony-Anhalt and
 Thuringia, where 31 October is a holiday every year.
 

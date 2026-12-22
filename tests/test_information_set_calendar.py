@@ -150,9 +150,11 @@ def test_bulgarian_days_off_2015_are_known_from_the_end_of_2014(day):
 
 
 def test_every_day_of_the_table_has_a_date_before_it():
-    """None (known on the day itself) is for a day no bound can be defended for: the docs say there is none, so list one there."""
+    """None (known on the day itself) is for a day no bound can be defended for: the docs name each, so list a new one there."""
+    undated = {key for key, (announced, _) in one_off.ANNOUNCED.items() if announced is None}
+    assert undated == {("ES", "Barcelona", "2016-02-12")}
     for (country, region, iso), (announced, _) in one_off.ANNOUNCED.items():
-        assert announced is not None and announced < iso, (country, region, iso)
+        assert announced is None or announced < iso, (country, region, iso)
 
 
 def test_a_day_with_no_established_announcement_is_known_on_the_day_itself(monkeypatch):
@@ -190,13 +192,18 @@ def test_every_one_off_day_of_the_installed_package_is_in_the_table():
 
 
 def test_every_table_entry_is_a_day_of_the_package():
-    """No entry for a date the package no longer lists (a stale source row)."""
+    """No entry for a date the package no longer lists (a stale source row), but for those only another release has."""
     listed = set()
     for country in COUNTRY_DATA:
         for region in _subdivisions(country):
             source = CalendarSource(country=country, region=region, holidays="binary")
             listed |= {(country, iso) for iso in one_off.announcements(country, region, source._holiday_calendar)}
-    assert {(c, iso) for (c, _, iso) in one_off.ANNOUNCED} <= listed
+    other_release = {
+        ("ES", "2016-02-12"),  # added after the lock's 0.87, as is the next
+        ("GB", "2026-06-15"),
+        ("HU", "2026-12-24"),  # a yearly holiday by 0.111, a day off by decree in 0.87
+    }
+    assert {(c, iso) for (c, _, iso) in one_off.ANNOUNCED} - other_release <= listed
 
 
 # ---------------------------------------------------------------------------

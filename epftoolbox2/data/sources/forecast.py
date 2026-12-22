@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from ..._date_utils import _occurrences
+from ..._date_utils import _occurrences, epoch_ns
 from .base import DataSource
 
 # The record keys `fetch` reads; a Parquet directory reads these columns alone.
@@ -539,7 +539,7 @@ def _placed(picked: List[Tuple[str, int, float]], upstream: Upstream, column: st
     first, second = _occurrences(pd.DatetimeIndex(wall), upstream.data_timezone)
     exists = ~first.isna()
     repeated = exists & (second != first)
-    instants = np.concatenate([first[exists].asi8, second[repeated].asi8])
+    instants = np.concatenate([epoch_ns(first[exists]), epoch_ns(second[repeated])])
     placed = np.concatenate([values[exists], values[repeated]])
     order = np.argsort(instants, kind="stable")
     index = pd.DatetimeIndex(instants[order], tz="UTC")

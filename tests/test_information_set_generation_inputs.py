@@ -11,6 +11,7 @@ import pytest
 
 import yaml
 
+from epftoolbox2._date_utils import epoch_ns
 from epftoolbox2.data.sources.calendar import CalendarSource
 from epftoolbox2.data.sources.entsoe import EntsoeSource
 from epftoolbox2.data.transformers import LagTransformer, RollingStatsTransformer, SolarGeometryTransformer
@@ -247,7 +248,7 @@ def test_rolling_verdicts_match_the_newest_delivery_each_cell_holds(data_zone, r
     (each level of each axis, and every pair of the zone, switch and freq levels)."""
     start = pd.Timestamp(switch) - pd.Timedelta(days=6)
     index = pd.date_range(start, start + pd.Timedelta(days=11), freq=freq, tz=data_zone, inclusive="left")
-    data = pd.DataFrame({"px": (index.asi8 // 60_000_000_000).astype(float)}, index=index)
+    data = pd.DataFrame({"px": (epoch_ns(index) // 60_000_000_000).astype(float)}, index=index)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # a fixed-offset index's days
         for lag in (0, 2):

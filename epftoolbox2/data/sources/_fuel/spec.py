@@ -17,6 +17,8 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from ...._date_utils import epoch_ns
+
 PERIODS = ("day", "month")
 RELEASE_KINDS = ("after_day", "monthly")
 VINTAGES = ("snapshot", "row_stamp", "last_write_stamp", "latest_revision")
@@ -244,15 +246,15 @@ def as_known(
     ages = np.full(len(days), np.nan)
     if len(obs) == 0 or len(days) == 0:
         return values, ages, pd.DatetimeIndex([])
-    released = release.instants(obs.index).asi8
+    released = epoch_ns(release.instants(obs.index))
     if np.any(np.diff(released) < 0):
         raise ValueError(f"{series.id}: release instants are not in period order; check the release model")
-    issued = issue_instants(days, issue_time, zone).asi8
+    issued = epoch_ns(issue_instants(days, issue_time, zone))
     position = np.searchsorted(released, issued, side="right") - 1
     known = position >= 0
     picked = np.where(known, position, 0)
     last_day = series.last_days(obs.index)
-    age_days = (days.asi8 - last_day.asi8[picked]) // (86_400 * 10**9)
+    age_days = (epoch_ns(days) - epoch_ns(last_day)[picked]) // (86_400 * 10**9)
     values[known] = obs.to_numpy()[picked][known]
     ages[known] = age_days[known]
     stale = known & (age_days > max_age)

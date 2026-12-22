@@ -1372,6 +1372,8 @@ def test_the_residual_golden_is_of_the_lock_s_scikit_learn():
     skip its HGB numbers, visibly). Moving the lock's scikit-learn means writing the file again. The lock holds a second
     scikit-learn for an install with `[patchtst-fm]` (granite-tsfm pins it below 1.8, resolved apart by `[tool.uv] conflicts`);
     the golden is the one every install without that extra gets."""
+    if os.environ.get("EPF_NEWEST_DEPENDENCIES"):
+        pytest.skip("uv.lock is upgraded in place in this CI job; the golden file is of the committed one")
     import tomllib
 
     lock = tomllib.loads((Path(__file__).parent.parent.parent / "uv.lock").read_text())
