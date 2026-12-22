@@ -30,7 +30,7 @@ import threading
 import warnings
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -1059,6 +1059,8 @@ class ChainedInput:
     unchecked: Tuple[str, ...] = ()
     freq: str = "1h"
     agg: Optional[str] = None  # a day statistic of the forecasts over each target date (`ForecastSource(agg=)`)
+    # Where a search chose the upstream's models (`Upstream.searched`): path in the upstream ("" itself) -> its `search`.
+    searched: Mapping[str, Dict[str, Any]] = field(default_factory=dict, hash=False)
 
     @property
     def late_upstream(self) -> bool:

@@ -13,6 +13,7 @@ import json
 import math
 import warnings
 from concurrent.futures import Future
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -638,14 +639,21 @@ def test_a_base_that_isn_t_chained_warns(chain, frame):
 
 
 def test_the_manifest_records_the_chained_base(chain, tmp_path):
-    """The base's upstream is in the manifest's `chained_inputs`, as the learner's chained inputs are."""
+    """The base's upstream is in the manifest's `chained_inputs`, as the learner's chained inputs are, and where a search chose
+    it (`ChainedInput.searched`, here as if one had) in `nested_search`, which a pipeline refuses a test on its days by."""
     learner = OLSModel(REGRESSORS, training_window=21, fit_intercept=True)  # no chained regressor: the base alone
     model = ShapeModel("price_fc_d+{horizon}", learner, name="static")
-    model.run(
-        chain["data"], *TEST, horizon=1, freq="15min", information_set=chain["info"], save_to=str(tmp_path / "s.jsonl")
+    info = chain["info"].copy()
+    info._chained["price_fc"] = replace(
+        info._chained["price_fc"], searched={"": {"search": "s", "data_through": TEST[0]}}
     )
+    model.run(chain["data"], *TEST, horizon=1, freq="15min", information_set=info, save_to=str(tmp_path / "s.jsonl"))
     manifest = json.loads((tmp_path / "s.manifest.json").read_text())
     assert manifest["chained_inputs"]["price_fc"]["model"] == "price_up"
+    assert manifest["nested_search"] == {"chained.price_fc": {"search": "s", "data_through": TEST[0]}}
+    pipeline = ModelPipeline(information_set=info).add_model(ShapeModel("price_fc_d+{horizon}", learner, name="static"))
+    with pytest.raises(ValueError, match="static: the search 's' chose the model behind 'chained.price_fc'"):
+        pipeline.run(chain["data"], *TEST, horizon=1, freq="15min")
     assert "price_fc_d+1" in manifest["predictors"]
     assert manifest["model_params"]["base"] == "price_fc_d+{horizon}"
 

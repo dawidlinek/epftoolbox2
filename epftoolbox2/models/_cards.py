@@ -771,8 +771,8 @@ def manifest_fields(model: Any, starts: Mapping[str, Optional[str]]) -> Dict[str
 def run_provenance(model: Any, manifest: Any, windows: Any, test_start: Optional[str]) -> Optional[Dict[str, Any]]:
     """What a run's ref holds for `EvaluationReport.provenance()`: the manifest's `card`, `runtime` and `weights` when the run
     wrote one, else the model's own; None for a model without a card. A model a search chose (`tune.SearchResult.best`) adds
-    `search`, and one holding such models (a `ResidualModel`'s base or learner, `models._nested`) `nested_search`, their
-    `search` by path, for `EvaluationReport.choices()`."""
+    `search`, and one holding such models (a `ResidualModel`'s base or learner, `models._nested`) or reading their stored
+    forecasts (`ForecastSource`) `nested_search`, their `search` by path, for `EvaluationReport.choices()`."""
     out = _card_provenance(model, manifest, windows, test_start)
     search = getattr(model, "_search", None)
     nested = {
@@ -780,6 +780,7 @@ def run_provenance(model: Any, manifest: Any, windows: Any, test_start: Optional
         for path, held in nested_models(model)
         if isinstance(getattr(held, "_search", None), dict)
     }
+    nested.update(getattr(model, "_chained_searches", None) or {})  # and those whose stored forecasts it reads
     if isinstance(search, dict):
         out = {**(out or {}), "search": dict(search)}
     if nested:

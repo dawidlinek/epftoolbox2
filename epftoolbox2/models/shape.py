@@ -880,6 +880,8 @@ class ShapeModel(BaseModel):
         found = _chained.check(self.name, data, bases, information_set, availability, days, None, self._freq)
         if found.record:
             self._chained_record = {**found.record, **(self._chained_record or {})}
+        if found.searched:
+            self._chained_searches = {**found.searched, **(self._chained_searches or {})}
         if found.listing:
             self._availability_listing = _without_repeats(self._availability_listing, found.listing)
             self._window_listings = {

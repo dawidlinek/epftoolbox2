@@ -191,7 +191,8 @@ _PROVENANCE_FIELDS += ("daily_stamp",)
 # number of candidates, the rung, validation period and validation MAE it was chosen on), for `report.choices()`. The model's
 # settings are the compared fields; where they were chosen says nothing about the forecasts.
 _PROVENANCE_FIELDS += ("search",)
-# `nested_search`: `search` of each model of a search this model holds (a `ResidualModel`'s base or learner), by its path.
+# `nested_search`: `search` of each model of a search this model holds (a `ResidualModel`'s base or learner) or whose stored
+# forecasts it reads (`ForecastSource`), by its path.
 _PROVENANCE_FIELDS += ("nested_search",)
 # `scikit_learn`: the scikit-learn release a core model that fits with it (OLS, Ridge, LassoCV: `BaseModel._uses_scikit_learn`)
 # ran on, or the releases in the order first used once a resume ran on another (`_scikit_learn_on_file`), which then warns.
@@ -502,7 +503,8 @@ class Manifest:
     # A model of `tune.SearchResult.best()`: where it was chosen (`_search`); None (and no key) otherwise. Provenance.
     search: Optional[Dict[str, Any]] = None
     # The models of `tune.SearchResult.best()` this model holds (`models._nested.nested_models`: a `ResidualModel`'s base or
-    # learner): path ("base", "learner") -> where it was chosen; None (and no key) when it holds none. Provenance.
+    # learner) or whose stored forecasts it reads (`models._chained`: "chained.{column}"): path ("base", "learner") -> where it
+    # was chosen; None (and no key) when there is none. Provenance.
     nested_search: Optional[Dict[str, Dict[str, Any]]] = None
     # "live" for a model of a live directory (`check_and_write_live`, step 8c); None (and no key) for a backtest's. Not one of
     # the compared fields, so no configuration digest moves: a backtest run refuses a live manifest, and a live call a
@@ -791,6 +793,7 @@ def build_manifest(
     kernels: Optional[str] = None,
     fit_path: Optional[str] = None,
     chained_inputs: Optional[Dict[str, Dict[str, Any]]] = None,
+    chained_searches: Optional[Dict[str, Dict[str, Any]]] = None,
     scikit_learn: Optional[str] = None,
 ) -> Manifest:
     """The manifest for one model's run.
@@ -825,7 +828,8 @@ def build_manifest(
     `vintages` are the rows of `results.vintages.vintage_rows`, recorded as they are. `kernels` is the backend of the LEAR
     kernels the model fits with (`BaseModel._kernel_backend`), None for a model without them. `fit_path` is the numeric path of
     the fits ("engine-2" in an engine group whose fits come from shared statistics, None for the model path).
-    `chained_inputs` are the model's chained columns as its input check found them (`models._chained`), None without any.
+    `chained_inputs` are the model's chained columns as its input check found them (`models._chained`), None without any, and
+    `chained_searches` which of their upstreams' models a search chose, for `nested_search`.
     """
     now = current_clock().now().isoformat()
     hashes = FrameHashes(data) if frame_hashes is None else frame_hashes
@@ -889,7 +893,7 @@ def build_manifest(
         chained_inputs=chained_inputs or None,
         daily_stamp=fmt_minutes(daily_anchor(data.index)) if freq == "1D" and len(data.index) else None,
         search=_search_of(model),
-        nested_search=nested_search_of(model),
+        nested_search={**(nested_search_of(model) or {}), **(chained_searches or {})} or None,
         **carded,
         **units,
     )

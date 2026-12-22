@@ -346,6 +346,7 @@ class _Checked(NamedTuple):
     window_listings: Dict[str, List[Dict]]
     run: Tuple[Tuple[Any, ...], Tuple[Any, ...]]
     chained: Optional[Dict[str, Dict]] = None  # the manifest's `chained_inputs` (`models._chained`)
+    searched: Optional[Dict[str, Dict]] = None  # the upstreams' models a search chose (`ChainedCheck.searched`)
 
     @staticmethod
     def run_of(
@@ -685,6 +686,8 @@ class BaseModel(ABC):
         self._window_listings: Dict[str, List[Dict]] = {}
         # The chained columns the last input check found (`models._chained`), for the manifest; None without any.
         self._chained_record: Optional[Dict[str, Dict]] = None
+        # Which of their upstreams' models a search chose, for the manifest's `nested_search`; None without any.
+        self._chained_searches: Optional[Dict[str, Dict]] = None
         # A run's newest targets with newest_target="published", by issue day and period; None otherwise.
         self._newest: Optional[NewestTargets] = None
 
@@ -1106,6 +1109,7 @@ class BaseModel(ABC):
             self._availability_listing = checked.listing
             self._window_listings = checked.window_listings
             self._chained_record = checked.chained
+            self._chained_searches = checked.searched
         else:
             expanded = self._check_inputs(
                 data,
@@ -1233,6 +1237,7 @@ class BaseModel(ABC):
                     kernels=kernels,
                     fit_path=fit_path,
                     chained_inputs=getattr(self, "_chained_record", None),
+                    chained_searches=getattr(self, "_chained_searches", None),
                     scikit_learn=self._scikit_learn_version,
                 )
                 if checks is not None:  # step 8f: compared on resume, no key without them
@@ -2160,6 +2165,7 @@ class BaseModel(ABC):
             kept=self._chained_kept(data, lists),
         )
         self._chained_record = found.record
+        self._chained_searches = found.searched or None
         if found.listing:  # every issue day reads the upstream: each window's listing has its rows too
             self._availability_listing = sort_rows([*self._availability_listing, *found.listing])
             self._window_listings = {
@@ -2486,6 +2492,7 @@ class BaseModel(ABC):
             self._window_listings,
             run,
             getattr(self, "_chained_record", None),
+            getattr(self, "_chained_searches", None),
         )
 
     def _check_settings(self) -> Tuple[Any, ...]:

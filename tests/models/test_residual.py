@@ -926,7 +926,9 @@ def test_a_searched_base_or_learner_is_refused_on_its_validation_days_like_a_sea
         with pytest.raises(ValueError, match="must not be scored on days its settings were chosen on"):
             refuse_searched_on_test([model], TEST[0])
         refuse_searched_on_test([model], "2023-03-14")  # the day after the search's data: nothing to refuse
-    with pytest.raises(ValueError, match=r"residual: the search 'ols_bayes' chose its base 'b' on data through 2023-03-13"):
+    with pytest.raises(
+        ValueError, match=r"residual: the search 'ols_bayes' chose its base 'b' on data through 2023-03-13"
+    ):
         refuse_searched_on_test([cases["residual"]], TEST[0])
     with pytest.raises(ValueError, match=r"residual: the search 'ols_bayes' chose its learner 'ls' on data through"):
         refuse_searched_on_test([cases["its learner"]], TEST[0])
