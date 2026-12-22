@@ -24,7 +24,7 @@ paths:
   - "docs/src/content/docs/operations/**"
 ---
 
-# Live operations (step 8): what must stay true
+# Live operations: what must stay true
 
 A live call (`ModelPipeline.forecast`, `pipelines/_live.py`) issues one day into a live directory and commits numbered revisions.
 Its one promise: **a live forecast is the backtest's record of the same pipeline over the same frame, to the bit** (but
@@ -32,7 +32,7 @@ Its one promise: **a live forecast is the backtest's record of the same pipeline
 differ. Never give the live path its own predict, plan, mask or list rule. `tests/test_simulated_week.py` checks it end to end over
 a week; `tests/pipelines/test_forecast_issue.py` per list kind, refit and engine.
 
-## The decisions (step 8 spec, "Decisions"), as invariants
+## The decisions, as invariants
 
 2. **A revision means something changed, and "unchanged" means identical in full** (Dawid, 2026-11-17). A call whose records
    equal the latest committed revision's, every field of every model's and ensemble's records but the live keys, writes no
@@ -83,10 +83,13 @@ a week; `tests/pipelines/test_forecast_issue.py` per list kind, refit and engine
   week's instrumented `_predict_fitted` counts every row it sees).
 - **Stored anchors and predictor functions** (fixed in 8l): a refit planned before a late input was out stores only the list
   without it. Units the exact anchor lacks are fitted inline at the anchor under `fit_missing="previous"` (the default) and
-  `"fit"`; `"skip"`, and an older anchor standing in, leave them as `no_stored_fit` skips. Fitted now, they are held to decision 5
+  `"fit"`; `"skip"`, and an older anchor standing in, leave them as `no_stored_fit` skips. Fitted now, they are held to 5 above
   (`FitTooEarlyError` aborts the call under "previous"), keep their `anchor_notes`, and add `inline_rows_sha256` (their
   `unit_rows_hash`es) to the anchor's identity in `fits.json`, beside the stored fit's sha256: provenance of every fit served. Before the fix, every last revision
   of a day whose function switches on EXAA lost its first rung.
+- **What the status leaves out** is in `ForecastResult.notes`: no usable stored fit, or the products of the hour skipped on a spring
+  issue day (the status stays `ok`). Without a `save_dir`, "previous" fits inline. A `ValueError` from a stored or inline fit's predict is
+  that key's `fit_error` skip.
 - **The refresh range** (`data_span`): from the oldest row a fit of the day reads (an older stored fit's `previous_cap` included),
   less the horizon, the transformers' summed `lookback_days()` and 31 days, to the last target day. The week's is 125 days.
 - **Input-quality days** (`monitor`, `quality.json`) count missing or imputed cells (an imputed one is both: `missing` and

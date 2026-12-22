@@ -55,7 +55,7 @@ def test_forecast_ignores_prices_dated_on_or_after_the_issue_day(make_model, run
     """Current information set: training targets end at D-1, so prices from D onward must not matter.
 
     If this fails after an intentional change of the boundary (e.g. using day D's auction result),
-    update the test together with the documentation of the boundary in .claude/rules/models.md.
+    update the test together with the documentation of the boundary in .claude/rules/information-set.md.
     """
     df = make_market_data(noise=5.0, seed=7)
     predictors = PREDICTORS + ["price_d-1"]
