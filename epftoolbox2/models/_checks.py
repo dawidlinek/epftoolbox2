@@ -102,8 +102,7 @@ class CheckGate:
             return
         found = self.checks.failures(predictions, self.planned(self._run_date(day), horizon))
         if not found:
-            for record in held:
-                sink.save(record)
+            state.save(held, sink)  # a prediction that isn't finite (with `finite=False`) is a skip all the same
             return
         outcome = f"{CHECK_FAILED}: {failure_detail(found)}"
         run_date = self._run_date(day)

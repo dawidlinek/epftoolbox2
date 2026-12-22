@@ -136,6 +136,10 @@ SKIP_NOT_PUBLISHED = "not_published"
 # A model with `normalise_by` whose issue row's scale is zero or negative: nothing to multiply the forecast by
 # (`models._row_target`); a missing one is `missing_test_predictors`.
 SKIP_NON_POSITIVE_SCALE = "non_positive_scale"
+# A fit whose forecast is no finite number (NaN or an infinity: a diverged fit, an overflow mapping a forecast back, the mean
+# of members +inf and -inf, `member_mean`), from finite inputs. Decided in the parent when the record comes back
+# (`non_finite_tasks`), so every model's path, the engine's and a stored fit's alike, counts it as no forecast.
+SKIP_NON_FINITE_FORECAST = "non_finite_forecast"
 
 # In `PredictorPlan.day_lists`, next to list ids: a day no matching forecast of that (period, horizon) reads, and a day
 # the function returned a list on that no forecast uses, which matches nothing.
@@ -874,6 +878,35 @@ def _fit_member(
     if row_target is not None:
         return scaled_back(row_target, scaler.inverse(float(pred)), issue_scale, offset), coefs, extra, None
     return scaler.inverse(float(pred)), coefs, extra, None
+
+
+def non_finite_outcome(record: Dict) -> Optional[str]:
+    """The skip outcome of a forecast record whose prediction is no finite number (`"non_finite_forecast: prediction nan"`),
+    or None for one that is."""
+    prediction = record.get("prediction")
+    try:
+        if math.isfinite(float(prediction)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return f"{SKIP_NON_FINITE_FORECAST}: prediction {prediction}"
+
+
+def non_finite_tasks(
+    records: List[Dict], first_day: datetime.date
+) -> Tuple[List[Dict], List[Tuple[Tuple[int, int, int], str]]]:
+    """`records` split into the forecasts and, for those whose prediction is no finite number, their tasks `(period, horizon,
+    day)` (the day counted from `first_day`, the run's first) with their skip outcome (`non_finite_outcome`): such a record is
+    no forecast, and is counted and written as a skip record in its place."""
+    kept, skipped = [], []
+    for record in records:
+        outcome = non_finite_outcome(record)
+        if outcome is None:
+            kept.append(record)
+            continue
+        day = (datetime.date.fromisoformat(record["run_date"]) - first_day).days
+        skipped.append(((int(record["hour"]), int(record["horizon"]), day), outcome))
+    return kept, skipped
 
 
 def member_mean(values: Any) -> float:

@@ -110,6 +110,7 @@ from ._worker import (
     issue_row,
     matching_digest,
     matching_rows,
+    non_finite_tasks,
     pool_native_threads,
     skip_record,
     training_row_days,
@@ -488,6 +489,17 @@ class _RunState:
                 sink.overrule(self.skip_record(task, outcome))
             else:
                 sink.save_skip(self.skip_record(task, outcome))
+
+    def save(self, records: List[Dict], sink: _Sink) -> None:
+        """Write forecast records through `sink`; one whose prediction is no finite number (NaN or an infinity) is no forecast,
+        counted and written as a `non_finite_forecast` skip record in its place (`_worker.non_finite_tasks`), so `produced`,
+        `forecast_counts()` and every comparison on common keys see it, and a resume retries it."""
+        kept, non_finite = non_finite_tasks(records, self.first_day)
+        for record in kept:
+            sink.save(record)
+        for (hour, hz, day), outcome in non_finite:
+            where = f"period {hour}, horizon {hz}, run date {self.first_day + datetime.timedelta(days=day)}"
+            self.skip((hour, hz, day), outcome, f"{where}: {outcome.partition(': ')[2]}", sink)
 
     def close(self) -> None:
         """Let go of the store, and with it the results file's lock."""
@@ -1859,8 +1871,7 @@ class BaseModel(ABC):
         if state.check_gate is not None:
             state.check_gate.collect(state, results, skipped, sink)
             return
-        for result in results:
-            sink.save(result)
+        state.save(results, sink)
         for (hour, hz, day), outcome in skipped:
             detail = outcome.partition(": ")[2]
             where = f"period {hour}, horizon {hz}, run date {state.first_day + datetime.timedelta(days=day)}"

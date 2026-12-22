@@ -2992,6 +2992,17 @@ def _compare_forecasts(
     return changed, max(diffs.values(), default=0.0), sorted(original.keys() ^ other.keys())
 
 
+def _control_moves(
+    original: Dict[Tuple[int, int], float], other: Dict[Tuple[int, int], float], atol: float
+) -> Tuple[List[Tuple[int, int]], float]:
+    """`_compare_forecasts` for a positive control: the forecasts that moved, and the largest move of those in both runs. A
+    forecast made in one run alone moved too: the perturbation decided whether it exists, which the probe reports as a change
+    (`ProbeResult.missing`). The control's noise can overflow a forecast mapped back (`sinh` of a VST target), and a forecast
+    that isn't finite is a `non_finite_forecast` skip, no record."""
+    changed, largest, only_one = _compare_forecasts(original, other, atol)
+    return sorted({*changed, *only_one}), largest
+
+
 @dataclass
 class ControlResult:
     """Outcome of `positive_control`: forecasts that moved when the freshest known values were perturbed."""
@@ -3111,7 +3122,7 @@ def positive_control(
     zeros_after: set = set()
     original, *_ = _issue_day_forecasts(model, base, *common, zeros=zeros_before)
     other, *_ = _issue_day_forecasts(model, perturbed, *common, zeros=zeros_after)
-    moved, max_abs_change, _ = _compare_forecasts(original, other, atol)
+    moved, max_abs_change = _control_moves(original, other, atol)
     exempt = (zeros_before & zeros_after) - set(moved)
     return ControlResult(
         run_day=run_day,
@@ -3164,7 +3175,7 @@ def _history_control(
         if not found.get(name):
             continue  # nothing fresh to perturb: no evidence either way
         other, *_ = _issue_day_forecasts(model, perturbed, *common)
-        changed, change, _ = _compare_forecasts(original, other, atol)
+        changed, change = _control_moves(original, other, atol)
         moved.update(changed)
         both &= set(other)
         largest = max(largest, change)

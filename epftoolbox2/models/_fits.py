@@ -1741,6 +1741,7 @@ def serve(
         block_records,
         block_units,
         issue_row,
+        non_finite_tasks,
         skip_record,
         task_place,
     )
@@ -1914,6 +1915,8 @@ def serve(
                 if place in older:
                     record["refit_anchor"] = older[place]
 
+    results, non_finite = non_finite_tasks(results, first_day)  # no forecast, as in a backtest (`_RunState.save`)
+    skipped.extend(non_finite)
     block = model._refit_block
     for task in [task for task in plan.tasks if task not in set(plan.pending)]:
         row = issue_row(inputs.hour_arrays[task[0]]["days"], cfg["offset"] + task[2])
