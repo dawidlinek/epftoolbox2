@@ -19,7 +19,7 @@ import pytest
 
 import epftoolbox2.results.manifest as manifest_module
 from epftoolbox2.exporters import CsvExporter
-from epftoolbox2.models import ModelCard, OLSModel, ResidualModel
+from epftoolbox2.models import ModelCard, OLSModel, PooledModel, ResidualModel
 from epftoolbox2.pipelines import ModelPipeline
 
 A = {"package_version": "2.3.0", "git_sha": "a" * 40}
@@ -187,6 +187,25 @@ def test_a_run_that_adds_no_forecast_leaves_the_manifest_naming_the_release_that
     with pytest.warns(UserWarning, match="the forecasts it adds needn't agree"):
         run(gap, tmp_path / "gap", B, monkeypatch=monkeypatch)
     assert versions(tmp_path / "gap") == ("2.4.0", B["git_sha"], [A, B])
+
+
+def test_a_pooled_model_s_zones_are_judged_as_a_plain_model_is(frame, tmp_path, monkeypatch):
+    """A pooled run prepares each zone twice, first to see that every zone resumes: that first look lists no release."""
+
+    def pooled(version, expected):
+        monkeypatch.setattr(manifest_module, "_package_version", lambda: version["package_version"])
+        monkeypatch.setattr(manifest_module, "_git_sha", lambda: version["git_sha"])
+        pipeline = ModelPipeline().add_model(PooledModel(model(), name="m"))
+        frames = {"PL": frame, "DE": frame * 1.1}
+        pipeline.run(frames, "2023-03-20", "2023-03-23", horizon=1, save_dir=tmp_path)
+        assert {zone: versions(tmp_path / zone) for zone in frames} == expected
+
+    first = ("2.3.0", A["git_sha"], None)
+    quietly(lambda: pooled(A, {"PL": first, "DE": first}))
+    quietly(lambda: pooled(B, {"PL": first, "DE": first}))
+    cut_short(tmp_path / "PL")
+    with pytest.warns(UserWarning, match="the forecasts it adds needn't agree"):
+        pooled(B, {"PL": ("2.4.0", B["git_sha"], [A, B]), "DE": first})
 
 
 class DiesHalfway(OLSModel):
