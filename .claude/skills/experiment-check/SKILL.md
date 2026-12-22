@@ -17,12 +17,12 @@ The unit tests and `tests/test_golden_metrics.py` use small synthetic data. This
 
 ```bash
 git worktree add ../epftoolbox2-baseline main   # or whichever commit to compare against
-(cd ../epftoolbox2-baseline && uv run python "$PWD/.claude/skills/experiment-check/scripts/snapshot.py" /abs/path/workflow.yaml --out /abs/path/runs/baseline)
+uv run --directory ../epftoolbox2-baseline python "$PWD/.claude/skills/experiment-check/scripts/snapshot.py" /abs/path/workflow.yaml --out /abs/path/runs/baseline
 uv run python .claude/skills/experiment-check/scripts/snapshot.py /abs/path/workflow.yaml --out /abs/path/runs/candidate
 ```
 
 Two things to know:
-- `$PWD` expands before the `cd`, so the baseline runs this checkout's script against the worktree's environment. The script imports `epftoolbox2` from whichever project it runs in.
+- `$PWD` is this checkout, so the baseline runs this checkout's script against the worktree's environment. The script imports `epftoolbox2` from whichever project it runs in.
 - `snapshot.json` records which `epftoolbox2` file ran and at which commit. Check both before trusting a comparison.
 
 Pipeline paths inside the workflow YAML resolve relative to the YAML, so both runs share the same pipeline files. `--model-index N` runs a single model.
