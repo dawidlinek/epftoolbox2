@@ -70,8 +70,11 @@ validators:                 # run on the final (post-transformer) frame
     min_coverage: 1.0
 ```
 
-`DataPipeline.load()` raises `ValueError` on an unknown top-level key (e.g. a typo'd `timezon:`), and on an
-unregistered `class` name.
+`DataPipeline.load()` raises `ValueError` on an unknown top-level key (e.g. a typo'd `timezon:`), naming the closest one, on an
+unregistered `class` name and on an empty file. A null section (`validators:` with nothing under it) is an empty one.
+
+The `data_pipeline` section of a [Workflow YAML](/epftoolbox2/workflow/overview/#inline-component-overrides) takes the same keys inline,
+with the same meaning.
 
 ## Timezone
 

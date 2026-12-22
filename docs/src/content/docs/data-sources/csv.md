@@ -38,7 +38,7 @@ df = source.fetch(
 | `separator` | str | No | `","` | CSV separator |
 | `timezone` | str | No | `"UTC"` | Time zone of **naive** timestamps. Ignored for timestamps with a UTC offset |
 
-A relative `file_path` is resolved from the working directory.
+A relative `file_path` is resolved from the working directory, or in YAML (a pipeline file or a `Workflow`'s inline source) from that file's directory.
 
 ---
 

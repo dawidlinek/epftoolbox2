@@ -139,7 +139,9 @@ The combined source output (before transformers) is stored in one file:
 | `"data.parquet"` | Parquet |
 | An existing directory, a path ending in `/`, or a new path without a file suffix | `data_<hash>.parquet` inside that directory, one file per configuration |
 
-`$VAR`, `${VAR}` and `~` are expanded. A variable that is not set raises an error before anything is downloaded.
+`$VAR`, `${VAR}` and `~` are expanded. A variable that is not set raises an error before anything is downloaded. A relative path given to
+`run()` is relative to the working directory; in a [Workflow YAML](/epftoolbox2/workflow/overview/) (`cache` or `cache_path`), to the
+YAML's directory.
 
 Next to the file, `<file>.meta.json` records a fingerprint of the sources (class, parameters without `api_key`,
 cache config, size and modification time of input files such as `CsvSource.file_path`), the requested start and

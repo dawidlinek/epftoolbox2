@@ -9,9 +9,9 @@ Exports detailed prediction results to a wide-format CSV file. Each row represen
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `path` | str | Required | Output CSV file path |
+| `path` | str | Required | Output CSV file path. Relative to the working directory, or in YAML (a pipeline file or a `Workflow`'s inline exporter) to that file |
 | `extra_columns` | List[str] | `[]` | Columns from the source dataset to include |
-| `summary_path` | str | `None` | Also write `report.summary()` to this CSV file: one row per model with its number of forecasts (`forecasts`) and every evaluator's columns |
+| `summary_path` | str | `None` | Also write `report.summary()` to this CSV file: one row per model with its number of forecasts (`forecasts`) and every evaluator's columns. A relative path is read as `path`'s |
 
 ## Basic Usage
 

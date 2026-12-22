@@ -394,8 +394,9 @@ class Workflow:
 
 `model_pipeline.engine: on` (or `off`, `check`) in a workflow YAML overrides the engine of the pipeline it loads, as `availability` does; without it the pipeline's own, the default when its file has none.
 
-`Workflow.run()` always sets `OMP_NUM_THREADS=1` and `PYTHON_GIL=0` in the environment before starting workers. The GIL setting reaches only workers that start as new interpreters (Windows); to run the main process and its forked workers with the GIL off, start Python with `PYTHON_GIL=0` set.
-Pipeline paths are resolved relative to the workflow YAML's directory. `$VAR` in paths is expanded at runtime.
+`Workflow.run()` always sets `OMP_NUM_THREADS=1` in the environment before starting workers, and `PYTHON_GIL=0` on a free-threaded build (a standard one of 3.13+ doesn't start with it). The GIL setting reaches only workers that start as new interpreters (Windows); to run the main process and its forked workers with the GIL off, start a free-threaded Python with `PYTHON_GIL=0` set.
+Every relative path in the YAML (pipeline files, `save_dir`, a cache path, inline sources' and exporters' files) is resolved from the workflow YAML's directory. `$VAR` and `~` in paths are expanded at runtime.
+`Workflow.load`, `DataPipeline.load` and `ModelPipeline.load` raise `ValueError` on a key they don't read, naming the closest one, and on an empty file; a null section is an empty one.
 
 ---
 
