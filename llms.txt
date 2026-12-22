@@ -15,7 +15,7 @@ Rules to know before using the library:
 - **Verifying leaks.** The check reads names. `pipeline.verify(df, test_start, test_end)` or `epf verify` tests the boundary empirically at every level, and only status `ok` passes (`leak` and `inconclusive` don't). `pipeline.explain(df, model=..., test=(start, end), horizon=1, hour=12)` shows what each predictor holds relative to the target day.
 - **Rules over time and vintages.** A list of rules with disjoint `.during(valid_from=, valid_until=)` periods is a lag that changed; a value no rule holds for is never known. A rule's `vintage` class (`latest_revision`, `snapshot`, ...) moves no number; `report.vintages()` lists it, and comparing models that read one series with different classes warns.
 - **Stored forecasts as inputs.** `ForecastSource` returns another pipeline's stored forecasts as a column, known from that pipeline's issue time. Outside a `Workflow` pass `information_set.with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])`, or the column has no rule.
-- **Archives.** `ArchiveSource` replays a `SnapshotArchive` as each delivery day's newest fetch by `known_at` on the day `days_before` before it; its columns are prefixed `archive_`.
+- **Archives.** `ArchiveSource` replays a `SnapshotArchive` as each delivery day's newest fetch by `known_at` on the day `days_before` before it; its columns are prefixed `archive_`. A recording stores whole answers only: a source that failed or ran out of its `budget` is a catalog line without a frame, which a replay skips.
 - **Leak-free inputs.** Realised values such as `load_actual` and `generation_*` are known only as `_d-1` or older, and a rolling window of them (`RollingStatsTransformer`) only with `lag_days=1`. `load_forecast` is usable unshifted or as `_d+1`; `_d+2` and later are look-ahead. The source pages list the safe shifts of every column.
 - **Open-Meteo.** `{variable}_d+i` is the forecast for the same local hour on D+i from runs initialised at or before D at `run`:00 UTC (`run` defaults to `"00"` and is a UTC hour, not a local issue time). `api="previous_runs"` (default) caps `horizon` at 6 (`jma_seamless`, `gfs_seamless`, `ecmwf_ifs025`, `ecmwf_ifs`) or 5 (other models); `d+7` needs `api="single_runs"` (horizon 1 to 14). `horizon=None` picks the largest value without look-ahead. A zone is required.
 - **Data cache.** `pipeline.run(start, end, cache=True)` keeps one cache per source under `.cache/sources/`, keyed by `get_cache_config()`. The last two days before now are never recorded as cached, and a cached range is never revised: clear the cache to pick up provider revisions. `cache="file.parquet"` stores the whole output in one file.
@@ -124,7 +124,7 @@ Rules to know before using the library:
 
 - [Monitoring](docs/src/content/docs/operations/monitoring.mdx): `ModelPipeline.monitor(data, save_dir)`: skill, level and shape on a live directory, revision policies, rungs and alerts
 - [Live Forecasts](docs/src/content/docs/operations/live.mdx): `ModelPipeline.forecast(...)` into a live directory: lock, waits, fits, checks, revisions, statuses, exit codes and a worked week
-- [Snapshot Archives](docs/src/content/docs/operations/snapshots.mdx): `SnapshotArchive(path).record(data_pipeline)` on your own schedule, `first_seen()` and `rewrites()`
+- [Snapshot Archives](docs/src/content/docs/operations/snapshots.mdx): `SnapshotArchive(path).record(data_pipeline)` on your own schedule, within a `budget`, `first_seen()` and `rewrites()`
 
 ## Models
 

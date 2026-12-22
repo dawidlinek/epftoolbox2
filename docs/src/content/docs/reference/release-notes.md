@@ -370,7 +370,8 @@ an issue day it didn't sample.
   [--refresh never] [--dry-run] [--as-of ...]` issues one day into a live directory and exits with its status (0 ok, 10 fallback,
   20 skipped, 30 late, 75 busy, 1 error, 2 usage); `epf refit --if-due`, `epf mark-delivered --issue D --revision N --receipt r.json`,
   `epf status`, `epf monitor --windows 7,30,90 [--alert alerts.yaml]` (exit 3 when an alert fires) and
-  `epf snapshot data.yaml --archive archive/` (exit 0, 4 with a warning, 1 on a failed fetch) go with it. A workflow YAML takes a
+  `epf snapshot data.yaml --archive archive/ [--budget 10min] [--deadline 11:55] [--timeout 30s] [--retries 2]` (exit 0, 4 with a
+  warning, 1 when a source failed or ran out of time) go with it. A workflow YAML takes a
   top-level `live:` section (`save_dir`, `deadline`, `wait_for`, `poll`, `budget`, `timeout`, `retries`, `on_failure`, `checks`,
   `grace`, `fit_missing`, `deliver`, `export`; the checks before export are the pipeline's, `live.checks` is refused) and may leave out `data_pipeline.start` and `end` (`Workflow(data_start=None, data_end=None, live=...)`:
   a live call computes the range from the models). `Workflow.forecast`, `export_result`, `refit`, `mark_delivered`, `status` and
@@ -517,8 +518,10 @@ an issue day it didn't sample.
   vintage="snapshot")`, which `with_source_rules` puts before every other rule (one naming its columns raises, a pattern matching one warns;
   a name with a built-in rule of the live API warns when read). A fetch with no rows or fewer columns exits `EXIT_WARNING` (4).
   `record_snapshot()`
-  records a pipeline YAML for a scheduled job; `record`'s `budget`, `deadline`, `timeout` and `retries` aren't wired to the refresh budget
-  yet and raise. Nothing that doesn't read an archive moves. See
+  records a pipeline YAML for a scheduled job. Both take `budget`, `deadline`, `timeout` and `retries`, as `DataPipeline.run` does. Only an
+  answer that came whole is stored: a source that failed, ran out of the time (`timeout`) or got none of it (`skipped`) is a catalog line
+  with its `error`, `requests` and `retries` and no frame, the recording exits 1, and a replay reads the source's newest whole fetch before
+  it, as if that recording had never run. Nothing that doesn't read an archive moves. See
   [Snapshot Archives](/epftoolbox2/operations/snapshots/) and [ArchiveSource](/epftoolbox2/data-sources/archive/).
 - **Checks before export: `ModelPipeline(checks=ForecastChecks(...))`.** Each model's forecasts of a target day are checked before
   anything uses them: `periods` (every period the clock gives the day: 23, 24 or 24 hours, 92, 96 or 96 quarter-hours, the autumn

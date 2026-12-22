@@ -57,6 +57,9 @@ from **the newest fetch that had returned by `known_at` on d − `days_before`**
   older one that did is used.
 - Where that fetch has no value (NaN, or no row), the cell is missing, even if an older fetch had a value: it is what a refresh at
   that time saw. Days before the archive's first fetch have no values.
+- A recording that has no frame of the source (a `failed`, `timeout` or `skipped` line in the catalog, see
+  [Recording within a budget](/epftoolbox2/operations/snapshots/#recording-within-a-budget)) is no fetch: the newest one before it
+  is read, as if that recording had never run.
 - The cut-off is a wall-clock time of `timezone`. A time the clocks repeat (02:30 on the day they go back) is read at its second
   occurrence, one they skip (02:30 on the day they go forward) at the switch, as the information set reads a publication time.
   A 25-hour day has its 25 hours, each from the same fetch.
@@ -66,7 +69,7 @@ With recordings every day at 09:00, 10:30, 11:30 and 12:30, and a load forecast 
 | `known_at`, `days_before` | Delivery day d is read from | It holds |
 |---|---|---|
 | `"11:45"`, `1` | the 11:30 fetch on d − 1 | the forecast with its revisions up to about 11:30 |
-| `"11:45"`, `1`, the 11:30 run missed | the 10:30 fetch on d − 1 | the first publication, without the 11:05 revision |
+| `"11:45"`, `1`, the 11:30 run missed, failed or out of time | the 10:30 fetch on d − 1 | the first publication, without the 11:05 revision |
 | `"10:15"`, `1` | the 09:00 fetch on d − 1 | nothing: not yet published |
 | `"12:00"`, `-1` | the 11:30 fetch on d + 1 | the forecast as revised by then; for an actual, d's values as reported by then |
 

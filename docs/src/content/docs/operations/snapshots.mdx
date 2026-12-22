@@ -40,21 +40,65 @@ One call of `record(data_pipeline, days_back=3, days_ahead=2)`:
 - **stores each frame as returned**, its index in UTC and its `attrs` dropped, in `<source key>/<fetched_at>.parquet`, then
   appends its catalog line. The file is written in full (fsync, then renamed into place) before its line, so a line never names a
   part of a file, and a crash leaves at most a file without a line, which nothing reads;
-- **skips** a source without a cache config (a CSV file, another pipeline's stored forecasts): there is nothing to download. A
-  source whose fetch raises, whose frame holds a secret or the same instant twice (refused: no one value of such a cell could be
-  read back), or whose file or line can't be written (a full disk, a config with NaN in it) gets a `failed` line with the error,
-  and the other sources still run;
+- **leaves out** a source without a cache config (a CSV file, another pipeline's stored forecasts): there is nothing to
+  download, so it gets no catalog line, and the result names it with status `local`. A source whose fetch raises, whose frame
+  holds a secret or the same instant twice (refused: no one value of such a cell could be read back), or whose file or line can't
+  be written (a full disk, a config with NaN in it) gets a `failed` line with the error, and the other sources still run;
 - **warns** about a fetch that returned no rows (an outage answered as "no data": a replay then reads every day of its range as
   missing) and about one with fewer columns than that source's newest fetch with rows. Both are written, with `warnings` on
   their line.
 
-`record` returns a `RecordResult`: `lines` (each source's line, in the pipeline's order), `ok`, `failed`, `skipped`, `warned`,
-`summary()` and `exit_code`, for the scheduler to alert on: 1 when a fetch failed, else `EXIT_WARNING` (4) when one was written
+`record` returns a `RecordResult`: `lines` (each source's line, in the pipeline's order), `ok`, `failed` (every source this
+recording has no frame of, whatever the reason), `skipped` (those of them that got no time), `local`, `warned`, `summary()` and
+`exit_code`, for the scheduler to alert on: 1 when any source is in `failed`, else `EXIT_WARNING` (4) when a fetch was written
 with warnings, else 0. The transformers and validators of the pipeline don't
 run: the archive holds what the sources returned, before anything was made of it.
 
-`record` also takes `budget`, `deadline`, `timeout` and `retries`, the refresh budget of `DataPipeline.run` that is still to come
-(step 8b). Until it lands, setting any of them raises `NotImplementedError`, and each source retries as it always does.
+### Recording within a budget
+
+A source that is down can hold a recording for many minutes, into the next one. `budget`, `deadline`, `timeout` and `retries`
+bound it. They are the arguments of `DataPipeline.run`, with the same meaning and checks
+([Refresh with a budget](/epftoolbox2/data-pipeline/caching/#refresh-with-a-budget)): seconds from now, an instant (`"11:55"` is
+today in the pipeline's `timezone`), each request's timeout and how often it is asked again.
+
+```python
+from epftoolbox2.data.archive import SnapshotArchive
+from epftoolbox2.pipelines import DataPipeline
+
+data = DataPipeline.load("data_pipeline.yaml")
+result = SnapshotArchive("archive/be").record(data, budget=600, timeout=30, retries=2)
+for line in result.failed:
+    print(line["source"], line["status"], line["error"])
+```
+
+An archive is read later as what was known at a time, so **only an answer that came whole is stored**. Every other source gets a
+catalog line without a frame, with the reason in `error`:
+
+| `status` | What happened to the source | Its frame |
+|---|---|---|
+| `ok` | Its whole answer came, or it needed no request (a calendar) | stored |
+| `failed` | Its fetch raised: a refused request, retries that ran out with time left. Or its frame or line couldn't be written | none |
+| `timeout` | It ran out of `budget` or `deadline` after sending requests | none: the part of its answer that had come is dropped |
+| `skipped` | The time had run out before its first request | none |
+
+- **A replay takes such a line for no fetch.** [`ArchiveSource`](/epftoolbox2/data-sources/archive/) reads the source's newest
+  `ok` fetch by the stated time, and `first_seen` and `rewrites` read `ok` fetches only, all as if that recording had never run
+  for the source. Storing a part, or an empty frame, would do harm: an `ok` fetch without a value for a cell makes the cell
+  missing in the replay, also where an earlier fetch had it. A value the dropped answer held is first seen at the next `ok`
+  fetch.
+- **Nothing stands in for a download.** There is no `on_failure` here: a cached or an older value is never stored as this
+  recording's.
+- **An answer that came whole is stored, also when it came after the deadline**: a request's timeout doesn't bound every slow
+  answer. `fetched_at` says when it was in hand, and a replay goes by that.
+- The sources are asked in the pipeline's order, each within what is left, and one whose next wait doesn't fit gives up at once
+  and leaves the rest of the time to the next ones. A source that hangs until the end leaves none, so put the source that
+  matters most first, bound each request with `timeout` and `retries`, or give a slow source a recording of its own.
+- The time bounds the downloads, not the writing: every source gets its line, and the wait for `catalog.lock` is as without a
+  budget (a recording holds the lock only while it writes).
+
+`timeout` and `retries` alone set no limit on the whole: a source that runs out of retries is `failed`. Keep `budget` below the
+time between two recordings, and below a batch job's time limit: a job that is killed leaves no line for the sources it hadn't
+reached.
 
 ### Source keys
 
@@ -76,16 +120,25 @@ reached the catalog whole before an error (an fsync that failed) stays the only 
 {"format": 1, "source": "EntsoeSource-3f2a9c41d07e5b18", "class": "epftoolbox2.data.sources.entsoe.EntsoeSource",
  "status": "ok", "started_at": "2026-10-24T07:00:00+00:00", "fetched_at": "2026-10-24T07:00:03+00:00",
  "start": "2026-10-20T22:00:00+00:00", "end": "2026-10-26T23:00:00+00:00", "day_zone": "Europe/Brussels",
- "rows": 145, "columns": ["load_forecast"], "file": "EntsoeSource-3f2a9c41d07e5b18/20261024T070003000000Z.parquet",
+ "requests": 3, "retries": 0, "rows": 145, "columns": ["load_forecast"], "file": "EntsoeSource-3f2a9c41d07e5b18/20261024T070003000000Z.parquet",
  "sha256": "…", "settled_until": null,
  "config": {"source_type": "entsoe", "area_code": "10YBE----------2", "types": ["load"], "prefer_15min": false,
             "schema_version": 3, "daily_zone": "Europe/Brussels"}, "epftoolbox2": "2.3.0"}
 ```
 
 `fetched_at` is the instant the answer was in hand, on the library's clock (`epftoolbox2.clock`), so a value counts as seen only
-from when it was. `started_at` is when the request began; `start` and `end` the range asked for. A `failed` line has `error`
-instead of `rows`, `file` and `sha256`, and its `config` only when that can be written. Every reader checks a file's bytes
-against its `sha256`. `warnings` lists what an ok fetch asks a look for.
+from when it was. `started_at` is when the request began; `start` and `end` the range asked for; `requests` and `retries` the HTTP
+requests the source sent and how many of them asked again. A `failed`, `timeout` or `skipped` line has `error` instead of
+`rows`, `file` and `sha256`, its `config` only when that can be written, and in `fetched_at` the instant the source gave up. Every
+reader checks a file's bytes against its `sha256`. `warnings` lists what an ok fetch asks a look for. To see what the archive
+lacks and why:
+
+```python
+from epftoolbox2.data.archive import SnapshotArchive
+
+catalog = SnapshotArchive("archive/be").catalog()
+print(catalog.loc[catalog["status"] != "ok", ["source", "status", "fetched_at", "requests", "error"]])
+```
 
 <Aside type="caution" title="Secrets">
 Nothing secret is written. A source's cache config never holds its API key, and any entry whose name says secret is dropped from
@@ -122,7 +175,8 @@ changes = archive.rewrites("load_forecast")
   `read(fetch)` give the fetches and their frames.
 
 A first-seen time is as sharp as the schedule: with a recording every 15 minutes a value first seen at 10:15 was published
-between 10:00 and 10:15.
+between 10:00 and 10:15. That holds from one `ok` fetch of the source to its next: where the 10:00 line is `failed`, `timeout` or
+`skipped`, the value was published between the 09:45 fetch and 10:15.
 
 ## Replaying
 
@@ -138,7 +192,7 @@ Write the job as a short script that the scheduler runs. `record_snapshot(config
 # snapshot.py
 from epftoolbox2.data.archive import record_snapshot
 
-result = record_snapshot("/srv/epf/data_pipeline.yaml", "/srv/epf/archive/be", days_back=3, days_ahead=2)
+result = record_snapshot("/srv/epf/data_pipeline.yaml", "/srv/epf/archive/be", days_back=3, days_ahead=2, budget=600)
 print(result.summary())
 raise SystemExit(result.exit_code)
 ```
@@ -148,7 +202,7 @@ about (an auction's result, a TSO's day-ahead forecast, the gate). Every 15 minu
 the six default days is a few kB to a few tens of kB (four 15-minute columns: about 23 kB), so every 15 minutes is about 2 MB
 a day per source.
 
-The `epf snapshot data_pipeline.yaml --archive archive/be` command calls the same function (`--days-back` and `--days-ahead` as above, a workflow YAML works too) and exits with `result.exit_code`.
+The `epf snapshot data_pipeline.yaml --archive archive/be --budget 10min` command calls the same function (`--days-back`, `--days-ahead`, `--budget`, `--deadline`, `--timeout` and `--retries` as above, a workflow YAML works too) and exits with `result.exit_code`. A workflow's `live:` section holds a forecast's budget; a recording doesn't read it.
 
 ### cron
 
@@ -204,7 +258,7 @@ Where a cluster offers `scrontab` (SLURM 20.11 and later), it runs the job as a 
 
 ```bash
 # scrontab -e
-#SCRON --time=00:10:00
+#SCRON --time=00:12:00
 #SCRON --cpus-per-task=1
 #SCRON --mem=1G
 */15 * * * * set -a; . "$HOME/.config/epf/env"; set +a; /path/to/venv/bin/python /path/to/snapshot.py
@@ -216,7 +270,7 @@ is SLURM's copy of the script, so name the file itself):
 ```bash
 #!/bin/bash
 # /path/to/snapshot.sbatch
-#SBATCH --time=00:10:00
+#SBATCH --time=00:12:00
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=1G
 sbatch --begin=now+15minutes /path/to/snapshot.sbatch
@@ -224,7 +278,8 @@ set -a; . "$HOME/.config/epf/env"; set +a
 /path/to/venv/bin/python /path/to/snapshot.py
 ```
 
-Both need network access from the compute nodes and an account that allows long chains of small jobs; ask the site first.
+The time limit is above the script's `budget` of 10 minutes, so a slow morning ends in `timeout` and `skipped` lines, not in a
+killed job. Both need network access from the compute nodes and an account that allows long chains of small jobs; ask the site first.
 
 ## What It Doesn't Do
 

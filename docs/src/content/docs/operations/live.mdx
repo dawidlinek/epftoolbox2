@@ -306,7 +306,7 @@ system may not honour across hosts (the lock then warns). For the pipeline above
 | 11:20 | `epf forecast experiment.yaml --issue today --wait-for price_exaa_d+1=11:40` | the revision with every input; `unchanged` when nothing moved |
 | after your delivery | `epf mark-delivered experiment.yaml --issue today --revision N --receipt receipt.json` | the delivered record |
 | evening | `epf monitor experiment.yaml --windows 7,30,90 --alert alerts.yaml` | exit 3 when an alert fires |
-| every 15 min | `epf snapshot data_pipeline.yaml --archive archive/` | what each source answered, for honest backtests later ([Snapshot Archives](/epftoolbox2/operations/snapshots/)) |
+| every 15 min | `epf snapshot data_pipeline.yaml --archive archive/ --budget 10min` | what each source answered, for honest backtests later ([Snapshot Archives](/epftoolbox2/operations/snapshots/)) |
 
 Act on the exit codes: 0 and 10 are a delivery, 20 a partial one, 30 too late, 75 try again later, 1 a look at the call line
 (`epf status experiment.yaml --issue today`). The cron and systemd examples on the

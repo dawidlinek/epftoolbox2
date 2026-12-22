@@ -307,7 +307,7 @@ epf snapshot data_pipeline.yaml --archive archive/de
 | `epf mark-delivered` | `0` recorded; `1` an unknown or uncommitted revision, a missing receipt, no live directory, another call holding the lock |
 | `epf status` | `0` it read the directory; `1` it could not (no live directory yet) |
 | `epf monitor` | `0`, or `3` when an alert fires; `1` on an error |
-| `epf snapshot` | `0`; `4` when a fetch was written with a warning (no rows, fewer columns than before); `1` when a fetch failed |
+| `epf snapshot` | `0`; `4` when a fetch was written with a warning (no rows, fewer columns than before); `1` when a source has no download in this recording (it failed, ran out of the budget or got none of it), or on an error |
 
 **`epf forecast`** issues one day into `live.save_dir` ([Live Forecasts](/epftoolbox2/operations/live/)) and writes `live.export` (`path` with `{issue}` filled in, `format`, `grid`), relative to the YAML, for a call that has forecasts (not `busy`, `late` or a `--dry-run`). The status line is printed first; if the export then fails, its error is printed and the exit code is `1`, the revision stays committed, and `--ensure` (or any call that writes no new revision) writes the missing file from the committed revision's records. An export file that exists is left alone by those calls.
 
@@ -330,6 +330,21 @@ epf snapshot data_pipeline.yaml --archive archive/de
 **`epf monitor`** scores the live directory against what happened ([Monitoring](/epftoolbox2/operations/monitoring/)): it reads the actuals from the workflow's data pipeline for the days the directory has revisions for, cuts each issue day's revisions at `live.deadline` (the deadline each commit recorded when there is none), and passes the workflow's `issue_days`. `--windows 7,30,90` are numbers of issue days. `--alert alerts.yaml` is a YAML list of rules; one that fires prints `ALERT ...` and the exit code is `3`.
 
 **`epf snapshot`** takes no `--as-of` (exit 2): an archive records what the sources answer now, and a fake time would stamp today's values as a past vintage. It records every source's raw download of a DataPipeline (or a workflow's `data_pipeline`) YAML into an [archive](/epftoolbox2/operations/snapshots/): `--days-back N` and `--days-ahead N` (3 and 2) set the range. The key comes from the environment; the library never edits a crontab.
+
+```bash
+epf snapshot data_pipeline.yaml --archive archive/de --budget 10min --timeout 30s --retries 2
+```
+
+| Flag | Description |
+|------|-------------|
+| `--archive DIR` | The archive directory (required) |
+| `--days-back N`, `--days-ahead N` | Whole local days before and after today to download (default 3 and 2) |
+| `--budget DURATION` | The time all downloads may take together: `120s`, `5min`, `2h`, or a number of seconds, as the `live:` section spells them. A source that runs out of it is a `timeout` line in the catalog, one that got none of it a `skipped` line; neither stores a part of an answer |
+| `--deadline HH:MM` | No request is sent after it: a time of today in the data pipeline's `timezone`, or a full timestamp. The earlier of `--budget` and `--deadline` counts |
+| `--timeout DURATION` | Each request's timeout, in place of each source's own |
+| `--retries N` | How often a failed request is asked again, in place of each source's own |
+
+They mean what they mean for a refresh ([Recording within a budget](/epftoolbox2/operations/snapshots/#recording-within-a-budget)). A workflow's `live.budget`, `live.timeout` and `live.retries` are its forecasts' and aren't read here.
 
 In Python, `epftoolbox2.cli.main(argv, clock=None)` runs any command in process and returns its exit code; `clock` is a `FakeClock`.
 
