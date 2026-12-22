@@ -717,16 +717,20 @@ def hash_predictor_layout(expanded: Dict[Tuple[int, int], Sequence[str]]) -> str
 
 
 def _git_sha() -> Optional[str]:
-    try:
+    """The commit of the repository this package's code is in, or None: no repository, no git, a timeout, or a repository that
+    doesn't track the package. One installed into a project's `.venv` lies inside the project's repository, whose commits say
+    nothing about it."""
+    here = Path(__file__).resolve()
+
+    def git(*arguments: str) -> str:
         out = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=True,
-            cwd=Path(__file__).resolve().parent,
+            ["git", *arguments], capture_output=True, text=True, timeout=2, check=True, cwd=here.parent
         )
-        return out.stdout.strip() or None
+        return out.stdout.strip()
+
+    try:
+        git("ls-files", "--error-unmatch", here.name)  # fails where the file isn't tracked
+        return git("rev-parse", "HEAD") or None
     except Exception:
         return None
 
