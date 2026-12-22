@@ -232,12 +232,16 @@ class TestPipelineTimezone:
         with pytest.raises(ValueError, match="Etc/GMT-1"):
             DataPipeline(sources=[source], timezone="Europe/Berlin")
 
-    def test_mismatch_raised_on_run_too_if_added_after_construction(self, tmp_path):
-        """The check also fires from `run()` (via `_validate_settings`), not only at construction, since a
-        source can be added afterwards with `add_source`."""
+    def test_mismatch_raised_when_added_and_on_run_if_the_zone_changed(self, tmp_path):
+        """The check fires at construction, from `add_source`, and from `run()` (via `_validate_settings`), since the pipeline's
+        zone is an attribute that can change in between."""
         source = EpftoolboxBenchmarkSource("DE", cache_dir=str(tmp_path))
         mock_zenodo(source, benchmark_csv("DE"))
-        pipeline = DataPipeline(timezone="Europe/Berlin").add_source(source)
+        pipeline = DataPipeline(timezone="Europe/Berlin")
+        with pytest.raises(ValueError, match="Etc/GMT-1"):
+            pipeline.add_source(source)
+        pipeline = DataPipeline(timezone="Etc/GMT-1").add_source(source)
+        pipeline.timezone = "Europe/Berlin"
         with pytest.raises(ValueError, match="Etc/GMT-1"):
             pipeline.run("2016-03-26", "2016-03-29")
 

@@ -649,8 +649,7 @@ def verify_model(
             {row["predictor"] for row in whole.listing(target) if row["status"] == LATE and row["role"] != ROLE_TARGET}
         )
     elif test_period is not None:
-        step = _STEP_MINUTES[freq]
-        if any(over_time(information_set._resolve_for(name, step).rule) for name in used):
+        if any(over_time(information_set._resolve_for(name, _STEP_MINUTES[freq]).rule) for name in used):
             late_in_period = _late_in_period(
                 make_model(), built, target, horizon, horizons, freq, information_set, test_period, weekdays
             )

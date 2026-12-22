@@ -318,12 +318,12 @@ def test_transformers_and_sources_that_put_a_frame_in_lisbon(told):
 
 
 def test_a_zone_bound_after_the_information_set_was_told_counts():
-    """`DataPipeline(timezone=...)` binds a source added later when it runs; the zone is read when a frame is judged."""
-    pipeline = DataPipeline(timezone=LISBON).add_source(_source("ES"))
-    info = InformationSet("11:45").with_source_rules(pipeline.sources)
+    """A `DataPipeline(timezone=...)` binds its sources' zone, which can be after they were told; it is read when a frame is judged."""
+    source = _source("ES")
+    info = InformationSet("11:45").with_source_rules([source])
     index = pd.date_range("2024-01-01", "2024-12-31", freq="1h")
     _late(info, index)  # Madrid is on Brussels' clock
-    pipeline._validate_settings()
+    DataPipeline(sources=[source], timezone=LISBON)
     with pytest.raises(InformationSetError, match=REFUSED):
         _late(info, index)
 
