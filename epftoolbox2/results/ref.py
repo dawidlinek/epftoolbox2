@@ -148,9 +148,12 @@ class ModelResultRef:
         return frame[list(columns)]
 
     def _first_issue_day(self) -> Optional[date]:
-        """The first issue day of what this ref reads, which `day_in_test` is counted from as it is read; None for results
-        held as plain lists, which say none and are read as given."""
-        return date.fromisoformat(self.test_start) if self.test_start else None
+        """The first issue day of what this ref reads, which `day_in_test` is counted from as it is read. None where it is
+        read as stored: results held as plain lists, which say no first day, and the ref of a whole run with windows, whose
+        records each count from their own window's start (its `by_window` refs recount them)."""
+        if not self.test_start or (self.window is None and self.windows is not None):
+            return None
+        return date.fromisoformat(self.test_start)
 
     def _committed(self) -> Optional[Dict[str, Dict[int, Any]]]:
         """The revisions this ref may read of a live directory's results (`policy`, `cutoff`; `results.live.live_reading`),
@@ -238,7 +241,7 @@ class ModelResultRef:
         lists have no window (test_start/test_end are "") and are read as given.
 
         `day_in_test` is counted from this ref's first issue day (`test_start`: the run's, or the window's in a run with
-        validation) as it is now, not as stored: a record resumed after that day moved holds the old count in the file.
+        validation) as it is now, not as stored (the ref of a whole run with windows gives the stored one): a record resumed after that day moved holds the old count in the file.
         A record of a slot the clock doesn't have is left out, and so is one of a horizon `horizons` doesn't list or issued
         on a weekday `issue_days` doesn't list (see the class docstring).
         """

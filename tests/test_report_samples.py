@@ -13,6 +13,7 @@ from epftoolbox2.exporters import CsvExporter
 from epftoolbox2.models import NaiveModel
 from epftoolbox2.pipelines import ModelPipeline
 from epftoolbox2.results.report import EvaluationReport
+from epftoolbox2.results.windows import RunWindows
 from tests.forecast_records import forecast_records
 from tests.synthetic import make_market_data
 
@@ -64,10 +65,25 @@ def test_a_plain_run_resumed_over_an_earlier_start_counts_day_in_test_from_it(tm
     assert stored_bytes(store) == before
 
 
-def test_an_aggregated_report_counts_day_in_test_as_its_report_does():
+def test_a_run_with_validation_keeps_each_window_counting_from_its_own_start():
+    data = make_market_data("2023-01-01", days=45)
+    report = pipeline().run(data, validation=(FIRST, "2023-02-04"), test=(LATER, END), horizon=1)
+    assert days_in_test(report) == expected(LATER, LATER)
+    whole = NaiveModel(predictors=["price_d-1"], name="naive").run(
+        data, windows=RunWindows.resolve((FIRST, "2023-02-04"), (LATER, END)), horizon=1
+    )
+    counts = {(r["run_date"], r["day_in_test"]) for r in whole.iter_records()}
+    assert counts == expected(LATER, LATER) | {(f"2023-02-0{d}", d - 1) for d in range(1, 5)}
+
+
+@pytest.mark.parametrize("window", [None, "test"])
+def test_an_aggregated_report_counts_day_in_test_as_its_report_does(window):
     records = forecast_records(1, pd.date_range("2023-01-03", periods=3, freq="D"))
     ref = EvaluationReport({"a": records}, [MAEEvaluator()]).refs["a"]
     ref.test_start, ref.test_end = "2023-01-01", "2023-01-05"  # the first two days gave nothing
+    if window:  # a window's ref of a run with validation
+        ref.window = window
+        ref._results = [{**r, "window": window} for r in records]
     report = EvaluationReport({"a": ref}, [MAEEvaluator()])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

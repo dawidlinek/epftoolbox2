@@ -432,8 +432,10 @@ class EvaluationReport:
                     rows, seen, missing = block_aggregate(frame, agg, per_hour, peak_hours, on_the_day)
                 else:
                     rows, seen, missing = daily_aggregate(frame, agg, per_hour, periods, clock)
-            # A plain ref counts `day_in_test` from its first issue day, as it is read; any other from the earliest run date.
-            first = pd.Timestamp(ref.test_start) if ref.window is None and ref.test_start else start
+            # `day_in_test` counts from the ref's first issue day (the window's in a run with validation), as it is read; from
+            # the earliest run date for result lists, which say none.
+            period = _period_of(ref)
+            first = pd.Timestamp(period[0]) if period else start
             records = _period_records(rows, first, ref.window, freq)
             results[name] = ModelResultRef(
                 name=name,
