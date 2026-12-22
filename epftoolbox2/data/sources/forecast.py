@@ -228,7 +228,12 @@ class ForecastSource(DataSource):
                 f"ForecastSource({self.model!r}): no manifest {path}. Run the upstream pipeline with save_dir={self.path!r}, "
                 "so that its results say when they were issued."
             )
-        return json.loads(path.read_text())
+        from ...results._manifest_file import read_manifest  # here: `results` imports the models
+
+        try:
+            return read_manifest(path)
+        except ValueError as exc:
+            raise UpstreamError(f"ForecastSource({self.model!r}): {exc}") from exc
 
     def _leaves(
         self, name: str, manifest: Dict[str, Any], seen: Tuple[str, ...] = ()

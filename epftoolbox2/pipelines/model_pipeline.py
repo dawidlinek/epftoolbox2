@@ -14,6 +14,7 @@ import yaml
 
 from .._clock import current_clock, one_now
 from .._date_utils import resolve_date, resolve_span
+from .._files import atomic_write
 from ..information_set import DATA_ZONE, InformationSet, InformationSetError, check_level
 from ..models._calendar import (
     DAILY,
@@ -62,6 +63,7 @@ from ..evaluators.base import Evaluator
 from ..evaluators.dm import DMEvaluator
 from ..evaluators.economic import EconomicEvaluator
 from ..exporters.base import Exporter
+from ..results._manifest_file import read_manifest
 from ..results.availability import read_listing, warn_about
 from ..results.checks import ForecastChecks
 from ..results.manifest import (
@@ -154,7 +156,7 @@ def write_zone_index(save_dir: Union[str, Path], zones: Sequence[str]) -> None:
         "zones": merged,
         "about": "epftoolbox2: a run over zones, one folder per zone (ModelPipeline.run(data={zone: frame}))",
     }
-    (root / ZONE_INDEX).write_text(json.dumps(text, indent=1) + "\n")
+    atomic_write(root / ZONE_INDEX, lambda tmp: tmp.write_text(json.dumps(text, indent=1) + "\n"))
 
 
 @contextmanager
@@ -277,7 +279,7 @@ def _forecasts_of(ref: ModelResultRef, made: Optional[Mapping[str, Any]]) -> Opt
     reads), else `made` (what `run` was told); None if neither says."""
     path = None if ref.path is None else manifest_path(ref.path)
     if path is not None and path.exists():
-        stored = json.loads(path.read_text())
+        stored = read_manifest(path)
         horizon = stored.get("horizon")
         return {
             "target": stored.get("target"),
@@ -444,7 +446,7 @@ class ModelPipeline:
             return False
         path = manifest_path(self.results_path(save_dir, model))
         try:
-            recorded = json.loads(path.read_text())
+            recorded = read_manifest(path)
         except (OSError, ValueError):
             return False  # no manifest, or one the resume itself will report
         if not isinstance(recorded, dict) or recorded.get("fit_path") is not None:
@@ -1595,7 +1597,7 @@ class ModelPipeline:
                 path = manifest_path(self.results_path(root / zone, model))
                 if path.exists():
                     try:
-                        found += (json.loads(path.read_text()).get("pooled") or {}).get("zones") or []
+                        found += (read_manifest(path).get("pooled") or {}).get("zones") or []
                     except (OSError, ValueError, AttributeError):
                         continue
         return list(dict.fromkeys(found))
@@ -1606,7 +1608,7 @@ class ModelPipeline:
             path = manifest_path(self.results_path(folder, model))
             if path.exists():
                 try:
-                    return json.loads(path.read_text()).get("target")
+                    return read_manifest(path).get("target")
                 except (OSError, ValueError):
                     continue
         return None
@@ -1903,7 +1905,7 @@ class ModelPipeline:
             path = manifest_path(self.results_path(save_dir, model))
             if not path.exists():
                 continue
-            manifests[model.name] = json.loads(path.read_text())
+            manifests[model.name] = read_manifest(path)
             compared = model_differences(model, manifests[model.name], self.information_set)
             if compared.differences:
                 differences[model.name] = compared.differences

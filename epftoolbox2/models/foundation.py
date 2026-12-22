@@ -1329,13 +1329,14 @@ def prune_fine_tunes(save_dir: Any, name: str, keep_keys: Optional[Sequence[str]
     from types import SimpleNamespace
 
     from ..pipelines.model_pipeline import ModelPipeline
+    from ..results._manifest_file import read_manifest
 
     save_dir = Path(save_dir)
     stem = ModelPipeline.results_path(save_dir, SimpleNamespace(name=name), "jsonl").stem
     directory = save_dir / f"{stem}.fits"
     if keep_keys is None:
         manifest = save_dir / f"{stem}.manifest.json"
-        entry = json.loads(manifest.read_text()).get("fine_tunes") if manifest.is_file() else None
+        entry = read_manifest(manifest).get("fine_tunes") if manifest.is_file() else None
         if not entry or not entry.get("key"):
             raise ValueError(
                 f"{manifest} records no key of a run's fine-tunes, so nothing says which to keep: pass keep_keys"

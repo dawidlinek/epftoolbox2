@@ -60,6 +60,7 @@ from ..models._engine import ENGINE_OFF
 from ..models._fits import FIT_MISSING, serve, stores_fits
 from ..models._worker import pool_native_threads
 from ..models.base import empty_runs_kept
+from ..results._manifest_file import read_manifest
 from ..results.checks import check_records, planned_periods
 from ..results.forecast_result import (
     BUSY,
@@ -569,7 +570,7 @@ def serve_models(
                 path = sub.results_path(scratch, model)
                 lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
                 records[model.name] = [json.loads(line) for line in lines if line.strip()]
-                manifest = json.loads(manifest_path(path).read_text(encoding="utf-8"))
+                manifest = read_manifest(manifest_path(path))
                 manifests[model.name] = Manifest.from_dict(manifest)
                 lists[model.name] = _run_lists(manifest)
                 made[model.name] = {"source": "run", "reason": stores_fits(model)}

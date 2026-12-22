@@ -427,7 +427,7 @@ class LiveStore:
             if "mode" in identity and identity["mode"] != MODE_LIVE:
                 raise ValueError(f"a live directory's mode is 'live', got {identity['mode']!r}")
             stored = {"mode": MODE_LIVE, **{key: value for key, value in identity.items() if key != "mode"}}
-        from ..data.cache_manager import atomic_write
+        from .._files import atomic_write
 
         self.save_dir.mkdir(parents=True, exist_ok=True)
 

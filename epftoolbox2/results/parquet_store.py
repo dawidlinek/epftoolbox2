@@ -37,7 +37,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from .._clock import SYSTEM, current_clock
+from .._files import atomic_write
 from . import parquet_schema as schema
+from ._manifest_file import read_manifest, write_manifest
 from .store import (
     BACKTEST_REVISION,
     LIVE_LOCK_STEM,
@@ -901,7 +903,7 @@ def _refuse_residual_models(save_dir: Path, stems: List[str]) -> None:
     residual = []
     for stem in _models_in(save_dir, None):
         path = manifest_path(save_dir / f"{stem}.jsonl")
-        if path.is_file() and json.loads(path.read_text()).get("model_class") == "ResidualModel":
+        if path.is_file() and read_manifest(path).get("model_class") == "ResidualModel":
             residual.append(stem)
     kept = set(residual) | {f"{stem}.base" for stem in residual}
     found = [stem for stem in stems if stem in kept]
@@ -937,11 +939,11 @@ def _set_manifest_format(save_dir: Path, stem: str, save_format: str) -> None:
     path = save_dir / f"{stem}.manifest.json"
     if not path.exists():
         return
-    data = json.loads(path.read_text())
+    data = read_manifest(path)
     data.pop("save_format", None)
     if save_format != "jsonl":
         data["save_format"] = save_format
-    path.write_text(json.dumps(data, indent=2, default=str, sort_keys=False) + "\n")
+    write_manifest(path, data)
 
 
 def _lines(records: Iterable[Dict]) -> List[str]:
@@ -978,7 +980,6 @@ def convert(save_dir: Any, to: str, model: Optional[str] = None) -> List[Tuple[s
     and with its keys in theirs, so the other way gives the same lines. Under each model's lock; the new results are written
     beside the old ones, read back and compared record for record before the old ones are removed and the manifest records the
     format. A model already in `to` is left alone. Returns (model stem, records) of each converted model."""
-    from ..data.cache_manager import atomic_write
 
     def iter_any(path: Path, parquet: bool) -> Iterator[Dict]:
         return iter_file_records(path) if parquet else _iter_jsonl(path)
@@ -990,7 +991,7 @@ def convert(save_dir: Any, to: str, model: Optional[str] = None) -> List[Tuple[s
     if to == "parquet":
         _refuse_residual_models(save_dir, stems)
     with _live_lock(save_dir):
-        return _convert(save_dir, stems, to, iter_any, atomic_write)
+        return _convert(save_dir, stems, to, iter_any)
 
 
 def _live_lock(save_dir: Path):
@@ -1002,9 +1003,7 @@ def _live_lock(save_dir: Path):
     return LiveStore(save_dir).hold() if is_live_dir(save_dir) else nullcontext()
 
 
-def _convert(
-    save_dir: Path, stems: List[str], to: str, iter_any: Callable, atomic_write: Callable
-) -> List[Tuple[str, int]]:
+def _convert(save_dir: Path, stems: List[str], to: str, iter_any: Callable) -> List[Tuple[str, int]]:
     done = []
     for stem in stems:
         source = save_dir / f"{stem}.{'jsonl' if to == 'parquet' else 'parquet'}"
