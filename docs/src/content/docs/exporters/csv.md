@@ -38,7 +38,11 @@ The CSV contains the following columns:
 - `target_time`: only for `freq="15min"` results, placed right after `hour`: local start time of that quarter-hour as `HH:MM` (period 5 is `01:15`)
 - `horizon`: forecast horizon (1 to max)
 - `day_in_test`: day index in the test period (in a run with validation, in the window the report is on)
-- `actual`: actual observed value
+- `actual`: actual observed value, from any model that holds the row's key and knows it (`day_in_test` too), so a row the first
+  model has no forecast for (a benchmark that skips unpublished days, listed first) keeps its actual. Models that hold
+  different actuals for one key, beyond round-off (1e-9, relative), raise a `ValueError`: they were run on different targets, and
+  one column can't hold both. Export them from separate reports. An actual one model lacks (it ran before the target was
+  published) is taken from the others, and that model's `_error` stays empty, as its report doesn't score it.
 
 **Per-model columns:**
 - `{model}_prediction`: model's prediction

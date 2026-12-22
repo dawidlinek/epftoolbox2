@@ -218,6 +218,12 @@ an issue day it didn't sample.
 
 ### Fixed
 
+- **`CsvExporter` writes every row's `actual`.** `actual` and `day_in_test` came from the first model listed alone, so a row it
+  had no forecast for (a `NaiveModel(known_only=True)` benchmark listed first that skips unpublished days, say) had an empty
+  `actual`, and an MAE recomputed from the file's columns covered fewer rows than the report's. They now come from any model
+  holding the key, as in the Excel exporter's Details sheet, and `day_in_test` stays whole numbers. The models' `_error`
+  columns were right. Models with different actuals for one key (beyond round-off) now raise `ValueError`, where the file
+  showed the first model's beside errors made with another. A missing actual is no difference: it is taken from a model that has it.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the
