@@ -146,6 +146,13 @@ def check_zone_case(save_dir: Union[str, Path], zones: Sequence[str]) -> None:
         )
 
 
+def _names_a_file(name: str) -> bool:
+    """Whether `<name>.jsonl` is one file of a save_dir: no path separator (of any platform: a save_dir may move), and not `..`,
+    `.`, nothing or, on Windows, a drive, whose results or stored fits would land outside the folder meant for them."""
+    stem = name.lower().replace(" ", "_")
+    return not re.search(r"[/\\]", stem) and stem not in ("", ".", "..") and Path(stem).name == stem
+
+
 def write_zone_index(save_dir: Union[str, Path], zones: Sequence[str]) -> None:
     """Record `zones` in `save_dir`'s zone index, after those it holds: a later run over fewer keeps the others. A zone that
     differs from an indexed one only in case raises (`check_zone_case`)."""
@@ -658,7 +665,7 @@ class ModelPipeline:
             )
         horizon, horizons = resolve_horizons(horizon, horizons, 7)
         weekdays = resolve_issue_days(issue_days)
-        self._check_model_names()
+        self._check_model_names(save_dir)
         # Every model's extra, runtime packages and weights before anything else, so a missing one fails in seconds and names
         # every other problem with it (`models._cards.preflight`); a core model costs a lookup.
         preflight(self.models)
@@ -889,7 +896,7 @@ class ModelPipeline:
         zones = self._check_zones(frames)
         horizon, horizons = resolve_horizons(horizon, horizons, 7)
         weekdays = resolve_issue_days(issue_days)
-        self._check_model_names()
+        self._check_model_names(save_dir)
         preflight(_carded(self.models))  # as in a run of one frame: every model's extra and weights first
         self._check_availability()
         self._check_evaluators_for(freq)
@@ -1404,7 +1411,7 @@ class ModelPipeline:
         if isinstance(data, Mapping):
             raise ValueError(f"report(data={{zone: frame}}) is for a save_dir of zone folders, and {save_dir} has none")
         told_weekdays = resolve_issue_days(issue_days)
-        self._check_model_names()
+        self._check_model_names(save_dir)
         if not forecast_only:
             self._check_benchmarks()
         self._check_ensembles(save_dir)
@@ -1673,7 +1680,7 @@ class ModelPipeline:
         forecast_only: bool,
     ) -> None:
         """What `run` would refuse about the ensembles, for an array task, which runs some models and leaves them to the report."""
-        self._check_model_names()
+        self._check_model_names(save_dir)
         windows, _, _ = self._resolve_windows(validation, test, test_start, test_end, forecast_only)
         self._check_ensembles(save_dir)
         self._refuse_top_without_validation(self.ensembles, windows)
@@ -1873,7 +1880,7 @@ class ModelPipeline:
                 "folder."
             )
         self._check_ensembles(None)
-        self._check_model_names()  # every base="name" resolved on the whole list, as a run resolves it
+        self._check_model_names(save_dir)  # every base="name" resolved on the whole list, as a run resolves it
         members = {member for ensemble in tops for member in ensemble.members}
         chosen_from = [model for model in self.models if model.name in members]
         manifests = self._refuse_other_models(chosen_from, save_dir)
@@ -2353,7 +2360,7 @@ class ModelPipeline:
         store = LiveStore(save_dir)
         if not store.is_live():
             raise LiveDirectoryError(f"{save_dir} is no live directory (no {LIVE_FILE}): nothing there to monitor")
-        self._check_model_names()
+        self._check_model_names(save_dir)
         found, missing = [], []
         for part in [*self.models, *self.ensembles]:
             stem = part.name.lower().replace(" ", "_")
@@ -2530,7 +2537,7 @@ class ModelPipeline:
         if not isinstance(data, pd.DataFrame):
             raise TypeError(f"refit takes the data as a DataFrame, got {type(data).__name__}")
         selected = self._select_models(models)
-        self._check_model_names()
+        self._check_model_names(save_dir)
         self._check_availability()
         _, horizons = resolve_horizons(horizon, horizons, 7)
         info = self._information_set_for(data)
@@ -2624,7 +2631,11 @@ class ModelPipeline:
         Without `save_format`, the one that exists, JSONL if neither does; both raise `ResultsFormatError`, as a model's
         results are in one format (a convert that stopped midway leaves both, and `epf results convert` again finishes it).
         An ensemble's are always JSONL."""
-        stem = Path(save_dir) / model.name.lower().replace(" ", "_")
+        name = model.name.lower().replace(" ", "_")
+        if not _names_a_file(name):
+            # `_check_model_names` refuses it, except where save_dir is a live call's scratch folder: it must stay inside.
+            name = "%" + name.replace("/", "%2f").replace("\\", "%5c").replace(":", "%3a")
+        stem = Path(save_dir) / name
         if save_format is not None:
             return stem.with_name(stem.name + SAVE_FORMATS[check_save_format(save_format)])
         jsonl, parquet = (
@@ -2669,12 +2680,12 @@ class ModelPipeline:
                     + str([m.name for m in self.models])
                 )
 
-    def _check_residual_models(self, save_format: str) -> None:
+    def _check_residual_models(self, save_format: str, save_dir: Union[str, Path, None] = None) -> None:
         """What a run refuses of its `ResidualModel`s before anything else, the data pipeline of a `Workflow` included: each
         `base="name"` (`_check_model_names`, which resolves them) and results in another format than JSONL, whose schema has no
         column for `base_prediction`. For every model of the list, so a Workflow array task refuses even where its own slice
-        holds the base alone."""
-        self._check_model_names()
+        holds the base alone. The names are checked for the files of `save_dir`, if given."""
+        self._check_model_names(save_dir)
         residual = [m.name for m in self.models if isinstance(m, ResidualModel)]
         if residual and save_format != "jsonl":
             raise ValueError(
@@ -2682,11 +2693,19 @@ class ModelPipeline:
                 "schema has no column for: run with save_format='jsonl' (model_pipeline.save_format in a Workflow)"
             )
 
-    def _check_model_names(self) -> None:
+    def _check_model_names(self, save_dir: Union[str, Path, None] = None) -> None:
         """Every model's and ensemble's name, and the file of each `ResidualModel`'s base, once; and each `base="name"` resolved
-        (`_resolve_bases`)."""
+        (`_resolve_bases`). With a `save_dir` the names also name files of it, so one that is a path (`"../x"`) raises; without
+        one any name goes, and so it does in a live call's scratch folder (`_scratch_save_dir`), which the user never named."""
         named = [*self.models, *self.ensembles]
         names = [m.name for m in named]
+        if save_dir and not getattr(self, "_scratch_save_dir", False):
+            bad = [name for name in names if not _names_a_file(name)]
+            if bad:
+                raise ValueError(
+                    "Model and ensemble names name the results files of save_dir, so they hold no '/' or '\\' and are no '.' or "
+                    f"'..': {bad} would be written outside it or in a folder of their own. Rename them, or run without save_dir."
+                )
         stems = [self.results_path("", m, "jsonl").name for m in named]
         stems += [
             ResidualModel.base_path(self.results_path("", m, "jsonl")).name

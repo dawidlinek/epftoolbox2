@@ -553,6 +553,7 @@ def serve_models(
         sub = ModelPipeline(information_set=pipeline.information_set, engine=pipeline._engine)
         sub._availability = pipeline._availability
         sub._bases_from_the_whole_list = True  # a ResidualModel's named base is bound already, to the pipeline's model
+        sub._scratch_save_dir = True  # below: any name of a forecast without save_dir will do
         for model in run_models:
             sub.add_model(model)
         with tempfile.TemporaryDirectory(prefix="epf-forecast-") as scratch, empty_runs_kept():
@@ -852,7 +853,7 @@ def forecast(
         )
     if wait_for is not None and wait_for != "rules" and not isinstance(wait_for, Mapping):
         raise ValueError(f"wait_for is a mapping of column -> give-up time ('HH:MM'), or 'rules', got {wait_for!r}")
-    pipeline._check_model_names()
+    pipeline._check_model_names(save_dir)
     pipeline._check_availability()
     names = [model.name for model in pipeline.models] + [ensemble.name for ensemble in pipeline.ensembles]
     for ensemble in pipeline.ensembles:
