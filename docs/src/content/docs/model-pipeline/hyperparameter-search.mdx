@@ -257,6 +257,12 @@ the test period, which is the model the search scored. A learner (`residual.lear
 forecasts the base's residuals, not what its search scored. A base run held in memory has none either, since its forecasts
 aren't kept.
 
+It holds down a [chain of pipelines](/epftoolbox2/model-pipeline/chaining/) too. A searched model's run also stores validation
+forecasts, on the days its settings were chosen on, so a downstream run that reads them with a `ForecastSource` refuses a test
+starting on or before the search's `data_through`. The upstream can be an ensemble with such a member, or read one itself. In
+`nested_search` and `report.choices()` its path is `chained.{column}` (`chained.{column}.{member}` for an ensemble's member),
+and its row has no `test_mae`, because the downstream run doesn't make its forecasts.
+
 A pipeline saved to YAML writes where each such model was chosen as a `search:` block next to its `params`, and loading it
 restores it, so a `Workflow` and its array tasks refuse the same test periods and show the same rows.
 

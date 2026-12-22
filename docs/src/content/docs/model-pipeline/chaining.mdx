@@ -162,6 +162,14 @@ Run the upstream at `availability="raise"` with the default `unknown="raise"`, i
 set changes: then its listing vouches for every forecast and its column passes. A mark is never taken back by a resume; a fresh
 run into a new `save_dir` (or with the old results removed) clears it.
 
+## An Upstream a Search Chose
+
+An upstream model from a hyper-parameter search (`SearchResult.best()`) was chosen on data through its search's validation end,
+and its validation forecasts are on file. A downstream run that reads it and whose test starts on or before that day raises
+`ValueError` before any fit, as the upstream's own run does: its forecasts would be scored on days its input's settings were chosen on.
+Training rows may read those forecasts. See
+[Where a model was chosen](/epftoolbox2/model-pipeline/hyperparameter-search/#where-a-model-was-chosen).
+
 ## Results and Resuming
 
 The downstream's manifest records, for each chained column it reads, the upstream's path, model, horizon, issue time and zone, data
