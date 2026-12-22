@@ -85,10 +85,6 @@ def is_utc_index(index: pd.DatetimeIndex) -> bool:
     return index.tz is not None and str(index.tz).upper().removeprefix("ETC/") in _UTC_NAMES
 
 
-# `DataFrame.attrs` key under which `DSTNormalizeTransformer` leaves the zone whose wall clock its naive index is on.
-WALL_CLOCK_ATTR = "epftoolbox2_wall_clock"
-
-
 def zone_name(tz: Any) -> Optional[str]:
     """A name that reads back as this time zone, as a manifest's `data_timezone` is read, or None if it has none.
 

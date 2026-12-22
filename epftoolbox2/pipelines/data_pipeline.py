@@ -37,6 +37,7 @@ from epftoolbox2.data.refresh import Refresh, RefreshError, RefreshRecord, Sourc
 from epftoolbox2.data.sources import _http
 from epftoolbox2.data.sources._http import SourceTimeout
 from epftoolbox2.logging import get_logger
+from epftoolbox2._attrs import carry_attrs
 from epftoolbox2._clock import current_clock, wall_time
 from epftoolbox2._date_utils import _DATE_PATTERN, epoch_ns
 from epftoolbox2._frame_csv import EXACT_FLOATS
@@ -699,7 +700,8 @@ class DataPipeline:
 
     def _run_transformers(self, df: pd.DataFrame) -> pd.DataFrame:
         for transformer in self.transformers:
-            df = transformer.transform(df)
+            # What a transformer recorded about the frame stays with it through a transformer that builds a new one.
+            df = carry_attrs(df, transformer.transform(df))
         return df
 
     def _run_validators(self, df: pd.DataFrame, validators: List[Validator], stage: str) -> None:

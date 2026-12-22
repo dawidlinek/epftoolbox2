@@ -7,6 +7,7 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 from pandas.tseries.frequencies import to_offset
 
+from ..._attrs import carry_attrs
 from .base import Transformer
 
 AGGREGATIONS = ("mean", "sum", "first", "last", "min", "max", "median")
@@ -150,7 +151,7 @@ class ResampleTransformer(Transformer):
                 values = np.where(starts > 0, values, np.nan if obs.numeric else None)
             columns[col] = values
 
-        result = pd.DataFrame(columns, index=labels.as_unit(unit), columns=df.columns)
+        result = carry_attrs(df, pd.DataFrame(columns, index=labels.as_unit(unit), columns=df.columns))
         result.index.name = df.index.name
         return result
 
