@@ -8,7 +8,63 @@ from typing import List, Optional
 from rich.console import Console
 from rich.markup import escape
 
+from . import __version__
+from ._extras import MissingExtraError
+
 console = Console()
+
+
+# ---------------------------------------------------------------------------
+# Reading YAML files: a file that can't be read or built is one line and exit 1, without a traceback
+# ---------------------------------------------------------------------------
+
+
+def _check_yaml(path) -> None:
+    """Raise unless `path` is a readable YAML file that holds a mapping."""
+    import yaml
+
+    with open(path) as f:
+        if not isinstance(yaml.safe_load(f), dict):
+            raise ValueError("not a YAML mapping of keys to values (is the file empty?)")
+
+
+def _load_problem(path, exc: BaseException) -> str:
+    """One line saying why the YAML file `path` can't be read or built."""
+    import yaml
+
+    if isinstance(exc, FileNotFoundError) and exc.filename is not None:
+        return f"File not found: {exc.filename}"
+    text = " ".join(str(exc).split())
+    if isinstance(exc, yaml.YAMLError):
+        return f"{path} is not valid YAML: {text}"
+    if isinstance(exc, KeyError):
+        return f"{path}: missing key {text}"
+    if isinstance(exc, FileNotFoundError) and text.startswith("CSV file not found"):
+        return (
+            f"{path}: {text}. Put your data in that file (a `datetime` column and the columns the pipeline names, such "
+            "as `price`) or point the CsvSource's `file_path` at it."
+        )
+    return f"{path}: {text}"
+
+
+@contextlib.contextmanager
+def _loading(path):
+    """Print `_load_problem` and exit with 1 if reading or building the YAML file `path` raises."""
+    import yaml
+
+    try:
+        yield
+    except (OSError, ValueError, TypeError, KeyError, ImportError, yaml.YAMLError) as exc:
+        Console(stderr=True).print(_load_problem(path, exc), style="red", markup=False, highlight=False, soft_wrap=True)
+        sys.exit(1)
+
+
+def _load(path, loader):
+    """`loader(path)` (a pipeline's or workflow's `load`) of a YAML file."""
+    with _loading(path):
+        if Path(path).exists():  # a missing one is the loader's own FileNotFoundError
+            _check_yaml(path)  # an empty file, or one that holds no mapping
+        return loader(path)
 
 
 # ---------------------------------------------------------------------------
@@ -19,11 +75,7 @@ console = Console()
 def cmd_run(args: argparse.Namespace) -> None:
     from .pipelines.workflow import Workflow
 
-    try:
-        wf = Workflow.load(args.yaml)
-    except ValueError as exc:  # a configuration error, such as forecast_only with save_dir
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        sys.exit(1)
+    wf = _load(args.yaml, Workflow.load)
 
     # CLI flags override YAML values; set on the Workflow object so _apply_environment()
     # picks them up (rather than setting env vars here and having them overwritten).
@@ -34,9 +86,14 @@ def cmd_run(args: argparse.Namespace) -> None:
     if args.model_index is not None:
         wf.model_index = args.model_index
 
-    if args.dry_run:
+    # Built here so that a mistake in either pipeline's YAML is reported as one line, before anything runs.
+    with _loading(args.yaml):
+        for reference in (wf.data_pipeline, wf.model_pipeline):
+            if reference is not None:
+                _check_yaml(wf._resolve(reference))
         wf._build_data_pipeline()
         wf._build_model_pipeline()
+    if args.dry_run:
         console.print("[green]Dry run OK — pipelines loaded successfully.[/green]")
         return
 
@@ -46,7 +103,7 @@ def cmd_run(args: argparse.Namespace) -> None:
 def cmd_report(args: argparse.Namespace) -> None:
     from .pipelines.workflow import Workflow
 
-    wf = Workflow.load(args.yaml)
+    wf = _load(args.yaml, Workflow.load)
     report = wf.report(allow_missing=args.allow_missing)
     counts = report.forecast_counts()
     console.print(counts.to_string(index=False))
@@ -61,8 +118,8 @@ def cmd_array(args: argparse.Namespace) -> None:
     # `sbatch --array=$(epf array experiment.yaml)` takes all of stdout, so that holds the range alone: logs go to stderr.
     errors = Console(stderr=True)
     with contextlib.redirect_stdout(sys.stderr):
+        workflow = _load(args.yaml, Workflow.load)
         try:
-            workflow = Workflow.load(args.yaml)
             size = workflow.array_size()
         except ValueError as exc:
             errors.print(f"[red]{escape(str(exc))}[/red]")
@@ -75,7 +132,7 @@ def cmd_data(args: argparse.Namespace) -> None:
     from ._frame_csv import save_frame_csv
     from .pipelines.data_pipeline import DataPipeline
 
-    dp = DataPipeline.load(args.yaml)
+    dp = _load(args.yaml, DataPipeline.load)
 
     # args.cache is: None (not given) → False, True (--cache alone) → True, str (--cache path) → str
     cache = args.cache if args.cache is not None else False
@@ -109,7 +166,7 @@ def _load_model_pipeline(args: argparse.Namespace):
     """The ModelPipeline YAML, with `--issue-time`, `--issue-timezone` and `--availability` applied to it."""
     from .pipelines.model_pipeline import ModelPipeline
 
-    mp = ModelPipeline.load(args.yaml)
+    mp = _load(args.yaml, ModelPipeline.load)
     if args.issue_time or args.issue_timezone:
         from .information_set import InformationSet
 
@@ -508,10 +565,10 @@ def cmd_validate(args: argparse.Namespace) -> None:
         console.print(f"[red]File not found: {path}[/red]")
         sys.exit(1)
 
-    with open(path) as f:
+    with _loading(path), open(path) as f:
         raw = _yaml.safe_load(f)
 
-    if raw is None:
+    if not isinstance(raw, dict):
         console.print("[red]Empty or invalid YAML.[/red]")
         sys.exit(1)
 
@@ -538,7 +595,9 @@ def cmd_validate(args: argparse.Namespace) -> None:
             console.print("[yellow]Unrecognised YAML structure — could not determine pipeline type.[/yellow]")
             sys.exit(1)
     except Exception as exc:
-        console.print(f"[red]Validation failed:[/red] {exc}")
+        console.print(
+            f"Validation failed: {_load_problem(path, exc)}", style="red", markup=False, highlight=False, soft_wrap=True
+        )
         sys.exit(1)
 
 
@@ -667,7 +726,7 @@ data_pipeline:
 model_pipeline:
   path: model_pipeline.yaml
   test_start: "2023-01-01"
-  test_end: "2024-01-01"
+  test_end: "2023-12-31"
   target: price
   horizon: 7
 
@@ -679,6 +738,8 @@ model_pipeline:
 """
 
 _DATA_PIPELINE_TEMPLATE = """\
+# data/prices.csv: a `datetime` column (with a UTC offset; times without one are read as UTC) and a `price` column, one
+# row per hour, covering experiment.yaml's data_pipeline start to end.
 sources:
   - class: CsvSource
     params:
@@ -688,6 +749,12 @@ transformers:
   - class: TimezoneTransformer
     params:
       target_tz: Europe/Warsaw
+  # price_d-1, yesterday's price at the same local hour, which the model template reads
+  - class: LagTransformer
+    params:
+      columns: [price]
+      lags: [1]
+      freq: day
 
 validators:
   - class: CoverageValidator
@@ -727,6 +794,12 @@ def cmd_init(args: argparse.Namespace) -> None:
             continue
         p.write_text(content)
         console.print(f"[green]Created:[/green] {name}")
+    console.print(
+        "Next: put your hourly prices in data/prices.csv (columns `datetime` and `price`), then `epf validate "
+        "experiment.yaml` and `epf run experiment.yaml`.",
+        markup=False,
+        highlight=False,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -792,6 +865,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="epf",
         description="EPF Toolbox 2 — electricity price forecasting CLI",
     )
+    parser.add_argument("--version", action="version", version=f"epf {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=False, metavar="<command>")
 
     # -- run --
@@ -1164,6 +1238,10 @@ def main(argv: Optional[List[str]] = None, clock=None) -> Optional[int]:
     args = parser.parse_args(argv)
 
     if args.cmd is None:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.exit(
+                2, "epf without a command starts the interactive wizard, which needs a terminal: see epf --help\n"
+            )
         from .tui import run_interactive
 
         run_interactive()
@@ -1197,12 +1275,18 @@ def main(argv: Optional[List[str]] = None, clock=None) -> Optional[int]:
         "monitor": cmd_monitor,
         "snapshot": cmd_snapshot,
     }
-    if clock is None:
-        return dispatch[args.cmd](args)
-    from .clock import use_clock
+    from .models._weights import MissingWeightsError
 
-    with use_clock(clock):
-        return dispatch[args.cmd](args)
+    try:
+        if clock is None:
+            return dispatch[args.cmd](args)
+        from .clock import use_clock
+
+        with use_clock(clock):
+            return dispatch[args.cmd](args)
+    except (MissingExtraError, MissingWeightsError) as exc:  # something to install or fetch, not a fault to trace
+        console.print(str(exc), style="red", markup=False, highlight=False, soft_wrap=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
