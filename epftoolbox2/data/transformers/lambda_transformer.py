@@ -20,7 +20,8 @@ class LambdaTransformer(Transformer):
 
     Args:
         func: A `df -> df` lambda for full control over the output frame, either a real lambda or its source
-            as a string (``"lambda df: df.assign(spread=df['price'] - df['price_d-1'])"``).
+            as a string (``"lambda df: df.assign(spread=df['price'] - df['price_d-1'])"``). It is given a copy, so
+            an edit in place never reaches the frame passed to `transform`.
         columns: A dict `{new_or_existing_column: expression}`. Each expression is a `df -> Series` lambda
             (real or as a ``"lambda df: ..."`` string), or any other string, which is evaluated with
             `df.eval(...)`. Entries run in the order given, each against the frame as built so far, so a later
@@ -46,10 +47,11 @@ class LambdaTransformer(Transformer):
     transformer OVERWRITES keeps its old rule: `load_forecast - generation_solar_forecast` written over
     `load_forecast` is judged as the day-ahead load forecast, though it holds the solar forecast, published later.
     So an expression that overwrites an existing column while reading another one warns; give the result a new name
-    and a rule. `df[c].shift(-1)`, `.bfill()`, a rolling window that
-    reaches past the current row, or normalising with a whole-sample statistic (mean/std/min/max of the
-    entire column, computed once over the loaded range) all pull in values a forecast issued on that row's
-    day would not yet have. Writing a leak-free expression is your responsibility; see the docs page.
+    and a rule. The warning reads the expression, not what it does: a column read by a helper function, a
+    `functools.partial`, a name held in a variable or default argument, or a position (`df.iloc[:, 1]`) is not seen,
+    so no warning is no proof. `df[c].shift(-1)`, `.bfill()`, a rolling window that reaches past the current row, or
+    normalising with a whole-sample statistic (mean/std/min/max of the entire column, computed once over the loaded
+    range) all pull in values a forecast issued on that row's day would not yet have. Writing a leak-free expression is your responsibility; see the docs page.
 
     Example:
         >>> df = LambdaTransformer(
@@ -106,9 +108,14 @@ class LambdaTransformer(Transformer):
 
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
         if self._func is not None:
-            result = self._func(df)
+            # A copy: an edit in place would change `df` too, and nothing would look overwritten.
+            result = self._func(df.copy())
             if isinstance(result, pd.DataFrame):
                 changed = [c for c in df.columns if c in result.columns and _changed(df[c], result[c])]
+                if len(changed) + len(result.columns.difference(df.columns)) > 1:
+                    # The other columns it read can be for another of its outputs: one that is its old self rescaled isn't
+                    # made from them.
+                    changed = [c for c in changed if not _rescaled(df[c], result[c])]
                 _warn_overwrite(changed, _names_read(self._func, df.columns), "func")
         else:
             result = df.copy()
@@ -139,20 +146,51 @@ def _changed(before: pd.Series, after: pd.Series) -> bool:
         return True
 
 
+def _rescaled(before: pd.Series, after: pd.Series) -> bool:
+    """Whether `after` is `before` times a number plus a number (a unit, a loss factor, an offset), to rounding."""
+    try:
+        x, y = before.to_numpy(dtype=np.float64, na_value=np.nan), after.to_numpy(dtype=np.float64, na_value=np.nan)
+    except (TypeError, ValueError):
+        return False
+    held = np.isfinite(x)
+    if not np.array_equal(held, np.isfinite(y)) or not held.any():
+        return False
+    x, y = x[held], y[held]
+    low, high = x.argmin(), x.argmax()
+    if x[low] == x[high]:
+        return bool(np.all(y == y[0]))
+    slope = (y[high] - y[low]) / (x[high] - x[low])
+    return bool(np.allclose(y, y[low] + slope * (x - x[low]), rtol=1e-9, atol=1e-9 * np.abs(y).max()))
+
+
+def _names_in_text(expr: str) -> set:
+    """The names an `eval` string reads: every identifier that isn't a function called (`sqrt(load)`) or a method or attribute
+    (`load.mean()`), and the backticked ones."""
+    quoted = re.findall(r"`([^`]+)`", expr)
+    text = expr
+    for i, name in enumerate(quoted):
+        text = text.replace(f"`{name}`", f"_backticked_{i}_", 1)
+    try:
+        nodes = list(ast.walk(ast.parse(text.strip())))
+    except SyntaxError:  # not plain Python (`@x`): every word of it
+        return set(quoted) | set(re.findall(r"[A-Za-z_]\w*", text))
+    called = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
+    return set(quoted) | {node.id for node in nodes if isinstance(node, ast.Name) and id(node) not in called}
+
+
 def _names_read(expr, columns) -> set:
-    """The columns an expression names: identifiers and backticked names of an `eval` string, string constants and attribute
-    names of a function's code (`df["x"]`, `df.x`). What it reads by a computed name is not seen."""
+    """The columns an expression names: those of an `eval` string (`_names_in_text`), string constants and attribute names of a
+    function's code (`df["x"]`, `df.x`; `df.mean` is the frame's method whatever its columns are called). What it reads through
+    another function, a variable or a position is not seen."""
     columns = set(columns)
     if isinstance(expr, str):
-        quoted = re.findall(r"`([^`]+)`", expr)
-        rest = re.sub(r"`[^`]+`", " ", expr)
-        return (set(quoted) | set(re.findall(r"[A-Za-z_]\w*", rest))) & columns
+        return _names_in_text(expr) & columns
     found, todo = set(), [getattr(expr, "__code__", None)]
     while todo:
         code = todo.pop()
         if code is None:
             continue
-        found |= set(code.co_names)
+        found |= {name for name in code.co_names if not hasattr(pd.DataFrame, name)}
         for const in code.co_consts:
             if isinstance(const, str):
                 found.add(const)

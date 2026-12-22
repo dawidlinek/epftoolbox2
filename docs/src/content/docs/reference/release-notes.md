@@ -222,8 +222,12 @@ an issue day it didn't sample.
   generation_solar_forecast"}` kept `load_forecast`'s availability rule (A65, 10:00 on D-1) for a value that holds the solar
   forecast (18:00 on D-1), so `load_forecast_d+1` passed the issue-time check at 11:45 on D. The data are unchanged and so is
   what the check says: it cannot see through a lambda, so the transformer warns instead (a new column name, which has no rule
-  until you give it one, is the safe form). The docs no longer call same-row arithmetic "safe" without that condition. See
-  [LambdaTransformer](/epftoolbox2/transformers/lambda-transformer/).
+  until you give it one, is the safe form). The warning goes by the names in the expression, so a column read by a helper function,
+  a variable's name or a position isn't seen; the docs list what isn't. They no longer call same-row arithmetic "safe" without
+  that condition. See [LambdaTransformer](/epftoolbox2/transformers/lambda-transformer/).
+
+- **`LambdaTransformer(func=)` gets a copy of the frame.** A `func` that edited its argument in place also changed the frame
+  passed to `transform`. Its result is the same.
 
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as

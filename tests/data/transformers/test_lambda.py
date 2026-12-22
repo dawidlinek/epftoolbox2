@@ -1,5 +1,6 @@
 """LambdaTransformer: custom columns/expressions, the index guard, and YAML serialization."""
 
+import functools
 import warnings
 
 import numpy as np
@@ -338,3 +339,85 @@ def test_a_later_expression_overwriting_a_column_an_earlier_one_added_is_judged_
         ).transform(frame())
     )
     assert len(messages) == 1 and "'load_forecast'" in messages[0]
+
+
+def test_a_func_that_edits_in_place_is_seen_and_leaves_the_caller_s_frame_alone():
+    """Without a copy the caller's frame changed with the result, so nothing looked overwritten and no warning came."""
+
+    def net(d):
+        d["load_forecast"] = d["load_forecast"] - d["solar_forecast"]
+        return d
+
+    df = frame()
+    before = df.copy(deep=True)
+    out, messages = _warned(lambda: LambdaTransformer(func=net).transform(df))
+    pd.testing.assert_frame_equal(df, before)
+    pd.testing.assert_series_equal(
+        out["load_forecast"], before["load_forecast"] - before["solar_forecast"], check_names=False
+    )
+    assert len(messages) == 1 and "'load_forecast'" in messages[0] and "['solar_forecast']" in messages[0]
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"load_forecast": "load_forecast - load_forecast.mean()"},
+        {"load_forecast": lambda d: d["load_forecast"] / d["load_forecast"].mean()},
+        {"load_forecast": lambda d: d.load_forecast.clip(upper=d.load_forecast.max())},
+    ],
+    ids=["string-method", "lambda-method", "lambda-attribute"],
+)
+def test_a_method_is_no_column_of_its_name(columns):
+    """A frame can have columns called `mean`, `max` and `clip`: `load_forecast.mean()` reads none of them."""
+    df = frame().assign(mean=1.0, max=2.0, clip=4.0)
+    _, messages = _warned(lambda: LambdaTransformer(columns=columns).transform(df))
+    assert messages == []
+
+
+def test_a_column_by_such_a_name_still_counts_where_it_is_read():
+    df = frame().assign(mean=1.0)
+    for expr in ("load_forecast - mean", lambda d: d["load_forecast"] - d["mean"]):
+        _, messages = _warned(lambda expr=expr: LambdaTransformer(columns={"load_forecast": expr}).transform(df))
+        assert len(messages) == 1 and "['mean']" in messages[0]
+
+
+def test_a_func_that_rescales_a_column_beside_another_output_does_not_warn():
+    """The solar forecast is read for the new column, not for the load, which is its old self in GW with 2 % losses."""
+
+    def scaled(d):
+        return d.assign(
+            load_forecast=d["load_forecast"] * 1.02 / 1000 + 5, net=d["wind_forecast"] - d["solar_forecast"]
+        )
+
+    df = frame()
+    df.iloc[3, 0] = np.nan
+    _, messages = _warned(lambda: LambdaTransformer(func=scaled).transform(df))
+    assert messages == []
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        lambda d: d.assign(load_forecast=d["load_forecast"] - d["solar_forecast"], net=d["wind_forecast"] * 2),
+        lambda d: d.assign(load_forecast=d["load_forecast"] / d["solar_forecast"].max()),  # its only output reads it
+    ],
+    ids=["beside-a-new-column", "scaled-by-another-column"],
+)
+def test_a_func_that_makes_a_column_from_another_warns_whatever_else_it_makes(func):
+    _, messages = _warned(lambda: LambdaTransformer(func=func).transform(frame()))
+    assert len(messages) == 1 and "'load_forecast'" in messages[0]
+
+
+def _net(d):
+    return d["load_forecast"] - d["solar_forecast"]
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [lambda d: _net(d), functools.partial(_net), lambda d: d.iloc[:, 0] - d.iloc[:, 2]],
+    ids=["helper", "partial", "position"],
+)
+def test_what_the_warning_does_not_see(expr):
+    """The docs say so: the expression is read, not what it does. If one of these starts to warn, tell the docs."""
+    _, messages = _warned(lambda: LambdaTransformer(columns={"load_forecast": expr}).transform(frame()))
+    assert messages == []
