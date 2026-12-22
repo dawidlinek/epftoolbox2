@@ -8,11 +8,19 @@ information set needs its announcement date (`information_set.source_rules` buil
 `ANNOUNCED` lists the one-off dates (from 2015, the span of the library's data) of the countries of `CalendarSource`, found in
 the package's `special_*_holidays` tables (version in `PACKAGE_VERSION`), each with the date it became public and the source
 read. The date is the first one the source shows: the act's publication in the official gazette, or the official
-announcement where that came first and is documented. A date of `None` is one whose announcement could not be established
-from a source: it counts as known only on the day itself (the conservative fallback). The rule treats a holiday as known from
-the END of its announcement date (a forecast issued on that day may not have had it).
+announcement where that came first and is documented. Where the day itself could not be established, it is the latest one the
+source allows (a bound, so the holiday counts as known later than it was, never earlier): Germany 2017-10-31 and Bulgaria
+2015. A date of `None` is for a day no bound can be defended for: it counts as known only on the day itself (the
+conservative fallback); no row needs it today. The rule treats a holiday as known from the END of its announcement date (a
+forecast issued on that day may not have had it).
 
-A date the package lists that is not here (a newer release of `holidays`) gets the same fallback and a warning once.
+Rows marked "weaker source" could not be confirmed as well as the others (a newspaper, a compilation, a copy of the document, a
+summary). Each of those days was announced 40 days or more before it, so only a forecast that far ahead depends on the exact
+date.
+
+A one-off date that is a regular holiday of the calendar anyway (31 October in Saxony) is known in advance like any other
+regular day: `announcements` leaves it out. A date the package lists that is not here (a newer release of `holidays`) gets the
+`None` fallback and a warning once.
 """
 
 from datetime import date
@@ -35,11 +43,13 @@ ANNOUNCED: Dict[Tuple[str, Optional[str], str], Tuple[Optional[str], str]] = {
     # Poland: act of 7 Nov 2018, Dz.U. 2018 poz. 2117, published the same day (the Sejm had passed it on 23-24 Oct; the
     # later date is kept).
     ("PL", None, "2018-11-12"): ("2018-11-07", "https://eli.gov.pl/eli/DU/2018/2117/ogl"),
-    # Germany, Reformationstag 2017: each state legislated on its own between 2012 and 2016 (NRW 2015-06-25, Bavaria
-    # 2016-04-12 verified; the others not found), so no single date is established: fallback.
+    # Germany, Reformationstag 2017: each state where the day is no yearly holiday legislated on its own (Hamburg by an
+    # ordinance of 2013-04-30, NRW by a law of 2015-06-25, Bavaria of 2016-04-12). A bound: the German Wikipedia article as of
+    # 2016-12-30 says all of them had passed a law or an ordinance by then, and cites each. In Brandenburg,
+    # Mecklenburg-Vorpommern, Saxony, Saxony-Anhalt and Thuringia it is a holiday every year, so `announcements` leaves it out.
     ("DE", None, "2017-10-31"): (
-        None,
-        "https://recht.nrw.de/gvnrw/2015-s496 and https://www.verkuendung-bayern.de/gvbl/2016-50/",
+        "2016-12-30",
+        "https://de.wikipedia.org/w/index.php?title=Reformationstag&oldid=161117990",
     ),
     # Berlin: 8 May 2020 by the law of 30 Jan 2019 (GVBl. 6 Feb 2019); 8 May 2025 and 17 Jun 2028 by the law of 10 Jul 2024
     # (GVBl. 20 Jul 2024).
@@ -56,7 +66,8 @@ ANNOUNCED: Dict[Tuple[str, Optional[str], str], Tuple[Optional[str], str]] = {
         "https://umwelt-online.de/recht/arbeitss/arbeitsrecht/laender/bln/z24_0460.htm",
     ),
     # Spain, regional calendars: Galicia's 2015 day appears in the national compilation (BOE 24 Oct 2014; the Galician
-    # decree itself was not found, so this is the latest of what is known); the Basque 2016 and 2022 calendars by decree.
+    # decree itself was not found, so this is the latest of what is known: weaker source); the Basque 2016 (a copy of the
+    # calendar, weaker source) and 2022 calendars by decree.
     ("ES", "GA", "2015-03-20"): ("2014-10-24", "https://www.boe.es/diario_boe/txt.php?id=BOE-A-2014-10823"),
     ("ES", "PV", "2016-10-07"): (
         "2015-07-08",
@@ -108,28 +119,29 @@ ANNOUNCED: Dict[Tuple[str, Optional[str], str], Tuple[Optional[str], str]] = {
     ("HU", None, "2025-10-24"): ("2024-04-08", "https://njt.jog.gov.hu/eli/R/2024/NGM/11"),
     ("HU", None, "2025-12-24"): ("2024-04-08", "https://njt.jog.gov.hu/eli/R/2024/NGM/11"),
     # 2026: 10/2025. (IV. 30.) NGM rendelet. 24 Dec 2026 was later made a statutory holiday (law promulgated 2026-11-13, and
-    # struck from the decree); it was a day off since the decree, so the decree's date stands (the part of the decree on
-    # 24 Dec was read through a search summary, not the page).
+    # struck from the decree); it was a day off since the decree, so the decree's date stands (weaker source: the part of the
+    # decree on 24 Dec was read through a search summary, not the page).
     ("HU", None, "2026-01-02"): ("2025-04-30", "https://njt.jog.gov.hu/eli/R/2025/NGM/10"),
     ("HU", None, "2026-08-21"): ("2025-04-30", "https://njt.jog.gov.hu/eli/R/2025/NGM/10"),
     ("HU", None, "2026-12-24"): ("2025-04-30", "https://njt.jog.gov.hu/eli/R/2025/NGM/10"),
-    # Bulgaria: swaps of working days by Council of Ministers decision. 2015: Decision 748 of 5 Nov 2014 (State Gazette
-    # issue 94/2014, whose date was not established): fallback. 2016: Decision 935 of 30 Nov 2015, State Gazette 94 of
-    # 4 Dec 2015. 2025-12-31 and 2026-01-02: Decision 808 of 19 Nov 2025, State Gazette 21 Nov 2025.
+    # Bulgaria: swaps of working days by Council of Ministers decision. 2015: Decision 748 of 5 Nov 2014, State Gazette issue
+    # 94 of 2014; the source doesn't give the issue's day, so the last day of 2014 is the bound. 2016: Decision 935 of 30 Nov
+    # 2015, State Gazette 94 of 4 Dec 2015. 2025-12-31 and 2026-01-02: Decision 808 of 19 Nov 2025, State Gazette 21 Nov 2025
+    # (weaker source).
     ("BG", None, "2015-01-02"): (
-        None,
+        "2014-12-31",
         "https://trudipravo.bg/izbrani-statii/otnosno-razmestvaneto-na-pochivnite-dni-prez-2015-godina-i-zaplashtaneto-na-truda-polozhen-po-vreme-na-praznitsite/",
     ),
     ("BG", None, "2015-03-02"): (
-        None,
+        "2014-12-31",
         "https://trudipravo.bg/izbrani-statii/otnosno-razmestvaneto-na-pochivnite-dni-prez-2015-godina-i-zaplashtaneto-na-truda-polozhen-po-vreme-na-praznitsite/",
     ),
     ("BG", None, "2015-09-21"): (
-        None,
+        "2014-12-31",
         "https://trudipravo.bg/izbrani-statii/otnosno-razmestvaneto-na-pochivnite-dni-prez-2015-godina-i-zaplashtaneto-na-truda-polozhen-po-vreme-na-praznitsite/",
     ),
     ("BG", None, "2015-12-31"): (
-        None,
+        "2014-12-31",
         "https://trudipravo.bg/izbrani-statii/otnosno-razmestvaneto-na-pochivnite-dni-prez-2015-godina-i-zaplashtaneto-na-truda-polozhen-po-vreme-na-praznitsite/",
     ),
     ("BG", None, "2016-03-04"): (
@@ -164,7 +176,7 @@ ANNOUNCED: Dict[Tuple[str, Optional[str], str], Tuple[Optional[str], str]] = {
         "2022-11-06",
         "https://www.gov.uk/government/news/bank-holiday-proclaimed-in-honour-of-the-coronation-of-his-majesty-king-charles-iii",
     ),
-    # Ireland: announced by the government on 19 Jan 2022 (a secondary source), S.I. 50/2022 signed 7 Feb 2022.
+    # Ireland: announced by the government on 19 Jan 2022 (a newspaper, weaker source), S.I. 50/2022 signed 7 Feb 2022.
     ("IE", None, "2022-03-18"): (
         "2022-01-19",
         "https://www.irishpost.com/news/government-e1000-recognition-payment-bank-holiday-228302",
@@ -193,9 +205,19 @@ def package_one_offs(calendar: holidays_lib.HolidayBase) -> List[date]:
     return sorted(day for day in out if day in calendar)
 
 
+def _regular_calendar(calendar: holidays_lib.HolidayBase) -> holidays_lib.HolidayBase:
+    """`calendar` without the package's `special_*_holidays` tables: its regular days alone, filled in as a date is looked up."""
+    regular = calendar.copy()
+    regular.clear()
+    regular.years = set()
+    regular.has_special_holidays = False
+    return regular
+
+
 def announcements(country: str, region: Optional[str], build_calendar: Any) -> Dict[str, Optional[str]]:
     """`{date: announcement date or None}` of the one-off holidays of a calendar configuration. `build_calendar(years)` makes
-    its `holidays` object. A day the package lists and the table lacks is None (the fallback) and warns once."""
+    its `holidays` object. A day the package lists and the table lacks is None (the fallback) and warns once. A day the calendar
+    has under the same name without the one-off tables (31 October 2017 in Saxony) is a regular holiday, so it is left out."""
     probe = build_calendar([FIRST_YEAR])
     years = sorted(
         {
@@ -209,7 +231,11 @@ def announcements(country: str, region: Optional[str], build_calendar: Any) -> D
     if not years:
         return {}
     out: Dict[str, Optional[str]] = {}
-    for day in package_one_offs(build_calendar(years)):
+    calendar = build_calendar(years)
+    regular = _regular_calendar(calendar)
+    for day in package_one_offs(calendar):
+        if day in regular and regular.get_list(day) == calendar.get_list(day):
+            continue
         iso = day.isoformat()
         known = ANNOUNCED.get((country, region, iso))
         if known is None:

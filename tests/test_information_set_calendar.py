@@ -1,6 +1,6 @@
 """One-off holidays (a state funeral, a centenary, a bridge day a decree makes a day off) are known only from their
-announcement; regular holidays stay known in advance. Reproducer of the audit: PL 2018-11-12 (act of 2018-11-07) and GB
-2022-09-19 (announced 2022-09-10) read as known by `is_holiday_d+7` issued before."""
+announcement; regular holidays stay known in advance. PL 2018-11-12 (act of 2018-11-07) and GB 2022-09-19 (announced
+2022-09-10) once read as known by `is_holiday_d+7` issued before."""
 
 import logging
 
@@ -31,7 +31,7 @@ def late(country, zone, issue, horizon, frame_zone=None, region=None, start="201
 @pytest.mark.parametrize(
     "issue, horizon, expected",
     [
-        ("2018-11-05", 7, True),  # the audit's case: the law is of 2018-11-07
+        ("2018-11-05", 7, True),  # the law is of 2018-11-07
         ("2018-11-06", 6, True),
         ("2018-11-07", 5, True),  # known from the end of the day of the act, not at 11:45 of it
         ("2018-11-08", 4, False),
@@ -97,10 +97,56 @@ def test_a_region_only_has_its_own_one_off_days():
     assert "2020-05-08" not in bavaria.describe()
 
 
-def test_a_day_with_no_established_announcement_is_known_on_the_day_itself():
-    # Bulgaria 2015-03-02: the gazette date was not established.
-    assert late("BG", "Europe/Sofia", "2015-03-01", 1, start="2015-02-01", end="2015-04-01")
-    assert not late("BG", "Europe/Sofia", "2015-03-02", 0, start="2015-02-01", end="2015-04-01")
+def test_reformation_day_2017_is_known_from_the_end_of_2016():
+    # A day-ahead forecast of 2017-10-31 may use it, and so may any issued after the bound, 2016-12-30.
+    for region in (None, "BY", "NW", "HH"):
+        assert not late("DE", "Europe/Berlin", "2017-10-30", 1, region=region, start="2017-09-01", end="2017-12-01")
+    assert late("DE", "Europe/Berlin", "2016-12-30", 305, start="2016-12-01", end="2017-12-01")
+    assert not late("DE", "Europe/Berlin", "2016-12-31", 304, start="2016-12-01", end="2017-12-01")
+
+
+def test_a_one_off_that_is_a_regular_holiday_of_the_region_stays_static():
+    # 31 October is a holiday every year in five states: 2017 is no news there. In Hamburg it is one from 2018 only.
+    for region in ("BB", "MV", "SN", "ST", "TH"):
+        assert "is_holiday" not in source_rules([CalendarSource(country="DE", region=region, holidays="binary")]), (
+            region
+        )
+        assert not late("DE", "Europe/Berlin", "2016-10-31", 365, region=region, start="2016-10-01", end="2017-12-01")
+    hamburg = source_rules([CalendarSource(country="DE", region="HH", holidays="binary")])["is_holiday"]
+    assert "2017-10-31 to 2017-10-31" in hamburg.describe()
+
+
+def test_a_regular_holiday_under_another_name_stays_a_one_off(monkeypatch):
+    # The one-off names the day differently, so `holiday_name` and the one-hot columns do change with it.
+    source = CalendarSource(country="DE", region="SN", holidays="name")
+
+    def renamed(years):
+        calendar = source._holiday_calendar([])
+        calendar.special_public_holidays = {2017: (10, 31, "Jubilee")}
+        assert list(calendar) == [] and "2017-10-31" in calendar  # filled in as it is read
+        return calendar
+
+    assert one_off.announcements("DE", "SN", renamed) == {"2017-10-31": "2016-12-30"}
+
+
+@pytest.mark.parametrize("day", ["2015-01-02", "2015-03-02", "2015-09-21", "2015-12-31"])
+def test_bulgarian_days_off_2015_are_known_from_the_end_of_2014(day):
+    span = dict(start="2014-12-01", end="2016-02-01")
+    ahead = (pd.Timestamp(day) - pd.Timestamp("2014-12-31")).days
+    assert late("BG", "Europe/Sofia", "2014-12-31", ahead, **span)
+    assert not late("BG", "Europe/Sofia", "2015-01-01", ahead - 1, **span)
+
+
+def test_every_day_of_the_table_has_a_date_before_it():
+    """None (known on the day itself) is for a day no bound can be defended for: the docs say there is none, so list one there."""
+    for (country, region, iso), (announced, _) in one_off.ANNOUNCED.items():
+        assert announced is not None and announced < iso, (country, region, iso)
+
+
+def test_a_day_with_no_established_announcement_is_known_on_the_day_itself(monkeypatch):
+    monkeypatch.setitem(one_off.ANNOUNCED, ("PL", None, "2018-11-12"), (None, "no source"))
+    assert late("PL", "Europe/Warsaw", "2018-11-11", 1)
+    assert not late("PL", "Europe/Warsaw", "2018-11-12", 0)
 
 
 def test_a_day_the_table_lacks_warns_and_is_known_on_the_day_itself(monkeypatch, caplog):
