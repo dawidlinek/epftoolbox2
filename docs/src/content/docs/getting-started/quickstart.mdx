@@ -143,6 +143,16 @@ This guide shows you how to download electricity data and run a simple forecast 
 ## Expected Output
 
 ```
+Vintages: inputs read from an archive of revised values
+┏━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ model   ┃ predictor       ┃ series      ┃ class           ┃ ctx   ┃
+┡━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ OLS     │ load_actual_d-1 │ load_actual │ latest_revision │ False │
+│ OLS     │ load_actual_d-7 │ load_actual │ latest_revision │ False │
+│ LassoCV │ load_actual_d-1 │ load_actual │ latest_revision │ False │
+│ LassoCV │ load_actual_d-7 │ load_actual │ latest_revision │ False │
+└─────────┴─────────────────┴─────────────┴─────────────────┴───────┘
+
 Summary
 ┏━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━┓
 ┃ model   ┃ forecasts ┃ MAE     ┃
@@ -152,25 +162,30 @@ Summary
 └─────────┴───────────┴─────────┘
 
 By Horizon
-┏━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━┓
-┃ model   ┃ horizon ┃ MAE     ┃
-┡━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━┩
-│ OLS     │ 1       │ 14.8547 │
-│ LassoCV │ 1       │ 14.6445 │
-│ OLS     │ 2       │ 15.3472 │
-│ LassoCV │ 2       │ 14.8396 │
-│ OLS     │ 3       │ 14.9454 │
-│ LassoCV │ 3       │ 14.5638 │
-│ OLS     │ 4       │ 15.6970 │
-│ LassoCV │ 4       │ 15.2951 │
-│ OLS     │ 5       │ 15.8217 │
-│ LassoCV │ 5       │ 16.4123 │
-│ OLS     │ 6       │ 16.8437 │
-│ LassoCV │ 6       │ 17.6971 │
-└─────────┴─────────┴─────────┘
+┏━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━┓
+┃ model   ┃ horizon ┃ forecasts ┃ MAE     ┃
+┡━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━┩
+│ OLS     │ 1       │ 720       │ 14.8547 │
+│ LassoCV │ 1       │ 720       │ 14.6445 │
+│ OLS     │ 2       │ 720       │ 15.3472 │
+│ LassoCV │ 2       │ 720       │ 14.8396 │
+│ OLS     │ 3       │ 720       │ 14.9454 │
+│ LassoCV │ 3       │ 720       │ 14.5638 │
+│ OLS     │ 4       │ 720       │ 15.6970 │
+│ LassoCV │ 4       │ 720       │ 15.2951 │
+│ OLS     │ 5       │ 720       │ 15.8217 │
+│ LassoCV │ 5       │ 720       │ 16.4123 │
+│ OLS     │ 6       │ 720       │ 16.8437 │
+│ LassoCV │ 6       │ 720       │ 17.6971 │
+└─────────┴─────────┴───────────┴─────────┘
 ```
 
-The MAE is in EUR/MWh. Each model made 4320 forecasts: 30 issue days, 24 hours and 6 horizons.
+The MAE is in EUR/MWh. Each model made 4320 forecasts: 30 issue days, 24 hours and 6 horizons, 720 per horizon.
+
+The first table says which inputs come from an archive that keeps only the latest revision of each value, here ENTSO-E's
+actual load: a live forecast would have read an earlier one, so a backtest that uses it can look a little better than
+it would have been. The prices and the weather forecasts are not listed. See
+[Vintage classes](/epftoolbox2/model-pipeline/information-set/#vintage-classes).
 
 <Aside type="tip">
   The first run downloads data from APIs. Subsequent runs with `cache=True` load from disk instantly.

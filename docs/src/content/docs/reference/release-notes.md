@@ -161,6 +161,19 @@ Unchanged: `BaseModel.run(information_set=...)`, without a pipeline, and `leakag
 `pipeline.verify()` still reports a late predictor as a `leak` at every level, and now also what a predictor function uses late on
 an issue day it didn't sample.
 
+### First run
+
+- **The `epf init` templates run.** The model template reads `price_d-1`, which the data template didn't build: it now has the
+  `LagTransformer` for it. `epf init` names the file to provide (`data/prices.csv`), and `epf validate` says so when it is missing.
+- **A missing extra is reported first, in your process.** A model's `run()` without a pipeline raises `MissingExtraError` with the
+  model's own extra before any work, instead of failing inside a worker, naming `[torch]`, or asking for weights. In a
+  pipeline's pre-flight a missing extra now raises `MissingExtraError` also when weights are missing too (it was
+  `MissingWeightsError`).
+- **The command line.** `epf --version` exists. A missing or invalid YAML file, a missing extra or missing weights, and `epf`
+  without a terminal print one message and exit non-zero, without a traceback.
+- **`verify` shows one progress bar**, not one per probe run.
+- **The source distribution** no longer holds the repository's `.claude/`, `CLAUDE.md` and `.github/`.
+
 ### Changed defaults
 
 - **`binary_mask=None` reads each fit's binary columns from its own rows.** Which predictors are binary 0/1, and so left
