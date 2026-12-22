@@ -46,7 +46,7 @@ import numpy as np
 import pandas as pd
 
 from .._clock import current_clock
-from .._date_utils import resolve_date
+from .._date_utils import resolve_date, zone_name
 from .._imputed import filled_tail, without_filled_tail
 from ..information_set import DATA_ZONE, InformationSet
 from ..models._calendar import (
@@ -954,7 +954,7 @@ def forecast(
     source = _Data(data, span, options, refresh, deadline_at, dry_run, target)
     store = None if save_dir is None else LiveStore(save_dir)
     frame_zone = getattr(data.index, "tz", None) if isinstance(data, pd.DataFrame) else getattr(data, "timezone", None)
-    data_zone = None if frame_zone is None else str(frame_zone)
+    data_zone = None if frame_zone is None else zone_name(frame_zone) or str(frame_zone)
 
     def result(status: str, **fields: Any) -> ForecastResult:
         return ForecastResult(

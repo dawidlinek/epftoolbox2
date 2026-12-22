@@ -21,6 +21,7 @@ and hour or minute shifts are elapsed time.
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime
 import fnmatch
 import hashlib
@@ -1406,6 +1407,7 @@ class _ClockTeller:
         from .data.sources.benchmark import EpftoolboxBenchmarkSource
         from .data.sources.calendar import CalendarSource
         from .data.sources.ecmwf import EcmwfForecastSource
+        from .data.sources.energy_charts import EnergyChartsSource
         from .data.sources.entsoe import EntsoeSource
         from .data.sources.fuel import FuelSource
         from .data.sources.open_meteo import OpenMeteoSource
@@ -1417,6 +1419,7 @@ class _ClockTeller:
             TimezoneTransformer: "converter",
             EpftoolboxBenchmarkSource: "benchmark",
             EntsoeSource: "market",
+            EnergyChartsSource: "market",
             OpenMeteoSource: "market",
             CalendarSource: "market",
             EcmwfForecastSource: "market",
@@ -1851,6 +1854,8 @@ class InformationSet:
         # Column -> the periods its values came from, as the frame judged records them (`with_periods_of`), and the
         # ResampleTransformers told (`with_source_rules`), which answer for a column the frame says nothing of.
         self._frame_periods: Dict[str, Tuple[NativePeriods, ...]] = {}
+        # The zone whose wall clock the naive frame judged says it is on (`with_periods_of`): it outweighs the markets of the sources told.
+        self._frame_clock: Optional[str] = None
         # The information set `with_periods_of` made this one from, by telling it a frame's periods; None for any other.
         self._told_from: Optional["InformationSet"] = None
         self._resamplers: Tuple[Any, ...] = ()
@@ -2010,10 +2015,21 @@ class InformationSet:
         out._clock_tellers = self._clock_tellers
         out._slot_lengths = dict(self._slot_lengths)
         out._frame_periods = dict(self._frame_periods)
+        out._frame_clock = self._frame_clock
         out._resamplers = self._resamplers
         out._chained = dict(self._chained)
         out._pinned = dict(self._pinned)
         out._derived = dict(self._derived)
+        return out
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> "InformationSet":
+        """Copied on its own, it shares the transformers told, as `copy()` does: what they spread is read once they ran, which can be
+        after this. Copied as a part of something (a `Workflow`), it is told that thing's copies of them."""
+        shared = {} if memo else {"_resamplers": self._resamplers}
+        out = self.__class__.__new__(self.__class__)
+        memo[id(self)] = out
+        state = {name: value for name, value in self.__dict__.items() if name not in shared}
+        out.__dict__.update(copy.deepcopy(state, memo), **shared)
         return out
 
     def in_data_zone(self, index: pd.DatetimeIndex) -> "InformationSet":
@@ -2036,16 +2052,21 @@ class InformationSet:
     def with_periods_of(self, data: pd.DataFrame) -> "InformationSet":
         """This information set, told the periods the values of `data`'s columns came from (`df.attrs`, written by
         `ResampleTransformer`): 10:15-10:30 of an hourly actual holds the value of 10:00-11:00, known an hour after 11:00. For a
-        column the frame records, they replace what the transformers told to `with_source_rules` say. Itself when the frame
-        says nothing new."""
+        column the frame records, they replace what the transformers told to `with_source_rules` say. The wall clock a naive
+        frame names replaces the markets of the sources told (`_check_naive_clock`). Itself when the frame says nothing new."""
         found = native_periods_of(data)
-        if not self._resamplers and not self._frame_periods and not any(found.values()):
+        clock = self._frame_clock
+        if self._clock_tellers and getattr(data.index, "tz", None) is None:
+            clock = getattr(data, "attrs", {}).get(WALL_CLOCK_ATTR) or clock
+        same_clock = clock == self._frame_clock
+        if same_clock and not self._resamplers and not self._frame_periods and not any(found.values()):
             return self
         held = {**self._frame_periods, **found}
-        if held == self._frame_periods:
+        if same_clock and held == self._frame_periods:
             return self
         out = self.copy()
         out._frame_periods = held
+        out._frame_clock = clock
         out._told_from = self if self._told_from is None else self._told_from
         return out
 
@@ -2055,7 +2076,8 @@ class InformationSet:
             return True
         mine = self if self._told_from is None else self._told_from
         theirs = other if other._told_from is None else other._told_from
-        return mine is theirs and self._frame_periods == other._frame_periods
+        same = self._frame_periods == other._frame_periods and self._frame_clock == other._frame_clock
+        return mine is theirs and same
 
     def _periods_recorded(self, column: str) -> Tuple[NativePeriods, ...]:
         """The periods the values of a column of the frame came from, longer than a slot; empty for a column nothing spread."""
@@ -2760,7 +2782,8 @@ class InformationSet:
         A naive index is read on the issue zone's clock. One that `DSTNormalizeTransformer` made of a Lisbon frame is an hour behind
         Brussels', so with an issue in Brussels every value was called known an hour before it is: tomorrow's prices, out at
         13:00 Brussels, passed a 13:30 Brussels issue for the hour that Brussels delivers the day after. `frame_zone` is the zone the
-        frame itself names (`check_naive_frame`); without it, the transformers and sources told say. Zones are compared by the
+        frame itself names (`check_naive_frame`); without it, the transformers told say, then the frame `with_periods_of` was given, then
+        the sources told: a source knows its market, not the zone its data was normalised in. Zones are compared by the
         clocks they show over the frame's span, so a frame in Europe/Berlin or Europe/Warsaw is on Brussels' clock."""
         if not len(index):
             return
@@ -2768,6 +2791,8 @@ class InformationSet:
             clocks, by_transformers, labels = [("the frame", frame_zone)], True, {frame_zone}
         else:
             clocks, by_transformers, labels = _naive_clocks(self._clock_tellers)
+            if clocks and not by_transformers and self._frame_clock:
+                clocks, by_transformers, labels = [("the frame", self._frame_clock)], True, {self._frame_clock}
         if not clocks:
             return
         issue_zone = self._issue_zone(index)
@@ -4756,6 +4781,22 @@ def native_lengths(col: ResolvedColumn, step: float = 0.0, through: Optional[str
     return sorted({length for record, _ in col.native for length in record.longer_than(step, through)})
 
 
+def _end_of_skipped(record: NativePeriods, wall: np.ndarray, shift: float, ctx: _Context) -> np.ndarray:
+    """The end of a period of a naive record that starts in the hour the spring switch skips, for slots that end at `wall`; -inf for
+    any other. `DSTNormalizeTransformer` fills that hour with the mean of its neighbours, so it is known when the later one is: its
+    own length after the instant its start is moved to (02:00-03:00 ends at 04:00 summer time). On the wall clock alone its end
+    is the instant of the switch."""
+    begin, size = record.start_of(np.atleast_1d(wall))
+    out = np.full(begin.shape, -np.inf)
+    held = np.isfinite(begin)
+    if held.any():
+        start = begin[held] - shift
+        at = _to_instants(start, ctx.data_zone, ctx)
+        skipped = at == _to_instants((np.floor(start / 60.0) + 1.0) * 60.0, ctx.data_zone, ctx)
+        out[held] = np.where(skipped, at + size[held], -np.inf)
+    return out
+
+
 def _period_end(
     col: ResolvedColumn,
     end: np.ndarray,
@@ -4782,6 +4823,7 @@ def _period_end(
             shift = ctx.epoch_day * 1440.0
             whole = record.end_of(wall + shift) - shift
             whole = np.where(whole > wall, _to_instants(whole, ctx.data_zone, ctx, _second(whole)), slot)
+            whole = np.maximum(whole, _end_of_skipped(record, wall + shift, shift, ctx))
         else:
             whole = record.end_of(slot + ctx.origin_minutes) - ctx.origin_minutes
         out = np.maximum(out, end + (whole - slot))

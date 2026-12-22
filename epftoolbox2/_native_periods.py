@@ -117,6 +117,20 @@ class NativePeriods:
             out[held] = np.maximum(at, _instant_minutes(end, self.zone) if days else end)
         return out
 
+    def start_of(self, minutes: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """For slots that end at these minutes (as in `end_of`), the start and the length of the period of the value each holds;
+        NaN where nothing was spread, and for whole calendar days."""
+        minutes = np.asarray(minutes, dtype=float)
+        begin, size = np.full(minutes.shape, np.nan), np.full(minutes.shape, np.nan)
+        starts = np.array([-np.inf if start is None else start for start, *_ in self.runs])
+        run_of = np.searchsorted(starts, minutes, side="left") - 1
+        for number, (_, length, phase, days) in enumerate(self.runs):
+            if length and not days:
+                held = (run_of == number) & np.isfinite(minutes)
+                begin[held] = phase + (np.ceil((minutes[held] - phase) / length) - 1.0) * length
+                size[held] = length
+        return begin, size
+
     def to_json(self) -> list:
         return [self.zone, [list(run) for run in self.runs]]
 

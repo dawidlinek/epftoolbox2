@@ -437,7 +437,8 @@ an issue day it didn't sample.
   [Values spread over finer slots](/epftoolbox2/model-pipeline/information-set/#values-spread-over-finer-slots).
   - **What moves.** Only columns under a `realised` rule that were spread: verdicts turn later, never earlier. An
     `availability="raise"` run that passed can raise, `ctx.published()` can answer no, and a `newest_target="published"` model of
-    such a target trains some periods one day further back. Hourly frames, natively 15-minute columns and downsampled ones
+    such a target trains some periods one day further back. The hour the spring switch skips, which `DSTNormalizeTransformer` fills
+    from its neighbours, is known with the later of the two, whichever transformer runs first. Hourly frames, natively 15-minute columns and downsampled ones
     are judged as before, to the bit.
   - **Resuming.** `training_cut` gains `native_periods`, the lengths by column, only where values were spread over the run's slots and
     decide its forecasts: a published target, a series of a foundation model, an input of a `known_only` model that a longer
@@ -497,7 +498,7 @@ an issue day it didn't sample.
   - **What moves.** No number: markets on Brussels' clock, the benchmark files and every index with a zone are judged as before. A run
     whose frame is on another clock (London, Lisbon, Helsinki, Athens, New York) and whose issue zone was left at Brussels raises;
     east of Brussels its verdicts were too strict rather than too lenient. An information set told the sources alone, one of
-    them for a market on another clock, raises for a naive frame too: tell it the transformers as well.
+    them for a market on another clock, raises for a naive frame that lost its zone too: tell it the transformers as well.
 - **A report reads each member's records once.** An ensemble read the records of each of its members from the file, so a member
   that many ensembles average (the zoo leaderboard's 12 best are in every top-k) was read once per ensemble. A report now reads each
   once and hands it to every ensemble that has it. The ensembles' files, manifests and every table are bit for bit as before
