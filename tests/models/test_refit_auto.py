@@ -485,11 +485,19 @@ def test_the_frame_must_reach_back_from_each_member_s_own_anchor():
 
 
 def test_predictor_lags_count_back_whole_days():
-    """A day lag counts its days and an hour lag the days it reaches into, rounded up; a lead or a profile slot counts none."""
+    """A day lag counts its days and an hour lag the days it reaches into, rounded up; a lead or a profile slot counts none, and
+    neither takes away what a lag around it looks back, nor hides that of the column it was built from."""
     assert _days_back(["price_h05_d-6", "load_h-1", "is_monday_d+1", "price"]) == (6, "price_h05_d-6")
     assert _days_back(["load_h-1"]) == (1, "load_h-1") and _days_back(["load_h-25"]) == (2, "load_h-25")
     assert _days_back(["x_d-1_h-1", "y_d-1"]) == (2, "x_d-1_h-1")
     assert _days_back(["load_d+1", "price_h23"]) == (0, None)
+    assert _days_back(["wind_d+1_d-7"])[0] == 7 and _days_back(["price_d-1_d+1"]) == (0, None)
+    assert _days_back(["wind_d+1_h-1"])[0] == 1 and _days_back(["price_h-1_day_mean_d-1"])[0] == 2
+    assert _days_back(["price_d-7_h05"])[0] == _days_back(["price_d-7_day_mean"])[0] == 7
+    assert _days_back(["price_d-7_roll7mean_d-1"])[0] == 14 and _days_back(["wind_d+1_roll7max_d-1"])[0] == 7
+    assert (
+        _days_back(["fc_d-20240101", "fc_h-999999999"])[0] > 365 * 1000
+    )  # a name that ends in a number, no lag anyone built
 
 
 def built_from(data, first):

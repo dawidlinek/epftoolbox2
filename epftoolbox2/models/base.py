@@ -23,7 +23,6 @@ import contextvars
 import datetime
 import gc
 import inspect
-import math
 import os
 import sys
 import warnings
@@ -122,6 +121,7 @@ from ..information_set import (
     DATA_ZONE,
     InformationSetError,
     TrainingRows,
+    _built_from_name,
     check_level,
     frame_first_day,
     parse_predictor,
@@ -231,16 +231,39 @@ def _test_days(test_start: str, test_end: str) -> List[datetime.date]:
     return [first + datetime.timedelta(days=d) for d in range((last - first).days + 1)]
 
 
-def _days_back(names: Iterable[str]) -> Tuple[int, Optional[str]]:
-    """How many whole days before its row's date the oldest value of these predictors is, by their names (`price_h05_d-6` 6,
-    `load_h-1` an hour, so 1: rounded up to a day; `price_roll7mean_d-1` the 7 days ending the day before, so 7), and that
-    predictor; (0, None) if none looks back. A frame built from its first date has no such value on its first days, so a row
-    there has a missing predictor and doesn't train."""
+def _oldest_read(name: str, at: datetime.datetime, zone: Any = None) -> datetime.datetime:
+    """The oldest wall-clock time a predictor needs a row of, for its value on the row at `at`, by its name. Its last suffix moves
+    the row first and every step counts: `wind_d+1_d-7` is the row 7 days back, whose lead gives no day back. Then come the
+    window of a rolling statistic and what the column it was built from needs (`price_d-7_h05` 7 days, `price_d-7_roll7mean_d-1`
+    14). An hour, minute or second lag is elapsed time, on `zone`'s clock if given: 24 hours before the midnight after a 23-hour
+    day is 23:00 of the day before that one."""
+    base, shifts = parse_predictor(name)[-1]
+    oldest = at
+    for shift in reversed(shifts):
+        step = datetime.timedelta(minutes=shift.minutes)
+        if shift.unit == "d" or zone is None:
+            at += step
+        else:
+            row = pd.Timestamp(at).tz_localize(zone, ambiguous=True, nonexistent="shift_forward")
+            at = (row + step).tz_localize(None).to_pydatetime()
+        oldest = min(oldest, at)
+    at -= datetime.timedelta(days=rolling_days(base) - 1)
+    built_from = _built_from_name(base)
+    return min(oldest, at if built_from is None else _oldest_read(built_from, at, zone))
+
+
+def _days_back(names: Iterable[str], row: int = 730_000, zone: Any = None) -> Tuple[int, Optional[str]]:
+    """How many dates before its row's the oldest value of these predictors is, by their names (`_oldest_read`: `price_h05_d-6` 6,
+    `load_h-1` an hour before midnight, so 1; `price_roll7mean_d-1` the 7 days ending the day before, so 7), and that predictor;
+    (0, None) if none looks back. A frame built from its first date has no such value on its first days, so a row there has a
+    missing predictor and doesn't train. Of ordinary days, whatever `row`, or on `zone`'s clock before the date `row` (an
+    ordinal)."""
     deepest, which = 0, None
     for name in dict.fromkeys(names):
-        base, shifts = parse_predictor(name)[-1]
-        minutes = sum(shift.minutes for shift in shifts) - 1440 * (rolling_days(base) - 1)
-        days = math.ceil(-minutes / 1440) if minutes < 0 else 0
+        try:
+            days = row - _oldest_read(name, datetime.datetime.fromordinal(row), zone).toordinal()
+        except (OverflowError, ValueError):  # before the calendar's year 1: a name that ends in a date (`x_d-20240101`)
+            days = row - 1
         if days > deepest:
             deepest, which = days, name
     return deepest, which
@@ -250,7 +273,8 @@ class _FrameHead:
     """From which local date on a frame has its rows whole, and a predictor that looks back has its values.
 
     `first` is the date of its first row and `whole` the first with a row of its earliest period, the day after where the frame
-    starts later in the day (at 01:00, say, a UTC midnight in Warsaw): the fits of the periods before have no row on `first`.
+    starts later in the day (at 01:00, say, a UTC midnight in Warsaw): the fits of the periods before have no row on `first`. A
+    date that starts late on its zone's clock (01:00 where a spring switch skips midnight) is whole from there.
     """
 
     def __init__(self, data: pd.DataFrame, freq: str):
@@ -264,20 +288,25 @@ class _FrameHead:
 
     def _from(self, row: int) -> int:
         """The first date (its ordinal) every period of which comes at or after this row."""
-        return self._wall[row].toordinal() + int(self._periods[row] > self._periods.min())
+        at, zone = self._wall[row], self._data.index.tz
+        late = self._periods[row] > self._periods.min()
+        if late and zone is not None:
+            late = at > at.normalize().tz_localize(zone, ambiguous=True, nonexistent="shift_forward").tz_localize(None)
+        return at.toordinal() + int(late)
 
     def holds_from(self, names: Iterable[str]) -> int:
         """The first date, as an ordinal, from which every period's row has the values of all these predictors: `whole`, or later
         where one that looks back starts empty. A lag built from the frame itself is empty for as long as it looks back, one
         built before the frame was cut isn't, or for less. A column empty for longer than that is short of its own data, which
-        an earlier frame wouldn't give, so no more than `_days_back` is counted, and a day for an hour lag: across the 23-hour
-        day midnight's row reads one date further back."""
+        an earlier frame wouldn't give, so no more than `_days_back` is counted, and a day more for an elapsed lag across a 23-hour
+        day, where midnight's row reads one date further back."""
         whole = self.whole.toordinal()
         latest = whole
         for name in dict.fromkeys(names):
             if name not in self._found:
                 back = _days_back([name])[0]
-                back += any(shift.unit == "h" for shift in parse_predictor(name)[-1][1]) if back else 0
+                if back:
+                    back += _days_back([name], whole + back, self._data.index.tz)[0] > back
                 self._found[name] = whole + back
                 if back and name in self._data.columns:
                     there = np.flatnonzero(pd.notna(self._data[name].to_numpy()))
@@ -2628,10 +2657,17 @@ class BaseModel(ABC):
         fit, as silently. So the earliest row must be dated where the values start (`_FrameHead.holds_from`), as the forecast's
         own list has them (`_lists_read`). A lag built before the frame was cut is there from the first row and asks for nothing.
 
-        The day named has every predictor's `_days_back` before the earliest row, which is exact for a frame built from it: a day
-        later drops a row some fit trains on. It is a day or more early only for a rolling statistic that takes fewer days than
-        its window (`min_days`), a lag the frame holds, and an hour lag under `"published"` that no late period needs whole. A
-        model whose settings accept shorter fits (`_why_short_fits`) warns instead."""
+        The day named has every predictor's `_days_back` before the earliest row, on the frame's own clock, which is exact for a
+        frame built from it: a day later drops a row some fit trains on. It is a day or more early only for a rolling statistic
+        that takes fewer days than its window (`min_days`), a lag the frame holds, and an hour lag under `"published"` that no late
+        period needs whole.
+
+        One frame is refused though every fit has its rows. Under `"published"` with a target known hours after its slot, the late
+        periods' newest target is a day older than the early ones', and so is their first row. A frame that starts on that date
+        after midnight but before those periods (at 01:00 to 03:00, say) is asked for the whole date, since the periods are held
+        to one first date.
+
+        A model whose settings accept shorter fits (`_why_short_fits`) warns instead."""
         if windows is not None:
             issued = [datetime.date.fromisoformat(day) for day in windows.issue_days(weekdays)]
         elif test_start is None or test_end is None:
@@ -2655,12 +2691,13 @@ class BaseModel(ABC):
                     at = int(np.argmin(rows)) if on is None else int(np.flatnonzero(on)[np.argmin(rows[on])])
                     found.append(_FirstRow(int(rows[at]), issued[at], int(horizon), width, rule, names))
         back = {names: _days_back(names) for uses in read.values() for names in uses}
+        zone = data.index.tz
         if not found:
             # Nothing asks for a day but the first forecast's own row, and an expanding window's one training row.
             if starts > first:
-                rows = 0 if self._fits_nothing else 1 + max(int(h) for h in horizons)
-                lag = max((days for days, _ in back.values()), default=0)
-                needed = first - datetime.timedelta(days=rows + lag)
+                row = first.toordinal() - (0 if self._fits_nothing else 1 + max(int(h) for h in horizons))
+                lag, _ = _days_back((name for names in back for name in names), row, zone)
+                needed = datetime.date.fromordinal(row - lag)
                 raise ValueError(
                     f"{self.name}: the first forecast is issued on {first}, but the frame starts on {starts}. Start the frame on "
                     f"{needed} or earlier{'' if self._fits_nothing else ' (one training row; an expanding window trains on every row before)'}, "
@@ -2678,9 +2715,11 @@ class BaseModel(ABC):
             return
         validation = None if windows is None else windows.validation
         kind = "validation " if validation and validation[0] <= worst.issued.isoformat() <= validation[1] else ""
+        # On the frame's clock: an elapsed lag across a 23-hour day reads one date further back than `back` says.
+        needed = min(row - _days_back(names, row, zone)[0] for names, row in {(one.names, one.row) for one in found})
         needed = datetime.date.fromordinal(min(needed, head.whole.toordinal() - 1))
+        lag, lagged = _days_back(worst.names, worst.row, zone)
         row = datetime.date.fromordinal(worst.row)
-        lag, lagged = back[worst.names]
         read_on = "" if not lag else f", and its {lagged} reads {lag} day{'s' if lag > 1 else ''} before that"
         begins = f"the frame starts on {starts}"
         if head.whole != head.first:

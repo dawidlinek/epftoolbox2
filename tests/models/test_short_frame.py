@@ -14,7 +14,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from epftoolbox2.data.transformers import RollingStatsTransformer
+from epftoolbox2.data.transformers import (
+    DailyProfileTransformer,
+    DailyStatsTransformer,
+    LagTransformer,
+    RollingStatsTransformer,
+)
 from epftoolbox2.information_set import Availability, InformationSet
 from epftoolbox2.models import LEARModel, NaiveModel, OLSModel
 from epftoolbox2.models._worker import _worker_init
@@ -77,10 +82,27 @@ def cut(data, first):
     return data[data.index.tz_localize(None).normalize() >= pd.Timestamp(first)]
 
 
-def built_from(data, first):
-    """The frame as a pipeline fetching from `first` builds it: no `price_d-1` on its first date."""
+# Predictors whose last suffix alone doesn't say how far back they look: what builds them, and the days they look back.
+WEEK_LAG = LagTransformer("price", 7, "day")
+NESTED = {
+    "price_d-7_day_mean": ([WEEK_LAG, DailyStatsTransformer("price_d-7", ["mean"])], 7),
+    "price_d-7_h05": ([WEEK_LAG, DailyProfileTransformer("price_d-7")], 7),
+    "price_d-7_roll7max_d-1": ([WEEK_LAG, RollingStatsTransformer("price_d-7", 7, "max", 1)], 14),
+    "wind_d+1_d-1": ([LagTransformer("wind_d+1", 1, "day")], 1),
+    "wind_d+1_d-7": ([LagTransformer("wind_d+1", 7, "day")], 7),
+    "wind_d+1_h-24": ([LagTransformer("wind_d+1", 24, "hour")], 1),
+    "wind_d+1_h-1": ([LagTransformer("wind_d+1", 1, "hour")], 1),
+    "load_d+{horizon}_h-1": ([LagTransformer(["load_d+1", "load_d+2"], 1, "hour")], 1),
+}
+
+
+def built_from(data, first, name=None):
+    """The frame as a pipeline fetching from `first` builds it: no `price_d-1` on its first date, and with `name` that column of
+    `NESTED`, empty for as long as it looks back."""
     out = cut(data, first).copy()
     out["price_d-1"] = calendar_shift(out["price"], -1)
+    for step in NESTED[name][0] if name is not None else ():
+        out = step.transform(out)
     return out
 
 
@@ -132,22 +154,27 @@ CASES = {
     "windows": (PREDICTORS, "2023-02-02", {}, [14, 48]),
     "windows-expanding": (PREDICTORS, "2023-02-02", {}, [48, "expanding"]),
     "sundays": (PREDICTORS, "2023-02-04", {"issue_days": ["sunday"]}, 48),  # the 26th is the first issue day
+    **{name: ([*PREDICTORS, name], shift("2023-02-02", -days), {}, 48) for name, (_, days) in NESTED.items()},
 }
 
 
 @pytest.mark.parametrize(("predictors", "needed", "kwargs", "window"), CASES.values(), ids=CASES)
 def test_the_day_asked_for_is_exact(market, monkeypatch, predictors, needed, kwargs, window):
-    def run(frame):
+    nested = predictors[-1] if isinstance(predictors, list) and predictors[-1] in NESTED else None
+
+    def run(first):
+        frame = built_from(market, first, nested)
         return keyed(OLSModel(predictors, training_window=window).run(frame, *TEST, horizon=2, **kwargs)._results)
 
+    long = run("2022-12-01")
     if window == [48, "expanding"]:  # the expanding member's forecasts follow the frame's start, the other's don't
-        assert run(built_from(market, needed))
+        assert run(needed)
     else:
-        assert run(built_from(market, needed)) == run(market)
+        assert run(needed) == long
     with pytest.raises(ValueError, match=f"Start the frame on {needed} or earlier"):
-        run(built_from(market, shift(needed, 1)))
+        run(shift(needed, 1))
     check_off(monkeypatch)
-    assert run(built_from(market, shift(needed, 1))) != run(market)
+    assert run(shift(needed, 1)) != long
 
 
 def test_the_first_validation_forecast_counts(market):
@@ -253,18 +280,40 @@ def test_where_a_lag_s_values_start(start):
     assert starts_empty(late, "price_d-1") == 1  # short of its own data, which an earlier frame wouldn't give
 
 
-def test_an_hour_lag_over_the_spring_switch_names_a_day_that_works(market):
-    """Midnight of 28 March reads `load_h-72` at 23:00 on the 24th: a frame from the 25th, three dates before, isn't enough."""
-    frame = make_market_data(start="2023-03-01", days=60, horizon=1)
+@pytest.mark.parametrize("name", ["load_h-72", "load_min-4320"])
+def test_an_hour_or_minute_lag_over_the_spring_switch_names_a_day_that_works(monkeypatch, name):
+    """Midnight of 28 March reads the load 72 elapsed hours before at 23:00 on the 24th: a frame from the 25th, three dates before,
+    isn't enough, and one from any later day is told the 24th at once."""
+    frame = make_market_data(start="2023-03-01", days=60, horizon=1, noise=5.0)
 
     def run(first):
         data = cut(frame, first)
-        model = OLSModel([*PREDICTORS, "load_h-72"], training_window=20)  # rows from 28 March for an issue on 18 April
-        return model.run(data.assign(**{"load_h-72": data["load"].shift(72)}), "2023-04-18", "2023-04-18", horizon=1)
+        model = OLSModel([*PREDICTORS, name], training_window=20)  # rows from 28 March for an issue on 18 April
+        ref = model.run(data.assign(**{name: data["load"].shift(72)}), "2023-04-18", "2023-04-18", horizon=1)
+        return keyed(ref._results)
 
-    with pytest.raises(ValueError, match="rows from 2023-03-28.*Start the frame on 2023-03-24 or earlier"):
-        run("2023-03-25")
-    run("2023-03-24")
+    for first in ("2023-03-25", "2023-03-26", "2023-03-27", "2023-03-30"):
+        with pytest.raises(ValueError, match="rows from 2023-03-28.*Start the frame on 2023-03-24 or earlier"):
+            run(first)
+    assert run("2023-03-24") == run("2023-03-01")
+    check_off(monkeypatch)
+    assert run("2023-03-25") != run("2023-03-01")
+
+
+def test_an_hour_lag_of_a_naive_forecast_over_the_spring_switch_names_a_day_that_works():
+    """A model that fits nothing asks for the issue day's own row, whose midnight reads `price_h-24` two dates back."""
+    frame = make_market_data(start="2023-03-01", days=40, horizon=1)
+
+    def run(first):
+        data = cut(frame, first)
+        data = data.assign(**{"price_h-24": data["price"].shift(24)})
+        return NaiveModel(["price_h-24"]).run(data, "2023-03-27", "2023-03-29", horizon=1)
+
+    with pytest.raises(
+        ValueError, match="issued on 2023-03-27, but the frame starts on 2023-03-28.*on 2023-03-25 or ear"
+    ):
+        run("2023-03-28")
+    assert run("2023-03-25").produced == 3 * 24
 
 
 @pytest.mark.parametrize("refit", [None, "7D"])
@@ -326,6 +375,22 @@ def test_a_first_date_that_starts_late_isn_t_whole(market):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         assert model.run(daytime, *TEST, horizon=2).produced == 5 * 2 * 12  # a frame of days from 08:00 on is whole
+
+
+def test_a_date_whose_clock_skips_midnight_is_whole_from_its_first_hour(monkeypatch):
+    """Santiago's clock goes from midnight to 01:00 on 3 September 2023: a frame from that date has every row it has."""
+    market = make_market_data(start="2023-08-01", days=60, tz="America/Santiago", horizon=1, noise=5.0)
+
+    def run(first):
+        model = OLSModel([*PREDICTORS, "price_d-1"], training_window=10)
+        return keyed(model.run(built_from(market, first), "2023-09-15", "2023-09-15", horizon=1)._results)
+
+    assert built_from(market, "2023-09-03").index[0].hour == 1
+    assert run("2023-09-03") == run("2023-08-01")  # rows from the 4th, whose price_d-1 is the 3rd's
+    with pytest.raises(ValueError, match="Start the frame on 2023-09-03 or earlier"):
+        run("2023-09-04")
+    check_off(monkeypatch)
+    assert run("2023-09-04") != run("2023-08-01")
 
 
 def test_a_function_s_list_counts_on_its_own_days(market):
