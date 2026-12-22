@@ -63,7 +63,7 @@ class PooledModel:
             the value 0 in that zone, its standardised mean.
         name: The name of the pooled model, which names its results in each zone; the inner model's name if not given.
 
-    Refused in this step: a predictor function of `ctx`, a list of training windows, `newest_target="published"` (each zone
+    Not supported, and refused when built: a predictor function of `ctx`, a list of training windows, `newest_target="published"` (each zone
     issues on its own clock, and one fit serves them all), `NaiveModel`, which fits nothing, a model of day or pooled
     units (`_unit_kind`, `models._units`), which fits every period of a day at once, and a per-row target (`normalise_by`,
     `bounds`, `zero_when`). A shared fit is made by the
@@ -122,14 +122,12 @@ class PooledModel:
 
 
 def check_pooled_model(model: Any) -> None:
-    """A ValueError (TypeError for something that isn't a model) unless `PooledModel` can fit `model` over zones in this step."""
+    """A ValueError (TypeError for something that isn't a model) unless `PooledModel` can fit `model` over zones."""
     if not isinstance(model, BaseModel):
         raise TypeError(f"PooledModel pools a model such as OLSModel, got {type(model).__name__}")
     what = f"PooledModel({type(model).__name__}({model.name!r}))"
     if not getattr(type(model), "_pooled_ok", True):
-        raise ValueError(
-            f"{what}: {type(model).__name__} can't be pooled over zones in this step. Run it in each zone."
-        )
+        raise ValueError(f"{what}: {type(model).__name__} can't be pooled over zones. Run it in each zone.")
     if model._fits_nothing:
         raise ValueError(
             f"{what}: {type(model).__name__} fits nothing, so there is no fit to pool. Run it in each zone."
@@ -137,7 +135,7 @@ def check_pooled_model(model: Any) -> None:
     if getattr(model, "_unit_kind", "period") != "period":
         raise ValueError(
             f"{what}: {type(model).__name__} fits {model._unit_kind} units (every period of a day at once), which can't be "
-            "pooled over zones in this step. Run it in each zone."
+            "pooled over zones. Run it in each zone."
         )
     if not type(model)._can_refit():
         raise ValueError(
@@ -146,14 +144,14 @@ def check_pooled_model(model: Any) -> None:
         )
     if model._ctx_fn is not None:
         raise ValueError(
-            f"{what}: a predictor function of `ctx` can't be pooled in this step; give the predictors as a list."
+            f"{what}: PooledModel doesn't support a predictor function of `ctx`; give the predictors as a list."
         )
     if len(model._members) > 1:
-        raise ValueError(f"{what}: a list of training windows can't be pooled in this step; pool each window's model.")
+        raise ValueError(f"{what}: PooledModel doesn't support a list of training windows; pool each window's model.")
     given = [key for key in _row_target.PARAMETERS if getattr(model, key, None) is not None]
     if given:
         raise ValueError(
-            f"{what}: {', '.join(given)} (a per-row target) can't be pooled over zones in this step: a pooled fit reads each "
+            f"{what}: {', '.join(given)} (a per-row target) can't be pooled over zones: a pooled fit reads each "
             "zone's rows itself. Run the model in each zone."
         )
     if model.newest_target != "d-1":
