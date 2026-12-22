@@ -120,6 +120,14 @@ def test_summary_warns_once_when_a_model_lacks_keys_and_keeps_its_numbers():
     assert len(messages(report.compute_all)) == 1
 
 
+def test_summary_names_only_the_models_with_the_fewest_forecasts_among_many():
+    records = forecast_records(1, RUN_DATES)
+    models = {f"m{i:02d}": records for i in range(30)}
+    (message,) = messages(report_of(**models, short=records[1:]).summary)
+    assert f"short: {len(records) - 1}" in message and "and 21 more" in message
+    assert message.count(f": {len(records)}") == 9
+
+
 def test_summary_warns_on_equal_counts_of_different_keys():
     records = forecast_records(1, RUN_DATES)
     assert messages(report_of(a=records[1:], b=records[:-1]).summary)

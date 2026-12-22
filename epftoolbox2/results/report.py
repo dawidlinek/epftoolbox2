@@ -1827,6 +1827,10 @@ def _flag_unequal_counts(table: pd.DataFrame, group_keys: Sequence[str], models:
     )
 
 
+# How many models `_flag_unequal_keys` names with their counts.
+_NAMED_MODELS = 10
+
+
 def _flag_unequal_keys(model_dfs: Mapping[str, pd.DataFrame]) -> None:
     """Say so when the models of `summary()` don't hold the same forecast keys (equal counts don't prove it). As in
     `leaderboard()`, a key without a finite prediction and actual is not held. The frames are in `RECORD_ORDER`, so equal
@@ -1844,7 +1848,12 @@ def _flag_unequal_keys(model_dfs: Mapping[str, pd.DataFrame]) -> None:
         held.append([np.array([finite.sum()]), *(df[c].to_numpy()[finite] for c in columns)])
     if all(np.array_equal(a, b) for other in held[1:] for a, b in zip(held[0], other)):
         return
-    counts = ", ".join(f"{name}: {len(df)}" for name, df in model_dfs.items())
+    named = list(model_dfs)
+    if len(named) > _NAMED_MODELS:  # a zoo of hundreds: the ones with the fewest forecasts
+        named = sorted(named, key=lambda name: len(model_dfs[name]))[:_NAMED_MODELS]
+    counts = ", ".join(f"{name}: {len(model_dfs[name])}" for name in named)
+    if len(named) < len(model_dfs):
+        counts += f", and {len(model_dfs) - len(named)} more with as many or more"
     warnings.warn(
         f"These models have different forecast sets ({counts}), so their MAEs are on different samples. "
         "leaderboard(benchmark=...) and compare() compare them on the keys each pair shares (the ratio column), mcs() and "
