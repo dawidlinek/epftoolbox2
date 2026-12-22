@@ -1,4 +1,4 @@
-"""Engine groups (step 5h): `ModelPipeline(engine="on")` runs the models that can be fitted from shared statistics together.
+"""Engine groups: `ModelPipeline(engine="on")` runs the models that can be fitted from shared statistics together.
 
 A **group** is the engine-capable models of a run (`BaseModel._engine_capable`) with one refit block rule (`_refit_block`:
 None, a `"kD"`/`"kMS"` rule, or the coarsest of `"auto"`'s) that read their period frames as BaseModel does, in list order;

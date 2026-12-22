@@ -614,7 +614,7 @@ def cmd_validate(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Live commands (step 8i): forecast, refit, mark-delivered, status, monitor, snapshot
+# Live commands: forecast, refit, mark-delivered, status, monitor, snapshot
 #
 # Each returns its exit code (`main` hands it to the shell): `forecast` the code of the issue status (0 ok, 10 fallback,
 # 20 skipped, 30 late, 75 busy), `monitor` 0 or 3 (an alert fired), `snapshot` 0, 4 (a warning) or 1, the others 0, and every

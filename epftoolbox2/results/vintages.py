@@ -1,4 +1,4 @@
-"""Vintage classes: what the archive of each input a model read holds (step 3h).
+"""Vintage classes: what the archive of each input a model read holds.
 
 A rule's class (`Availability(vintage=...)`) says what the frame holds of a column: `snapshot` (each value as published at a
 stated time), `row_stamp` (a trustworthy stamp of each value's first publication), `last_write_stamp` (a stamp of its last

@@ -1,4 +1,4 @@
-"""What one live call of `ModelPipeline.forecast()` gives (step 8e): `ForecastResult`, its issue status and exit code, and the
+"""What one live call of `ModelPipeline.forecast()` gives: `ForecastResult`, its issue status and exit code, and the
 export of the delivered forecasts on the market's products or on the forecast periods.
 
 **Statuses** (decision 9 and 11 of the step 8 spec): an issue's status is the call's, never a record's.

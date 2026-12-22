@@ -1,4 +1,4 @@
-"""How a `PooledModel` runs (step 7g): one fit per pooled unit over every zone of a run, each zone's forecasts in its own store.
+"""How a `PooledModel` runs: one fit per pooled unit over every zone of a run, each zone's forecasts in its own store.
 
 `ModelPipeline.run(data={zone: frame})` makes a **member** per zone (`member_of`: a copy of the pooled model's inner model under
 the pooled model's name, with `_pooled`, what that zone's manifest records), checks each on its own frame as it checks any model

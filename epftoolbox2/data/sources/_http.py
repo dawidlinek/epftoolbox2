@@ -1,4 +1,4 @@
-"""One HTTP request with retries for every source, on the clock and within a refresh's time (step 8b).
+"""One HTTP request with retries for every source, on the clock and within a refresh's time.
 
 `request(session, url, ...)` sends a GET, asks again after a network error or an answer the source's `read` calls
 transient (it returns a `Retry`), waits between attempts (the server's Retry-After, else `backoff * 2**attempt`, at most

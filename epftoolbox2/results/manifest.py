@@ -524,7 +524,7 @@ class Manifest:
     # learner) or whose stored forecasts it reads (`models._chained`: "chained.{column}"): path ("base", "learner") -> where it
     # was chosen; None (and no key) when there is none. Provenance.
     nested_search: Optional[Dict[str, Dict[str, Any]]] = None
-    # "live" for a model of a live directory (`check_and_write_live`, step 8c); None (and no key) for a backtest's. Not one of
+    # "live" for a model of a live directory (`check_and_write_live`); None (and no key) for a backtest's. Not one of
     # the compared fields, so no configuration digest moves: a backtest run refuses a live manifest, and a live call a
     # backtest's, whatever else they hold.
     mode: Optional[str] = None

@@ -1707,7 +1707,7 @@ class Served:
     status: str = "served"
     reason: Optional[str] = None
     notes: List[str] = field(default_factory=list)
-    # What a live call records of the issue (step 8e): the model's manifest of the issue day (`issue_manifest`) and each planned
+    # What a live call records of the issue: the model's manifest of the issue day (`issue_manifest`) and each planned
     # key's list (`issue_lists`); None for a model whose fits aren't stored.
     manifest: Any = field(default=None, repr=False)
     lists: Optional[Dict[Tuple[int, int], List[str]]] = field(default=None, repr=False)

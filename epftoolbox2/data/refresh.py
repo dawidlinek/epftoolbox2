@@ -1,4 +1,4 @@
-"""What a `DataPipeline.run` did, source by source: `DataPipeline.last_refresh` (step 8b).
+"""What a `DataPipeline.run` did, source by source: `DataPipeline.last_refresh`.
 
 `run(start, end, cache, *, budget=, deadline=, timeout=, retries=, on_failure=)` refreshes the sources one after another,
 each within what is left of the time (`budget` seconds from the start, `deadline` an instant, the earlier of the two), and

@@ -710,7 +710,7 @@ class _Store:
         if self._live != is_live_dir(self.path.parent) and (lock or self._live):
             raise LiveDirectoryError(
                 f"{self.path}: {self.path.parent} is a live directory ({LIVE_FILE}), which a backtest run doesn't write "
-                "into: its revisions are written and committed by the live calls (step 8). Run the backtest into another "
+                "into: its revisions are written and committed by the live calls. Run the backtest into another "
                 "save_dir."
                 if not self._live
                 else f"{self.path}: {self.path.parent} is no live directory (no {LIVE_FILE}): live revisions are written "

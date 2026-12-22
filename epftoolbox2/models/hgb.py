@@ -1,4 +1,4 @@
-"""`HistGBModel`: scikit-learn's histogram gradient boosting, pooled over the periods of a day by default (step 6k).
+"""`HistGBModel`: scikit-learn's histogram gradient boosting, pooled over the periods of a day by default.
 
 `periods="pooled"` fits one model per (horizon, refit day) on the (date, period) rows of every period (`models._units`, the
 research's "global" rows, `zoo_classic/code/ztree.py`), each predictor read on its period's own row, the virtual `period` a

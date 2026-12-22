@@ -1,4 +1,4 @@
-"""A `SnapshotArchive` replayed as a data source (`ArchiveSource`, step 8j): the values as they were downloaded at a stated time.
+"""A `SnapshotArchive` replayed as a data source (`ArchiveSource`): the values as they were downloaded at a stated time.
 
 A provider's API gives today's values, revisions included, so a backtest that reads it sees forecasts as they were rewritten after
 the gate. An archive that a scheduled job filled (`SnapshotArchive.record`) holds every fetch as it came. `ArchiveSource` reads it

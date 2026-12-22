@@ -1,4 +1,4 @@
-"""Gradient-boosted trees of LightGBM, XGBoost and CatBoost: `LightGBMModel`, `XGBoostModel`, `CatBoostModel` (step 6o).
+"""Gradient-boosted trees of LightGBM, XGBoost and CatBoost: `LightGBMModel`, `XGBoostModel`, `CatBoostModel`.
 
 Each runs as `HistGBModel` does (`models/hgb.py`): `periods="pooled"` (the default) fits one model per (horizon, refit day) on the
 (date, period) rows of every period (`models._units`, the research's "global" rows), each predictor read on its period's own

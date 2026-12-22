@@ -1,4 +1,4 @@
-"""Checks before export (step 8f): `ForecastChecks`, what each check finds on a member's day, and records turned by them.
+"""Checks before export: `ForecastChecks`, what each check finds on a member's day, and records turned by them.
 
 A **member-day** is one member's forecasts of one (issue day, horizon), so of one target day: the keys `(hour, horizon,
 run_date)` of one `run_date` and `horizon`. `ForecastChecks` looks at the predictions of a member-day and at the clock alone,

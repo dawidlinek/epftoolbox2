@@ -1,4 +1,4 @@
-"""What a live revision keeps of its issue (step 8f), as functions over a frame and records: what `forecast()` (8e) writes into
+"""What a live revision keeps of its issue, as functions over a frame and records: what `forecast()` (8e) writes into
 `issues/<issue>/r<rev>/` (`results.live.LiveRevision.directory`) before it commits the revision.
 
 - `snapshot(frame, models, plan, issue, zone=)`: the input snapshot, every column any model read on the issue rows of D as float64 with

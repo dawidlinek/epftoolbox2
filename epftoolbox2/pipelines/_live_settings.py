@@ -1,4 +1,4 @@
-"""The `live:` section of a `Workflow` YAML (step 8i): what `epf forecast`, `epf refit`, `epf status`, `epf mark-delivered` and
+"""The `live:` section of a `Workflow` YAML: what `epf forecast`, `epf refit`, `epf status`, `epf mark-delivered` and
 `epf monitor` read besides the pipelines.
 
     live:

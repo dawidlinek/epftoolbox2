@@ -1,4 +1,4 @@
-"""The history accessor (step 6h): the series a sequence model (a foundation model, 6i) reads for a forecast, cut by the
+"""The history accessor: the series a sequence model (a foundation model, 6i) reads for a forecast, cut by the
 information set.
 
 A sequence model reads series, not the predictor columns of a row. For the forecast issued on D at horizon h:

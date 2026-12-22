@@ -1,4 +1,4 @@
-"""Per-row targets (step 7c): a model's `normalise_by`, `bounds` and `zero_when`, one seam in the worker.
+"""Per-row targets: a model's `normalise_by`, `bounds` and `zero_when`, one seam in the worker.
 
 - `normalise_by="<column>"`: each training row's target is divided by that row's value of the column, and the forecast is
   multiplied by the issue row's value. A training row whose value is missing or not positive drops out, as a row with a missing

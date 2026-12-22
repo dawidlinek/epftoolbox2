@@ -23,7 +23,7 @@ EXTRAS: Dict[str, Tuple[str, ...]] = {
     "patchtst-fm": ("tsfm_public", "torch", "transformers"),
     "timesfm": ("timesfm3", "torch", "safetensors"),
     "timestral": ("timestral", "torch", "safetensors"),
-    # The in-context families (step 6e), each with torch, which its package imports.
+    # The in-context families, each with torch, which its package imports.
     "tabpfn": ("tabpfn", "torch"),
     "tabicl": ("tabicl", "torch"),
 }

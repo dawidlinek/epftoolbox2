@@ -1,4 +1,4 @@
-"""Archives of raw downloads (`SnapshotArchive`, step 8j): what each source returned and when, kept as evidence and for replay.
+"""Archives of raw downloads (`SnapshotArchive`): what each source returned and when, kept as evidence and for replay.
 
 Whoever runs an operations pipeline calls `SnapshotArchive(path).record(data_pipeline)` on a schedule of their own (cron, a systemd
 timer, a SLURM job: the library schedules nothing and never edits a crontab). Each call fetches every source of the pipeline over

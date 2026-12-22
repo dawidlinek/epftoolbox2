@@ -2307,7 +2307,7 @@ PARAM_SCHEMAS: dict[str, list[dict]] = {
         },
         *_row_target_fields(),
     ],
-    # Foundation models (step 6i): pretrained sequence models of the target's history; weights from `epf weights fetch`.
+    # Foundation models: pretrained sequence models of the target's history; weights from `epf weights fetch`.
     "T0Model": [
         {"name": "name", "description": "Model display name", "required": False, "default": "t0", "kind": "text"},
         {
@@ -2630,7 +2630,7 @@ PARAM_SCHEMAS: dict[str, list[dict]] = {
             "choices": ["d-1", "published"],
         },
     ],
-    # The in-context families (step 6e).
+    # The in-context families.
     "TabPFNModel": _in_context_fields("TabPFN", 4, "Prior-Labs/TabPFN-v2-reg"),
     "TabICLModel": _in_context_fields("TabICL", 8, "jingang/TabICL"),
     "MAEEvaluator": [],
@@ -3110,7 +3110,7 @@ _MODELS = [
     "PatchTSTFMModel",
     "TimestralModel",
     "TimesFMModel",
-    # The in-context families (step 6e).
+    # The in-context families.
     "TabPFNModel",
     "TabICLModel",
 ]
