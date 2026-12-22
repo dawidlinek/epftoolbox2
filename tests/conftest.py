@@ -6,6 +6,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+# Each pytest-xdist worker is a process of its own, and by default numpy opens one BLAS thread per core in every one of them: 12
+# workers on 12 cores, 144 threads. One each, set before anything imports numpy; a value given from outside stays.
+if "PYTEST_XDIST_WORKER" in os.environ:
+    for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ.setdefault(_name, "1")
+
 
 @pytest.fixture
 def entsoe_api_key():
