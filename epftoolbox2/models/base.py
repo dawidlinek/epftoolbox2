@@ -2662,8 +2662,8 @@ class BaseModel(ABC):
 
         The day named has every predictor's `_days_back` before the earliest row, on the frame's own clock, which is exact for a
         frame built from it: a day later drops a row some fit trains on. It is a day or more early only for a rolling statistic
-        that takes fewer days than its window (`min_days`), a lag the frame holds, and an hour lag under `"published"` that no late
-        period needs whole.
+        that takes fewer days than its window (`min_days`), a lag the frame holds, an hour lag under `"published"` that no late
+        period needs whole, and a value no frame has (the rolling maximum of a lag, over the hour a spring switch skips).
 
         One frame is refused though every fit has its rows. Under `"published"` with a target known hours after its slot, the late
         periods' newest target is a day older than the early ones', and so is their first row. A frame that starts on that date

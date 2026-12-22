@@ -41,8 +41,9 @@ or holds a day with a missing value or with no rows, is NaN, and a model skips t
 have no value (start the data a year before the first training row), and one missing hour takes the value of the 365 windows
 it falls in rather than giving a "365-day" maximum of what is left. A smaller `min_days` leaves the missing days out of the
 windows they fall in: the renewables study's proxy took `min_days=60` (pandas' `min_periods`), so it had a value 60 days
-into its data. Windows are of local calendar days, so the statistic of a day after a clock change is that of its 23 or 25
-hours.
+into its data. The values of the frame's first `window_days` days then depend on where the frame starts, and a run accepts a
+frame [that starts too late](/epftoolbox2/model-pipeline/training-windows/#a-frame-that-starts-too-late) for whole windows.
+Windows are of local calendar days, so the statistic of a day after a clock change is that of its 23 or 25 hours.
 
 ```python
 from epftoolbox2.data.transformers import RollingStatsTransformer

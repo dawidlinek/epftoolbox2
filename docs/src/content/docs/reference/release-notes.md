@@ -20,13 +20,20 @@ Notes for changes that need something from you. The full list of changes of a re
   - **LEAR's default windows need two years.** They hold one of 728 days. On less data give, say,
     `training_window=[56, 84, "expanding"]`.
   - **`refit` models count days as every model does now.** A lag the data holds from its first row, built before the frame was cut,
-    no longer counts. A rolling statistic (`price_roll7mean_d-1`) counts its whole window, and a first date that starts after
-    midnight isn't a day, so data that passed by a day or a few can now be refused.
+    no longer counts. A rolling statistic (`price_roll7mean_d-1`) counts its whole window, a lag counts inside or around another
+    feature too (`price_d-7_day_mean`, `wind_d+1_h-1`), and a first date that starts after midnight isn't a day, so data that
+    passed by a day or a few can now be refused.
   - **`ResidualModel(warmup=...)` and `ShapeModel(min_native_days=...)` warn instead.** They accept shorter fits, so data too short for
     the base's or the shape's window runs with a `UserWarning` naming the day, with `refit` too, where it raised. A `warmup` shorter
-    than the learner's int window warns as well.
-  - **`ResidualModel` without `warmup=`** starts its base's forecasts later when the base reads a rolling statistic or the data's
-    first date starts after midnight: its first base fits were a few days short. Other residual models keep their numbers.
+    than the learner's int window warns as well. In a `BayesSearch` a `ShapeModel` is refused as before, `min_native_days=` or not.
+  - **`ResidualModel` without `warmup=`** and with the default expanding learner can start its base's forecasts on another day,
+    and the learner trains on the base's forecasts from that day on, so nearly every forecast of the model then moves. The base
+    starts **later** when it reads a rolling statistic, a lag inside or around another feature (`price_d-7_h05`, `wind_d+1_d-1`) or
+    an hour lag across the spring clock change, or when the data's first date starts after midnight: its first fits were a few
+    days short. It starts **earlier** when the data holds the base's lags from its first row (cut after they were built, after
+    `dropna()`, or read from a file): it waited for lags that were already there. A learner with an int window keeps its numbers,
+    and so does a model whose base starts on the same day. A `save_dir` made before raises `ManifestMismatchError` on resume where
+    the day differs, rather than mix two learners in one file: run it into a new `save_dir`.
 
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E
   for the EXAA auction (A44, classificationSequence position 2) of `DE_AT_LU` on 2018-01-15 and 2018-07-15 and got "No matching data

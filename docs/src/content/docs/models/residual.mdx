@@ -130,8 +130,9 @@ The learner's first fit needs base forecasts of its training rows, so the base s
   resume from another start refuses rather than mix the two.
 - None, with an int learner window W: on the first issue day's refit day less W and the largest horizon, the oldest row the first
   fit reads. The base's largest window must be filled by then, or the run raises, naming the day the frame must start on.
-- None, with `"expanding"`: on the base's first day with its largest window filled, the frame's first date plus that window, its
-  predictors' deepest lag and the largest horizon, moved to the base's next refit day if it refits. The first issue day must not
+- None, with `"expanding"`: on the base's first day with its largest window filled, the first date on which the frame has the
+  base's predictors (its first date plus their deepest lag, or the first date itself where the frame was cut after the lags were
+  built) plus that window and the largest horizon, moved to the base's next refit day if it refits. The first issue day must not
   come before it. An **expanding base** has no such day: its first fits would train on a handful of rows from the frame's first
   dates, and every later learner fit would include their residuals. It needs `warmup=`.
 
@@ -164,7 +165,9 @@ co-batch and cut-frame checks too.
 The base resumes from `<name>.base.jsonl` and the learner from `<name>.jsonl`, each to the bits of a fresh run. Before the base
 runs, the residual model's own manifest is compared: its `model_params` describe the base and the learner, its `training_window`
 and `training_cut` the learner's window and refit rule, and with `warmup=` its `residual` field the base's start, so another
-base, learner, window, refit rule or start refuses with nothing written. The base's own manifest then
+base, learner, window, refit rule or start refuses with nothing written. For an expanding learner without `warmup=` the start is
+compared with the first day of the base's stored run: results made by a version that started the base on another day
+([release notes](/epftoolbox2/reference/release-notes/)) refuse too, and need a new `save_dir`. The base's own manifest then
 refuses a changed base whose results are on file, and the residual's `residual` field holds the hash of the base's configuration
 as its manifest recorded it. The base is a plain run over the warm-up and the run's days, so a resume over another last day
 refuses as a plain run's does.

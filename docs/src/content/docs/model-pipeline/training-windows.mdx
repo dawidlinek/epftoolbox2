@@ -71,13 +71,19 @@ What counts is the first day whose rows are whole:
 
 - **A lag counts for as long as it is empty.** In a frame built from its first day `price_d-7` is empty for a week, so those rows
   don't train. A frame cut a week or more after its lags were built, or by `dropna()`, has them on every row and needs W + h days
-  alone. A [rolling statistic](/epftoolbox2/transformers/rolling-stats/) looks back over its whole window: `price_roll7mean_d-1`
-  7 days.
+  alone. Every lag in a name counts: `price_d-7_h05` and `price_d-7_day_mean` look back 7 days, and `wind_d+1_d-7`, a lag of a
+  forecast, 7 days too. An hour or minute lag counts the dates it reaches into from midnight: `load_h-24` one, and two across the
+  23-hour day of the spring clock change, which the day the error names allows for.
+- **A [rolling statistic](/epftoolbox2/transformers/rolling-stats/) looks back over its whole window**: `price_roll7mean_d-1`
+  7 days, `price_d-7_roll7mean_d-1` 14. With `min_days` it has a value sooner and the frame may start later. That is what
+  `min_days` asks for, but the first windows then hold fewer days, so those rows' values, and the forecasts trained on them, can
+  differ from a longer frame's. Leave `min_days` out to have such a frame refused.
 - **A first date that starts late in the day isn't a day.** Data fetched from midnight UTC starts at 01:00 or 02:00 in Warsaw, so
   midnight has no row on that date. Give the `DataPipeline` its `timezone`, or start a day earlier.
 
 Two settings accept shorter fits, each for its own reason, and warn instead: `ResidualModel(warmup=...)`, for its base and for
-a learner whose window is longer than the warm-up, and `ShapeModel(min_native_days=...)`.
+a learner whose window is longer than the warm-up, and `ShapeModel(min_native_days=...)`, except in a
+[search](/epftoolbox2/model-pipeline/hyperparameter-search/), which refuses the latter.
 
 The check reads where the frame starts, not every row. A column that is empty for longer than it looks back, such as a price that
 starts later than the load, and a gap further on still shorten the fits that reach into them without an error: check for those with
