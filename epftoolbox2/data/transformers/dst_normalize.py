@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from ..._attrs import carry_attrs
-from ..._date_utils import is_utc_index, zone_name
+from ..._date_utils import is_utc_index, offset_name, zone_name
 from .base import Transformer
 
 FLAG_COLUMN = "is_dst_adjusted"
@@ -106,7 +106,7 @@ class DSTNormalizeTransformer(Transformer):
         if filled is not None:
             data = pd.concat([data, filled]).sort_index()
             flag = pd.concat([flag, pd.Series(1.0, index=filled.index)]).sort_index()
-        self._zone = zone_name(index.tz)
+        self._zone = zone_name(index.tz) or offset_name(index.tz)
         if self._zone is not None:
             data.attrs[WALL_CLOCK_ATTR] = self._zone
         data[FLAG_COLUMN] = flag.astype(int)

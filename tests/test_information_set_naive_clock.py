@@ -6,8 +6,10 @@ delivers on the day after, a 13:30 one. The zone comes from the transformers tol
 sources' markets, and from the frame itself in a model's run. Markets on Brussels' clock (DE_LU, PL) are read as before."""
 
 import copy
+import datetime
 import pickle
 
+import dateutil.tz
 import numpy as np
 import pandas as pd
 import pytest
@@ -16,6 +18,7 @@ from epftoolbox2.data.sources import (
     CalendarSource,
     CsvSource,
     EcmwfForecastSource,
+    EnergyChartsSource,
     EntsoeSource,
     EpftoolboxBenchmarkSource,
     FuelSource,
@@ -296,6 +299,9 @@ def test_the_transformers_outweigh_the_source_s_market():
         lambda: [EcmwfForecastSource(latitude=38.7, longitude=-9.1, timezone=LISBON)],
         lambda: [FuelSource("the_gas", timezone=LISBON)],
         lambda: DataPipeline(sources=[_source("ES")], timezone=LISBON).sources,
+        lambda: [EnergyChartsSource("pt", type=["power"])],
+        lambda: [EnergyChartsSource(bzn="PT", type=["price"], allow_restricted_prices=True)],
+        lambda: DataPipeline(sources=[EnergyChartsSource("de", type=["power"])], timezone=LISBON).sources,
     ],
     ids=[
         "tz",
@@ -308,6 +314,9 @@ def test_the_transformers_outweigh_the_source_s_market():
         "ecmwf",
         "fuel",
         "bound",
+        "energy-charts",
+        "energy-charts price",
+        "energy-charts bound",
     ],
 )
 def test_transformers_and_sources_that_put_a_frame_in_lisbon(told):
@@ -315,6 +324,84 @@ def test_transformers_and_sources_that_put_a_frame_in_lisbon(told):
     info = InformationSet("11:45").with_source_rules(told())
     with pytest.raises(InformationSetError, match=REFUSED):
         _late(info, index)
+
+
+@pytest.mark.parametrize(
+    "country, kwargs, zone",
+    [
+        ("de", {}, BRUSSELS),
+        ("ie", {"type": ["power"]}, "Europe/Dublin"),
+        ("uk", {"type": ["power"]}, "Europe/London"),
+        ("ua", {"bzn": "UA-IPS", "type": ["price"]}, "Europe/Kiev"),
+        ("de", {"bzn": "FI", "type": ["price"]}, "Europe/Helsinki"),
+        ("de", {"bzn": "FI", "type": ["price", "power"]}, None),  # two markets on two clocks: neither is the frame's
+        ("eu", {"type": ["power"]}, None),
+    ],
+)
+def test_the_market_of_an_energy_charts_source(country, kwargs, zone):
+    assert EnergyChartsSource(country, allow_restricted_prices=True, **kwargs).market_timezone == zone
+
+
+def test_two_pipelines_in_two_zones_can_share_an_energy_charts_source():
+    source = EnergyChartsSource("de", type=["power"])
+    for zone in (BRUSSELS, LISBON):
+        DataPipeline(sources=[source], timezone=zone)
+        assert source.market_timezone == zone
+
+
+@pytest.mark.parametrize("area", ["PT", "FI"])
+def test_the_frame_s_mark_outweighs_the_source_s_market(area):
+    """A Portuguese or Finnish source on a frame that says it was normalised in Brussels' zone: the source knows its market alone, and
+    the run was refused. A mark on another clock is refused still, and so is one the transformers told contradict."""
+    frame = _for_a_model(BRUSSELS)
+    info = InformationSet("11:45").with_source_rules([_source(area)])
+    model = OLSModel(["load_forecast_d+1"], training_window=30, name="m")
+    run = dict(test_start="2024-06-01", test_end="2024-06-02", horizon=1)
+
+    def produced(info, data):
+        pipeline = ModelPipeline(information_set=info, availability="warn").add_model(model)
+        return pipeline.run(data=data, **run).forecast_counts()["produced"].tolist()
+
+    assert produced(info, frame) == [48]
+    unmarked = frame.copy()
+    unmarked.attrs = {}
+    with pytest.raises(InformationSetError, match="pass the transformers"):
+        produced(info, unmarked)
+    with pytest.raises(InformationSetError, match=REFUSED):
+        produced(info, _for_a_model(LISBON))
+    with pytest.raises(InformationSetError, match=REFUSED):
+        produced(info.with_source_rules([DSTNormalizeTransformer(tz=LISBON)]), frame)
+
+
+@pytest.mark.parametrize(
+    "zone",
+    [
+        dateutil.tz.tzoffset(None, 3600),
+        dateutil.tz.tzoffset("X", 3600),
+        datetime.timezone(datetime.timedelta(hours=1)),
+        datetime.timezone(datetime.timedelta(hours=1), "X"),
+    ],
+    ids=["dateutil", "dateutil named", "datetime", "datetime named"],
+)
+def test_a_frame_normalised_on_a_fixed_offset_is_marked_whatever_object_names_it(zone):
+    """UTC+1 is an hour behind Brussels in summer. Only an unnamed `datetime.timezone` was marked; the others passed unseen."""
+    _refused_on_utc_plus_1(zone)
+
+
+def test_a_frame_normalised_on_a_pytz_offset_is_marked():
+    _refused_on_utc_plus_1(pytest.importorskip("pytz").FixedOffset(60))
+
+
+def _refused_on_utc_plus_1(zone):
+    hourly = _hourly(BRUSSELS)
+    frame = DSTNormalizeTransformer(freq="1h").transform(hourly.set_axis(hourly.index.tz_convert(zone)))
+    frame = LagTransformer(columns=["load_forecast"], lags=[-1], freq="day").transform(frame)
+    assert frame.attrs[WALL_CLOCK_ATTR] == "UTC+01:00"
+    pipeline = ModelPipeline(issue_time="11:45").add_model(
+        OLSModel(["load_forecast_d+1"], training_window=30, name="m")
+    )
+    with pytest.raises(InformationSetError, match="UTC\\+01:00"):
+        pipeline.run(data=frame, test_start="2024-06-01", test_end="2024-06-02", horizon=1)
 
 
 def test_a_zone_bound_after_the_information_set_was_told_counts():

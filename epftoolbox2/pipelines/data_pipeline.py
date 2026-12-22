@@ -193,6 +193,7 @@ class DataPipeline:
         from epftoolbox2.data.sources.benchmark import EpftoolboxBenchmarkSource
         from epftoolbox2.data.sources.calendar import CalendarSource
         from epftoolbox2.data.sources.ecmwf import EcmwfForecastSource
+        from epftoolbox2.data.sources.energy_charts import EnergyChartsSource
         from epftoolbox2.data.sources.entsoe import EntsoeSource
         from epftoolbox2.data.sources.fuel import FuelSource
         from epftoolbox2.data.sources.open_meteo import OpenMeteoSource
@@ -216,6 +217,10 @@ class DataPipeline:
                 _bind_timezone(
                     source, None, self.timezone, "EntsoeSource (for its week-ahead daily values)", owner=self
                 )
+            elif isinstance(source, EnergyChartsSource):
+                # No value depends on it, so two pipelines can share the instance (no `owner`): an information set asks which clock
+                # the market is on.
+                _bind_timezone(source, None, self.timezone, "EnergyChartsSource")
             elif isinstance(source, EpftoolboxBenchmarkSource):
                 if self.timezone is not None and self.timezone != source.index_timezone:
                     raise ValueError(

@@ -8,6 +8,7 @@ reads them there; an information set told the transformer (`with_source_rules`) 
 15-minute model of an hourly series gets the hourly model's verdict to the period.
 """
 
+import copy
 import json
 import warnings
 
@@ -346,6 +347,68 @@ def test_a_naive_index_reads_the_record_on_its_own_clock(order, told_by):
     info = InformationSet("11:45", ZONE)
     info = info.for_frame(frame) if told_by == "frame" else info.with_source_rules([resampler])
     assert _late_h2(info, frame.index) == FROM_NOON
+
+
+@pytest.mark.parametrize("order", ["resample_first", "normalize_first"])
+@pytest.mark.parametrize("freq, length", [("1h", 60), ("30min", 30)])
+def test_the_hour_the_spring_switch_skips_ends_with_the_later_one_it_is_filled_from(order, freq, length):
+    """`DSTNormalizeTransformer` fills 02:00-03:00 of 2024-03-31 with the mean of the slots before and after it, so its quarter-hours
+    are known with the one from 03:00 on: at 04:00 of an hourly series. Resampled after it, they were read at 03:15."""
+    source = _hourly("2024-03-25", "2024-04-03").resample(freq).ffill()
+    resampler = ResampleTransformer(freq="15min")
+    if order == "resample_first":
+        frame = DSTNormalizeTransformer(freq="15min").transform(resampler.transform(source))
+    else:
+        frame = resampler.transform(DSTNormalizeTransformer(freq=freq).transform(source))
+    info = InformationSet("11:45", ZONE, rules={"load_actual": Availability.realised("0h")}).for_frame(frame)
+    clock = info._issue_clock(pd.DatetimeIndex(["2024-03-31"]), frame.index, "15min")
+    known = clock.available(info.resolve("load_actual"), np.arange(4, 20), 15)[:, 0]
+    # In minutes elapsed since midnight: 120 is the switch, 03:00 summer time.
+    assert known[4:8].tolist() == [120 + length] * 4
+    assert known[8:].tolist() == ((np.arange(120, 240, 15) // length + 1) * length).tolist()
+
+
+def test_a_model_can_t_read_the_filled_hour_before_the_later_one_is_known():
+    """`load_actual_h-8` at 10:00 is the filled 02:00 slot, half of it the load of 03:00-04:00, known at 05:00: an issue at 04:45
+    was accepted, and the forecast moved with that hour."""
+    hourly = _hourly("2024-02-25", "2024-04-03")
+    frame = ResampleTransformer(freq="15min").transform(DSTNormalizeTransformer(freq="1h").transform(hourly))
+    frame = LagTransformer(columns=["load_actual"], lags=[8], freq="1h").transform(frame)
+    late = {}
+    for issue in ("04:45", "05:05"):
+        found, _ = (
+            InformationSet(issue, ZONE, rules=LOAD)
+            .for_frame(frame)
+            .violations(
+                {(40, 1): ["load_actual_h-8"]},
+                "load_actual",
+                "15min",
+                frame.index,
+                "2024-03-31",
+                "2024-03-31",
+                check_target=False,
+            )
+        )
+        late[issue] = len(found)
+    assert late == {"04:45": 1, "05:05": 0}
+
+
+@pytest.mark.parametrize("how", [copy.deepcopy, copy.copy, InformationSet.copy])
+def test_a_copy_made_before_the_data_pipeline_runs_learns_the_periods(how):
+    """A frame that lost its record, judged by a copy told the transformers before they ran: a deep copy held its own, that never did."""
+    resampler, lag = ResampleTransformer(freq="15min"), LagTransformer(columns=["load_actual"], lags=[2], freq="1h")
+    copied = how(InformationSet("11:45", ZONE).with_source_rules([resampler, lag]))
+    frame = _without_record(lag.transform(resampler.transform(_hourly())))
+    assert _late_h2(copied.for_frame(frame), frame.index) == FROM_NOON
+
+
+def test_a_deep_copy_of_what_holds_the_transformers_too_is_told_its_own():
+    resampler = ResampleTransformer(freq="15min")
+    info = InformationSet("11:45", ZONE).with_source_rules([resampler])
+    for held in ([info, resampler], [resampler, info]):
+        copied = copy.deepcopy(held)
+        one, other = copied if isinstance(copied[0], InformationSet) else reversed(copied)
+        assert one._resamplers == (other,) and other is not resampler
 
 
 @pytest.mark.parametrize("stamps", ["utc", "naive"])

@@ -84,13 +84,13 @@ A frame on another clock raises `InformationSetError` before any fit, naming bot
 
 - the frame: this transformer leaves its zone in `df.attrs`, which every later transformer keeps and a model's run, `explain`
   and `verify` read (a CSV file, `join`, `merge` and `pd.concat` lose it);
-- what the information set was told, checked as well: the pipeline's transformers, or without them the markets of its ENTSO-E,
-  weather, calendar and benchmark sources. `with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])` tells it, which
-  a `Workflow` does.
+- the pipeline's transformers, as the information set was told them, checked as well;
+- without either, the markets of the sources it was told: ENTSO-E, Energy-Charts, weather, fuel, calendar and benchmark ones.
 
-Told sources alone, it can't know in which zone you normalised, so a source of a market on another clock raises even where
-the frame is on Brussels' clock: a Portuguese frame normalised there, or a Finnish neighbour in a German one. Pass the
-transformers too, or give the pipeline its market (`DataPipeline(timezone=...)`), which its sources then answer with.
+`with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])` tells it both, which a `Workflow` does. Told the
+sources alone about a frame that lost its zone, it can't know in which one you normalised: a source of a market on another
+clock then raises even where the frame is on Brussels' clock, such as a Portuguese frame normalised there, or a Finnish
+neighbour in a German one. Pass the transformers too, or give the pipeline its market (`DataPipeline(timezone=...)`), which its sources then answer with.
 
 Zones are compared by the time they show over the frame's days, not by name. An index with a zone needs none of this: it is
 judged in its own.

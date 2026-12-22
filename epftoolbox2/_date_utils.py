@@ -1,5 +1,5 @@
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, List, Optional
 
 import numpy as np
@@ -104,6 +104,17 @@ def zone_name(tz: Any) -> Optional[str]:
         if isinstance(name, str) and name and _reads_back(name):
             return name
     return None
+
+
+def offset_name(tz: Any) -> Optional[str]:
+    """The offset of a fixed-offset zone as a name that reads back, such as "UTC+01:00" for `pytz.FixedOffset(60)`, a dateutil
+    `tzoffset` or a named `datetime.timezone`, which `zone_name` has none for. None for a zone whose offset changes."""
+    offset = tz.utcoffset(None) if isinstance(tz, tzinfo) else None
+    if offset is None:
+        return None
+    minutes = round(offset.total_seconds() / 60)
+    name = f"UTC{'-' if minutes < 0 else '+'}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+    return name if _reads_back(name) else None
 
 
 def wall_minutes(index: pd.DatetimeIndex) -> np.ndarray:

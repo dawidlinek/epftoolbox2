@@ -19,8 +19,10 @@ import requests
 
 from epftoolbox2._clock import SYSTEM, current_clock, settled_now
 from epftoolbox2.logging import get_logger
+from .._market_timezone import resolve as _resolve_timezone
 from . import _http
 from .base import DataSource
+from .entsoe import _DEFAULT_TIMEZONE, AREA_TIMEZONES
 
 # Bump whenever the output for the same parameters changes, so that cached frames are rebuilt instead of served.
 SCHEMA_VERSION = 1
@@ -311,6 +313,22 @@ class EnergyChartsSource(DataSource):
         if self.bzn:
             return _ZONE_LOOKUP[str(self.bzn).upper().replace("_", "-")]
         return _ZONE_OF_COUNTRY.get(self.country.lower(), self.country.upper())
+
+    @property
+    def market_timezone(self) -> Optional[str]:
+        """The zone of the market the data is for: the one a `DataPipeline` bound, else that of the country, or of the price's bidding
+        zone. None where they differ, or for a group of countries. It changes no value: every timestamp is UTC. An information set
+        reads it to tell which clock a naive frame can be on."""
+        bound = _resolve_timezone(None, self)
+        if bound is not None:
+            return bound
+        areas = {self.country.upper()} if set(self._types) != {"price"} else set()
+        areas |= {self._zone} if self._zone else set()
+        zones = {
+            None if one in ("EU", "ALL") else AREA_TIMEZONES.get(re.split(r"[-(]", one)[0], _DEFAULT_TIMEZONE)
+            for one in areas
+        }
+        return zones.pop() if len(zones) == 1 else None
 
     def _validate_config(self) -> bool:
         if not isinstance(self.country, str) or self.country.lower() not in COUNTRIES:
