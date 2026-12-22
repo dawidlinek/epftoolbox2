@@ -16,13 +16,13 @@ import numbers
 import re
 import warnings
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote, quote_plus
 
 import pandas as pd
 
 from epftoolbox2._clock import Clock
-from epftoolbox2.data.sources._http import SourceTimeout
+from epftoolbox2.data.sources._http import Limits, SourceTimeout, limits
 
 __all__ = ["RefreshError", "RefreshRecord", "SourceRefresh", "SourceTimeout", "STATUSES", "ON_FAILURE"]
 
@@ -200,7 +200,8 @@ def _number(value: Any, name: str, *, allow_zero: bool) -> Optional[float]:
 
 
 class Refresh:
-    """The bookkeeping of one `DataPipeline.run`: its limits on the clock and each source's entry."""
+    """The bookkeeping of one `DataPipeline.run`: its limits on the clock and each source's entry.
+    `SnapshotArchive.record` checks and keeps to the same limits through it (`ask`), and keeps its own lines."""
 
     def __init__(
         self,
@@ -274,6 +275,22 @@ class Refresh:
             return pd.Timestamp(deadline)
         except (TypeError, ValueError) as e:
             raise ValueError(f"deadline must be an instant (a timestamp), got {deadline!r}") from e
+
+    def ask(self, fetch: Callable[[], Any]) -> Tuple[Any, str, Optional[Exception], Limits]:
+        """One source's `fetch()` within the refresh's limits: what it returned (None when it raised), its status
+        (`STATUSES`), what it raised (None when ok) and how many requests it sent.
+
+        It is always started, also after the deadline: a full hit of a cache or work of its own needs no time, and a request
+        it really needs raises `SourceTimeout` (`_http.request`, or a cache lock's wait)."""
+        with limits(self.deadline, self.timeout, self.retries) as counted:
+            try:
+                return fetch(), "ok", None, counted
+            except Exception as exc:  # noqa: BLE001 - the caller records it, then raises it or goes on without the source
+                failure = exc
+        if not isinstance(failure, SourceTimeout):
+            return None, "failed", failure, counted
+        # Out of time before it sent a request (a cache lock's wait too): it got no time at all.
+        return None, "timeout" if counted.requests else "skipped", failure, counted
 
     def began(self) -> float:
         return self.clock.monotonic()

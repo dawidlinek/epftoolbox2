@@ -650,7 +650,16 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     from .data.archive import record_snapshot
 
     try:
-        result = record_snapshot(args.yaml, args.archive, days_back=args.days_back, days_ahead=args.days_ahead)
+        result = record_snapshot(
+            args.yaml,
+            args.archive,
+            days_back=args.days_back,
+            days_ahead=args.days_ahead,
+            budget=args.budget,
+            deadline=args.deadline,
+            timeout=args.timeout,
+            retries=args.retries,
+        )
     except Exception as exc:
         return _failed(exc)
     console.print(result.summary(), markup=False, highlight=False)
@@ -773,6 +782,16 @@ def _wait_for(text: str):
     if not column or not time:
         raise argparse.ArgumentTypeError(f"{text!r} is not COLUMN=HH:MM or 'rules'")
     return column, time
+
+
+def _duration(text: str) -> float:
+    """A duration as seconds, spelled as the `live:` section's: 120s, 5min, 2h, or seconds."""
+    from .pipelines._live import seconds
+
+    try:
+        return seconds(text, "a duration")
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a duration such as 120s, 5min or 2h, or seconds") from None
 
 
 def _windows(text: str) -> tuple:
@@ -1123,6 +1142,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     snapshot_p.add_argument(
         "--days-ahead", type=int, default=2, metavar="N", help="Days after now to fetch (default 2)"
+    )
+    snapshot_p.add_argument(
+        "--budget",
+        type=_duration,
+        metavar="DURATION",
+        help="Time the downloads may take (120s, 5min, or seconds); a source that doesn't fit is a timeout or skipped line",
+    )
+    snapshot_p.add_argument(
+        "--deadline",
+        metavar="HH:MM",
+        help="No request is sent after it: a time of today in the pipeline's timezone, or a full timestamp",
+    )
+    snapshot_p.add_argument(
+        "--timeout", type=_duration, metavar="DURATION", help="Each request's timeout, in place of each source's own"
+    )
+    snapshot_p.add_argument(
+        "--retries",
+        type=int,
+        metavar="N",
+        help="How often a failed request is asked again, in place of each source's own",
     )
 
     # -- validate --

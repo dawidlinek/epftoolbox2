@@ -696,8 +696,9 @@ from epftoolbox2.data.archive import EXIT_WARNING, RecordResult, SnapshotArchive
 class SnapshotArchive:  # LOCK_TIMEOUT = 600.0: seconds record waits for catalog.lock, then ArchiveLockedError
     def __init__(self, path: Union[str, os.PathLike]): ...
     def record(self, data_pipeline: DataPipeline, days_back: int = 3, days_ahead: int = 2, *,
-               budget: Any = None, deadline: Any = None,  # DataPipeline.run's refresh budget, not used yet: any set raises NotImplementedError
-               timeout: Any = None, retries: Any = None) -> RecordResult: ...
+               budget: Optional[float] = None,  # these four as DataPipeline.run's; only whole answers are stored
+               deadline: Union[None, str, datetime, pd.Timestamp] = None,
+               timeout: Optional[float] = None, retries: Optional[int] = None) -> RecordResult: ...
     def catalog(self, source: Optional[str] = None) -> pd.DataFrame: ...  # one row per fetch, in the order written
     def keys(self) -> List[str]: ...  # the source keys it holds
     def resolve(self, source: str) -> str: ...  # a key, or a class name with one key -> the key
@@ -708,11 +709,15 @@ class SnapshotArchive:  # LOCK_TIMEOUT = 600.0: seconds record waits for catalog
     def rewrites(self, column: str, source: Optional[str] = None) -> pd.DataFrame: ...  # before/after, their fetched_at
     def content_digest(self) -> Optional[str]: ...  # the sha256 of the catalog
 
-class RecordResult:  # lines (one per source), ok, failed, skipped, warned, exit_code (1 failed, EXIT_WARNING = 4 warned, 0)
+class RecordResult:  # lines (one per source; status "ok", "failed", "timeout", "skipped", or "local": nothing to download)
+    # ok, failed (every source without a frame), skipped (those that got no time), local, warned
+    # exit_code: 1 with any in failed, EXIT_WARNING = 4 with any warned, else 0
     def summary(self) -> str: ...
 
-def record_snapshot(config: Any, archive: Union[str, os.PathLike], *, days_back: int = 3,
-                    days_ahead: int = 2) -> RecordResult: ...  # a DataPipeline or Workflow YAML, for a scheduled job
+def record_snapshot(config: Any, archive: Union[str, os.PathLike], *, days_back: int = 3,  # a DataPipeline or Workflow YAML
+                    days_ahead: int = 2, budget: Optional[float] = None,
+                    deadline: Union[None, str, datetime, pd.Timestamp] = None, timeout: Optional[float] = None,
+                    retries: Optional[int] = None) -> RecordResult: ...  # for a scheduled job
 def archive_key(source: DataSource) -> Optional[str]: ...  # "<ClassName>-<hash of class and cache config>"
 ```
 

@@ -203,6 +203,8 @@ df = pipeline.run("today_d-30", "today_d+1", cache=True, budget=300, timeout=30,
   machine's clock, and Energy-Charts' rate limit counts real seconds, so a replay on a fake clock against a real server keeps
   the server's limits.
 - Without the new arguments a run is what it was: the same requests, waits and frame.
+- [`SnapshotArchive.record`](/epftoolbox2/operations/snapshots/#recording-within-a-budget) takes the same four arguments, for a
+  scheduled recording of raw downloads; it has no `on_failure`, as it never stores a cached row.
 
 ### Failure modes
 

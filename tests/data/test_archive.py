@@ -9,7 +9,9 @@ around the autumn switch of 2026 (Sunday 25 October, 25 hours) is read back:
 - `ArchiveSource(known_at="11:45", days_before=1)` gives each delivery day the values of the newest fetch by 11:45 on the day
   before, and the information set says each cell is known exactly then (an oracle written from the description alone, over both
   switches, several zone pairs, `days_before` and times the clocks repeat or skip);
-- no byte the archive writes holds the API key planted in the environment.
+- no byte the archive writes holds the API key planted in the environment;
+- a recording with a budget (`DataPipeline.run`'s arguments) stores only whole answers: a source that ran out of time or got none
+  is a catalog line without a frame, and a replay reads what it would read had that recording never run.
 
 No test opens a socket (`no_network`).
 """
@@ -326,7 +328,7 @@ def test_a_source_s_own_response_cache_is_skipped_on_a_copy():
     assert _uncached(calendar) is calendar
 
 
-def test_failed_and_skipped_sources_and_the_pending_budget(tmp_path, monkeypatch):
+def test_failed_and_local_sources_and_arguments_that_are_refused(tmp_path):
     class Broken(DataSource):
         api_key = None
 
@@ -351,17 +353,15 @@ def test_failed_and_skipped_sources_and_the_pending_budget(tmp_path, monkeypatch
     archive = SnapshotArchive(tmp_path / "archive")
     with use_clock(clock):
         result = archive.record(pipeline)
-    assert [line["status"] for line in result.lines] == ["failed", "skipped", "ok"]
+    assert [line["status"] for line in result.lines] == ["failed", "local", "ok"]
     assert result.exit_code == 1 and len(result.failed) == 1 and len(result.ok) == 1
+    assert [line["class"] for line in result.local] == ["epftoolbox2.data.sources.csv.CsvSource"]
+    assert result.skipped == []  # a source with nothing to download is no source that got no time
     failed = result.failed[0]
     assert failed["error"] == "RuntimeError: HTTP 401 for token ***" and "file" not in failed
     assert failed["config"] == {"source_type": "broken"}  # entries named like a secret are dropped
-    assert list(archive.catalog()["status"]) == ["failed", "ok"]  # a skipped source writes nothing
+    assert list(archive.catalog()["status"]) == ["failed", "ok"]  # a local source writes nothing
     assert SECRET[-8:] not in archive.catalog_path.read_text()  # a name like a secret is dropped from the config
-    with pytest.raises(NotImplementedError, match="step 8b"):
-        archive.record(pipeline, budget=60)
-    with pytest.raises(NotImplementedError, match="timeout=, retries="):
-        archive.record(pipeline, timeout=30, retries=2)
     for bad in (-1, 1.5, True):
         with pytest.raises(ValueError, match="days_back"):
             archive.record(pipeline, days_back=bad)
@@ -387,6 +387,203 @@ def test_two_recordings_at_one_instant_keep_both_in_order_and_a_torn_line_or_tam
         archive.read(archive.fetches("CalendarSource")[1])
     with pytest.raises(ArchiveError, match="nothing has been recorded"):
         SnapshotArchive(tmp_path / "empty").catalog()
+
+
+# --- a recording with a budget -----------------------------------------------------------------------------------------------
+
+
+class SlowEntsoe(FakeEntsoe):
+    """The fake ENTSO-E on a bad morning: each answer takes `latency` seconds of the clock (None: the whole timeout its request
+    was given), and with `down` it is a 503."""
+
+    def __init__(self, clock, truth=None, latency=1.0, down=False):
+        super().__init__(clock, truth or Truth())
+        self.latency, self.down = latency, down
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        latency = timeout if self.latency is None else self.latency
+        self.clock.advance(latency - 1)  # and one second in `FakeEntsoe.get`
+        answer = super().get(url, params=params, headers=headers, timeout=timeout)
+        self.calls[-1]["timeout"] = timeout
+        return response("Service Unavailable", 503) if self.down else answer
+
+
+def test_a_budget_stores_whole_answers_only_and_every_other_source_has_a_line_saying_why(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENTSOE_API_KEY", SECRET)
+    clock = FakeClock(local("2026-10-24 10:30"))
+    down, never = SlowEntsoe(clock, latency=None, down=True), FakeEntsoe(clock, Truth())
+    csv = tmp_path / "x.csv"
+    csv.write_text("datetime,x\n2026-10-24 00:00,1\n")
+    late = EntsoeSource("NL", SECRET, type=["load"])
+    late.session = never
+    pipeline = DataPipeline(sources=[entsoe(down), late, CsvSource(str(csv)), CalendarSource("BE")], timezone=ZONE)
+    archive = SnapshotArchive(tmp_path / "archive")
+    with use_clock(clock):
+        result = archive.record(pipeline, budget=90, retries=1000)
+
+    deadline = local("2026-10-24 10:31:30")
+    assert clock.now() == deadline and never.calls == []  # 60 s, a wait of 2 s, a request cut to the 28 s left
+    assert [call["timeout"] for call in down.calls] == [60, 28]
+    assert [line["status"] for line in result.lines] == ["timeout", "skipped", "local", "ok"]
+    # `failed` is every source without a frame, as in `RefreshRecord`; a local one isn't among them.
+    assert result.failed == result.lines[:2] and result.skipped == [result.lines[1]] and result.exit_code == 1
+
+    # The catalog says what was left out and why; no file stands for either source.
+    catalog = archive.catalog()
+    assert list(catalog["status"]) == ["timeout", "skipped", "ok"]
+    assert list(catalog["requests"]) == [2, 0, 0] and list(catalog["retries"]) == [1, 0, 0]
+    for error in catalog["error"][:2]:
+        assert error.startswith("SourceTimeout: ENTSOE [") and deadline.isoformat() in error
+    assert "last error: HTTP 503" in catalog["error"][0]
+    assert catalog["file"][:2].isna().all() and catalog["sha256"][:2].isna().all() and catalog["rows"][:2].isna().all()
+    assert [p.parent.name for p in archive.path.rglob("*.parquet")] == [catalog["source"][2]]
+    for key in catalog["source"][:2]:
+        assert archive.fetches(key) == []
+    assert "timeout (SourceTimeout" in result.summary() and "skipped (SourceTimeout" in result.summary()
+    assert SECRET.encode() not in every_byte(archive.path)
+
+
+def test_an_answer_cut_by_the_budget_is_no_fetch_a_replay_or_a_first_seen_time_reads(tmp_path):
+    """A load fetch is three requests (A16, A01, A31). At 11:30 the budget ends after the second: the revised forecast had
+    come, the fetch hadn't. The archive reads as if that recording had never run: the 10:30 values, no gap, and the
+    revision first seen at 12:30, when it was stored."""
+    revised = local("2026-10-25 08:00")
+    truth = Truth([(revised, local("2026-10-24 11:05"), 7777.25)])
+
+    def archive_of(name, times, budget):
+        clock = FakeClock(local("2026-10-24 08:00"))
+        server = SlowEntsoe(clock, truth, latency=10.0)
+        pipeline = DataPipeline(sources=[entsoe(server)], timezone=ZONE)
+        archive = SnapshotArchive(tmp_path / name)
+        results = []
+        with use_clock(clock):
+            for text in times:
+                clock.advance((local(text) - clock.now()).total_seconds())
+                results.append(archive.record(pipeline, budget=budget if "11:30" in text else None))
+        return archive, results, server
+
+    def replayed(archive):
+        source = ArchiveSource(archive.path, "EntsoeSource", known_at="11:45", days_before=1)
+        return source.fetch(local("2026-10-25 00:00"), local("2026-10-26 00:00"))
+
+    times = [f"2026-10-24 {time}" for time in ("10:30", "11:30", "12:30")]
+    cut, results, server = archive_of("cut", times, budget=15)
+    missed, _, _ = archive_of("missed", [times[0], times[2]], budget=None)
+    whole, _, _ = archive_of("whole", times, budget=30)  # the same three requests, the time for them
+
+    assert [r.exit_code for r in results] == [0, 1, 0]
+    line = results[1].lines[0]
+    assert (line["status"], line["requests"], line["retries"]) == ("timeout", 2, 0) and "file" not in line
+    assert [call["params"]["processType"] for call in server.calls[3:5]] == ["A16", "A01"]  # the forecast had come
+    assert len(list(cut.path.rglob("*.parquet"))) == 2 and len(cut.fetches("EntsoeSource")) == 2
+
+    pd.testing.assert_frame_equal(replayed(cut), replayed(missed))
+    assert replayed(cut).loc[revised, "archive_load_forecast"] == base_value(revised)
+    assert len(replayed(cut)) == 25 and replayed(cut)["archive_load_forecast"].notna().all()  # no gap
+    assert replayed(whole).loc[revised, "archive_load_forecast"] == 7777.25  # what a whole fetch at 11:30 gives
+    pd.testing.assert_frame_equal(cut.first_seen("load_forecast"), missed.first_seen("load_forecast"))
+    rewrites = cut.rewrites("load_forecast")
+    assert list(rewrites.index) == [revised] and rewrites["after_fetched_at"].iloc[0] == local("2026-10-24 12:30:30")
+
+
+def test_a_whole_answer_after_the_deadline_is_stored_at_the_time_it_came(tmp_path):
+    clock = FakeClock(local("2026-10-24 10:30"))
+
+    def slow(start, end):  # work of its own that no request's timeout bounds
+        clock.advance(100)
+        return pd.DataFrame({"x": 1.0}, index=pd.date_range(start, end, freq="1h", inclusive="left"))
+
+    server = FakeEntsoe(clock, Truth())
+    pipeline = DataPipeline(sources=[Plain(answer=slow), entsoe(server)], timezone=ZONE)
+    with use_clock(clock):
+        result = SnapshotArchive(tmp_path).record(pipeline, budget=60)
+    assert [line["status"] for line in result.lines] == ["ok", "skipped"] and server.calls == []
+    assert pd.Timestamp(result.lines[0]["fetched_at"]) == local("2026-10-24 10:31:40")  # after the deadline: said so
+
+
+def test_the_recording_s_timeout_and_retries_replace_the_sources_own(tmp_path):
+    clock = FakeClock(local("2026-10-24 10:30"))
+    server = SlowEntsoe(clock, down=True)
+    pipeline = DataPipeline(sources=[entsoe(server)], timezone=ZONE)
+    archive = SnapshotArchive(tmp_path)
+    with use_clock(clock):
+        archive.record(pipeline)
+        own = [call["timeout"] for call in server.calls]
+        server.calls.clear()
+        result = archive.record(pipeline, timeout=7, retries=2)
+    assert own == [EntsoeSource.REQUEST_TIMEOUT] * (EntsoeSource.MAX_RETRIES + 1)
+    assert [call["timeout"] for call in server.calls] == [7, 7, 7]
+    # Out of retries, not out of a deadline (there is none): a failure, as in `DataPipeline.last_refresh`.
+    assert [(line["status"], line["requests"], line["retries"]) for line in result.lines] == [("failed", 3, 2)]
+    assert "failed after 3 attempts: HTTP 503" in result.lines[0]["error"]
+
+
+@pytest.mark.parametrize(
+    "limits, status, deadline",
+    [
+        ({"deadline": "10:32"}, "timeout", "10:32"),  # a time of day: today in the pipeline's zone
+        ({"deadline": "10:32", "budget": 60}, "timeout", "10:31"),
+        ({"deadline": "10:32", "budget": 3600}, "timeout", "10:32"),
+        ({"deadline": "2026-10-24 10:15"}, "skipped", "10:15"),  # past, and naive: a time of the pipeline's zone
+        ({"budget": 0}, "skipped", "10:30"),
+    ],
+    ids=str,
+)
+def test_the_deadline_is_read_in_the_pipeline_s_zone_and_the_earlier_limit_counts(tmp_path, limits, status, deadline):
+    clock = FakeClock(local("2026-10-24 10:30"))
+    server = SlowEntsoe(clock, down=True)
+    pipeline = DataPipeline(sources=[entsoe(server)], timezone=ZONE)
+    with use_clock(clock):
+        [line] = SnapshotArchive(tmp_path).record(pipeline, retries=1000, **limits).lines
+    assert line["status"] == status and (line["requests"] == 0) == (status == "skipped") == (server.calls == [])
+    assert local(f"2026-10-24 {deadline}").isoformat() in line["error"]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"budget": -1},
+        {"budget": "60"},
+        {"budget": True},
+        {"timeout": 0},
+        {"timeout": float("nan")},
+        {"retries": -1},
+        {"retries": 1.5},
+        {"deadline": "soon"},
+        {"deadline": "25:00"},
+        {"deadline": pd.NaT},
+    ],
+    ids=str,
+)
+def test_the_budget_s_arguments_are_refused_as_a_run_refuses_them_before_anything_is_asked_or_written(
+    tmp_path, arguments
+):
+    clock = FakeClock(local("2026-10-24 10:30"))
+    server = FakeEntsoe(clock, Truth())
+    pipeline = DataPipeline(sources=[entsoe(server)], timezone=ZONE)
+    with use_clock(clock):
+        with pytest.raises(ValueError) as of_run:
+            pipeline.run("2026-10-21", "2026-10-22", **arguments)
+        with pytest.raises(ValueError) as of_record:
+            SnapshotArchive(tmp_path / "archive").record(pipeline, **arguments)
+    assert str(of_record.value) == str(of_run.value)
+    assert server.calls == [] and not (tmp_path / "archive").exists()
+
+
+def test_a_timeout_whose_line_cant_be_written_as_it_is_stays_a_timeout(tmp_path):
+    class Odd(EntsoeSource):
+        def get_cache_config(self):
+            return {**super().get_cache_config(), "scale": float("nan")}  # not JSON
+
+    clock = FakeClock(local("2026-10-24 10:30"))
+    source = Odd("BE", SECRET, type=["load"])
+    source.session = SlowEntsoe(clock, latency=40.0)
+    with use_clock(clock):
+        result = SnapshotArchive(tmp_path).record(DataPipeline(sources=[source], timezone=ZONE), budget=30)
+    [line] = SnapshotArchive(tmp_path)._lines()
+    assert line == result.lines[0] and (line["status"], line["requests"]) == ("timeout", 1)
+    assert line["error"].startswith("SourceTimeout: ") and "; writing its line: ValueError: " in line["error"]
+    assert line["config"] is None
 
 
 # --- secrets ---------------------------------------------------------------------------------------------------------------
@@ -873,6 +1070,11 @@ def test_yaml_round_trip_and_the_scheduled_job_function(tmp_path, monkeypatch):
         first = record_snapshot(tmp_path / "data.yaml", archive)
         clock.advance(900)
         second = record_snapshot(tmp_path / "experiment.yaml", "archive", days_back=0, days_ahead=0)
+        limits = {"budget": 60.0, "deadline": "09:20", "timeout": 5.0, "retries": 1}
+        with monkeypatch.context() as patch:
+            patch.setattr(SnapshotArchive, "record", lambda self, pipeline, **kwargs: kwargs)
+            passed = record_snapshot(tmp_path / "data.yaml", archive, **limits)
+        assert passed == {"days_back": 3, "days_ahead": 2, **limits}
     assert first.exit_code == 0 and second.exit_code == 0
     assert "CalendarSource-" in first.summary() and "ok (" in first.summary()
     catalog = SnapshotArchive(archive).catalog()

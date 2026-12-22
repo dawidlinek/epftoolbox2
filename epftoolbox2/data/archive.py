@@ -22,6 +22,11 @@ change that bumps the source's `schema_version`, is another key, so the fetches 
 An observation is a row of a fetch inside the range the fetch asked for, what a `DataPipeline` keeps of it: a fetch that asked for
 a cell and has no value there (NaN, or no row) saw nothing of it. `fetched_at` is the instant the fetch returned, on the clock
 (`epftoolbox2.clock`): a value counts as seen once it was in hand, never from when the request started.
+
+A recording can be bounded (`record(budget=, deadline=, timeout=, retries=)`, the arguments of `DataPipeline.run`). A source whose
+fetch raised, ran out of the time or got none of it stores no frame, whatever part of its answer had come: its catalog line says so
+(`status` "failed", "timeout" or "skipped", the words of `DataPipeline.last_refresh`, and `error`). No reader takes such a line for a
+fetch, so a replay reads the source's newest whole fetch before it, as if that recording had never run.
 """
 
 from __future__ import annotations
@@ -34,8 +39,9 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 from urllib.parse import quote, quote_plus
 
 import numpy as np
@@ -46,6 +52,9 @@ from filelock import Timeout
 
 from epftoolbox2.data.cache_manager import make_file_lock, settled_until_of
 from epftoolbox2.logging import get_logger
+
+if TYPE_CHECKING:
+    from epftoolbox2.data.refresh import Refresh
 
 logger = get_logger(__name__)
 
@@ -66,7 +75,11 @@ CATALOG = "catalog.jsonl"
 CATALOG_LOCK = "catalog.lock"
 # The catalog lines' layout; a reader refuses a newer one.
 ARCHIVE_FORMAT = 1
-OK, FAILED, SKIPPED = "ok", "failed", "skipped"
+# A catalog line's status, `data/refresh.py`'s `STATUSES`: the frame was stored; its fetch raised (or its frame or line couldn't be
+# written); it ran out of the recording's time after sending requests; it got no time to send one.
+OK, FAILED, TIMEOUT, SKIPPED = "ok", "failed", "timeout", "skipped"
+# A source with nothing to download (no cache config): in the `RecordResult` only, never in the catalog.
+LOCAL = "local"
 # `RecordResult.exit_code` when every fetch was written but one asks for a look: no rows, or fewer columns than before.
 EXIT_WARNING = 4
 NO_ROWS = "no rows: a replay reads every day of its range as missing"
@@ -83,8 +96,6 @@ _SECRET_ENVIRONMENT = re.compile(r"(API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD)$", re
 _SECRET_MIN_LENGTH = 8
 _PROXY_USER = re.compile(r"^[a-z][a-z0-9+.-]*://([^@/]+)@", re.IGNORECASE)
 _FILE_STAMP = "%Y%m%dT%H%M%S%fZ"
-# Step 8b's refresh budget (`DataPipeline.run(budget=, deadline=, timeout=, retries=)`): `record` takes the same arguments.
-_PENDING_8B = ("budget", "deadline", "timeout", "retries")
 # `SnapshotArchive.catalog()`'s columns, in order.
 _CATALOG_COLUMNS = [
     "source",
@@ -103,6 +114,8 @@ _CATALOG_COLUMNS = [
     "config",
     "error",
     "warnings",
+    "requests",
+    "retries",
 ]
 
 
@@ -333,8 +346,8 @@ def _utc(value: Any) -> pd.Timestamp:
 
 @dataclass
 class RecordResult:
-    """What one `SnapshotArchive.record` call did, per source in the pipeline's order: the catalog line it wrote (status "ok"
-    or "failed"), or, for a source with nothing to archive, a line with status "skipped" that isn't written."""
+    """What one `SnapshotArchive.record` call did, per source in the pipeline's order: the catalog line it wrote (status "ok",
+    "failed", "timeout" or "skipped"), or, for a source with nothing to archive, a line with status "local" that isn't written."""
 
     lines: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -347,11 +360,19 @@ class RecordResult:
 
     @property
     def failed(self) -> List[Dict[str, Any]]:
-        return self._with(FAILED)
+        """Every source this call stored no frame of, as `RefreshRecord.failed`: it failed, ran out of time ("timeout") or
+        got none ("skipped"). Each line's `status` and `error` say which and why."""
+        return [line for line in self.lines if line["status"] not in (OK, LOCAL)]
 
     @property
     def skipped(self) -> List[Dict[str, Any]]:
+        """The lines of `failed` whose source got no time: `budget` or `deadline` had run out before its first request."""
         return self._with(SKIPPED)
+
+    @property
+    def local(self) -> List[Dict[str, Any]]:
+        """The sources with nothing to download (no cache config): not in the catalog, and nothing to alert on."""
+        return self._with(LOCAL)
 
     @property
     def warned(self) -> List[Dict[str, Any]]:
@@ -360,8 +381,8 @@ class RecordResult:
 
     @property
     def exit_code(self) -> int:
-        """1 when a fetch failed, else `EXIT_WARNING` (4) when one was written with warnings, else 0: what a scheduler should
-        alert on."""
+        """1 when a source has no frame in this recording (it failed, ran out of time or got none), else `EXIT_WARNING` (4)
+        when a fetch was written with warnings, else 0: what a scheduler should alert on."""
         if self.failed:
             return 1
         return EXIT_WARNING if self.warned else 0
@@ -432,33 +453,42 @@ class SnapshotArchive:
         days_back: int = 3,
         days_ahead: int = 2,
         *,
-        budget: Any = None,
-        deadline: Any = None,
-        timeout: Any = None,
-        retries: Any = None,
+        budget: Optional[float] = None,
+        deadline: Union[None, str, datetime, pd.Timestamp] = None,
+        timeout: Optional[float] = None,
+        retries: Optional[int] = None,
     ) -> RecordResult:
         """Fetch every source of `data_pipeline` over the local days from `days_back` before today to `days_ahead` after it,
         bypassing every cache, and store each frame with its catalog line.
 
         The days are local days of the pipeline's `timezone` (or, without one, of the zone a source stamps its daily values at,
         else UTC), whole: `[now - days_back, now + days_ahead)` widened to midnights. A source without a cache config (a CSV
-        file, another pipeline's results) has nothing to download and is skipped; a source whose fetch raises gets a "failed"
+        file, another pipeline's results) has nothing to download and gets no line; a source whose fetch raises gets a "failed"
         line with the error, secrets redacted, and the others still run. A frame or line holding a secret is refused.
 
-        `budget`, `deadline`, `timeout` and `retries` are step 8b's refresh budget (`DataPipeline.run`'s); until it lands any
-        of them set raises `NotImplementedError`.
+        `budget`, `deadline`, `timeout` and `retries` are `DataPipeline.run`'s, read and checked by the same code before any
+        source is asked: the sources are asked one after another, each within what is left. One that runs out of the time
+        stores nothing, not the part of its answer that had come, and gets a "timeout" line; one that had no time left for its
+        first request gets a "skipped" line; a source that needs no request (a calendar) is recorded, also after the deadline.
+        There is no `on_failure`: no cached or older value ever stands in for a download. An answer that came whole is stored,
+        also when it came after the deadline: `fetched_at` says when. The time bounds the downloads, not the writing: every
+        source gets its line, waiting for the catalog's lock as without a budget.
+
+        Args:
+            data_pipeline: Its sources are fetched; its transformers, validators and caches aren't used.
+            days_back, days_ahead: Whole local days before and after today.
+            budget: Seconds the sources may take, from now on the clock (`epftoolbox2.clock`).
+            deadline: An instant the sources must be done by; "HH:MM" is that time today in the pipeline's `timezone`, and a
+                naive timestamp a time of it (UTC without one). The earlier of `budget` and `deadline` counts.
+            timeout: Seconds every HTTP request may take, in place of each source's own.
+            retries: How many times a failed HTTP request is asked again, in place of each source's own.
 
         Returns:
-            A `RecordResult`: each source's line, and `exit_code` 1 when any fetch failed.
+            A `RecordResult`: each source's line, and `exit_code` 1 when any source has no frame in this recording.
         """
+        from epftoolbox2.data.refresh import Refresh  # the sources import this module
         from epftoolbox2.pipelines.data_pipeline import DataPipeline, _cache_day_zone
 
-        pending = [name for name, value in zip(_PENDING_8B, (budget, deadline, timeout, retries)) if value is not None]
-        if pending:
-            raise NotImplementedError(
-                f"record({', '.join(f'{name}=' for name in pending)}) needs step 8b's refresh budget, which isn't in this "
-                "version yet: leave them None (each source then uses its own retries)"
-            )
         if not isinstance(data_pipeline, DataPipeline):
             raise TypeError(f"record() takes a DataPipeline, got {type(data_pipeline).__name__}")
         for name, value in (("days_back", days_back), ("days_ahead", days_ahead)):
@@ -467,18 +497,25 @@ class SnapshotArchive:
         if not data_pipeline.sources:
             raise ValueError("record() needs a DataPipeline with at least one source")
         data_pipeline._validate_settings()  # binds the market zone to the sources that read it, as run() does
-        now = current_clock().now()
+        refresh = Refresh(
+            clock=current_clock(),
+            budget=budget,
+            deadline=deadline,
+            timeout=timeout,
+            retries=retries,
+            timezone=data_pipeline.timezone,
+        )
         result = RecordResult()
         previous = self._last_columns()
         for source in data_pipeline.sources:
             zone = _cache_day_zone(source, data_pipeline.timezone) or "UTC"
-            start, end = _local_days(now, zone, int(days_back), int(days_ahead))
-            line = self._record_one(source, start, end, zone, previous)
+            start, end = _local_days(refresh.started, zone, int(days_back), int(days_ahead))
+            line = self._record_one(source, start, end, zone, previous, refresh)
             if line["status"] == OK and line["rows"]:
                 previous[line["source"]] = list(line["columns"])
             result.lines.append(line)
         for line in result.failed:
-            logger.warning(f"Archive: {line.get('source') or line.get('class')} failed: {line['error']}")
+            logger.warning(f"Archive: {line['source']} {line['status']}, nothing stored: {line['error']}")
         for line in result.warned:
             logger.warning(f"Archive: {line['source']}: {'; '.join(line['warnings'])}")
         return result
@@ -494,7 +531,13 @@ class SnapshotArchive:
         return out
 
     def _record_one(
-        self, source: Any, start: pd.Timestamp, end: pd.Timestamp, zone: str, previous: Dict[str, List[str]]
+        self,
+        source: Any,
+        start: pd.Timestamp,
+        end: pd.Timestamp,
+        zone: str,
+        previous: Dict[str, List[str]],
+        refresh: Refresh,
     ) -> Dict[str, Any]:
         from epftoolbox2 import __version__
 
@@ -504,7 +547,7 @@ class SnapshotArchive:
             return {
                 "source": None,
                 "class": _qualified_name(source),
-                "status": SKIPPED,
+                "status": LOCAL,
                 "error": "no cache config: a local or derived source, nothing to download",
             }
         config = _scrub(_plain(config), secrets)
@@ -521,10 +564,14 @@ class SnapshotArchive:
             "end": _iso(end),
             "day_zone": zone,
         }
+        # A fetch that raised gives no frame, whatever part of its answer had come: only a whole one is stored.
+        frame, status, failure, counted = refresh.ask(lambda: _uncached(source).fetch(start, end))
+        line["fetched_at"] = _iso(clock.now())  # the instant the answer was in hand, or the source gave up
+        line["requests"], line["retries"] = counted.requests, counted.retried
         data = None
         try:
-            frame = _uncached(source).fetch(start, end)
-            line["fetched_at"] = _iso(clock.now())  # the instant the answer was in hand
+            if failure is not None:
+                raise failure
             frame, settled_until = _as_returned(frame)
             # The frame's data (values and labels), not the Parquet bytes, whose metadata holds words like "datetime" and "UTC".
             _refuse_secrets_in_frame(frame, secrets, f"The frame {key} returned")
@@ -545,9 +592,7 @@ class SnapshotArchive:
                 warnings=warnings,
             )
         except Exception as exc:  # noqa: BLE001 - one source failing must not stop the others; the line says why
-            if line["fetched_at"] is None:
-                line["fetched_at"] = _iso(clock.now())
-            line["status"] = FAILED
+            line["status"] = FAILED if failure is None else status
             line["error"] = _redact(f"{type(exc).__name__}: {exc}", secrets)
             data = None
         line["config"] = config
@@ -625,11 +670,24 @@ class SnapshotArchive:
 
     @staticmethod
     def _as_failed(line: Dict[str, Any], exc: BaseException, secrets: Sequence[str]) -> Dict[str, Any]:
-        """`line` as a failed line: its identity and range, the error (redacted), and its config only when that can be written."""
-        keep = ("format", "source", "class", "started_at", "fetched_at", "start", "end", "day_zone")
+        """`line` as a failed line: its identity and range, the error (redacted), and its config only when that can be written.
+        A line that already said why it has no frame (a timeout) keeps its status, and its error first."""
+        keep = (
+            "format",
+            "source",
+            "class",
+            "started_at",
+            "fetched_at",
+            "start",
+            "end",
+            "day_zone",
+            "requests",
+            "retries",
+        )
         failed = {name: line[name] for name in keep if name in line}
-        failed["status"] = FAILED
-        failed["error"] = _redact(f"{type(exc).__name__}: {exc}", secrets)
+        failed["status"] = FAILED if line["status"] == OK else line["status"]
+        error = _redact(f"{type(exc).__name__}: {exc}", secrets)
+        failed["error"] = error if line["status"] == OK else f"{line['error']}; writing its line: {error}"
         config = line.get("config")
         try:
             _refuse_secrets(json.dumps(config, allow_nan=False).encode(), secrets, "config")
@@ -730,7 +788,9 @@ class SnapshotArchive:
     def catalog(self, source: Optional[str] = None) -> pd.DataFrame:
         """The catalog as a table, one row per line in the order written: `source` (the key), `class`, `status`, `started_at`,
         `fetched_at`, `start`, `end` (UTC timestamps), `day_zone`, `rows`, `columns`, `file`, `sha256`, `settled_until`,
-        `config`, `error`. `source` keeps one key's lines (a key, or a class name that names one key)."""
+        `config`, `error`, `warnings`, `requests` and `retries` (the HTTP requests it sent, and how many asked again). `status` is
+        "ok", or why the line has no frame: "failed", "timeout" or "skipped" (its `fetched_at` is then when the source gave up).
+        `source` keeps one key's lines (a key, or a class name that names one key)."""
         lines = self._lines()
         if source is not None:
             key = self._resolve(source, lines)
@@ -890,11 +950,20 @@ class SnapshotArchive:
 
 
 def record_snapshot(
-    config: Any, archive: Union[str, os.PathLike], *, days_back: int = 3, days_ahead: int = 2
+    config: Any,
+    archive: Union[str, os.PathLike],
+    *,
+    days_back: int = 3,
+    days_ahead: int = 2,
+    budget: Optional[float] = None,
+    deadline: Union[None, str, datetime, pd.Timestamp] = None,
+    timeout: Optional[float] = None,
+    retries: Optional[int] = None,
 ) -> RecordResult:
     """`SnapshotArchive(archive).record(...)` of a pipeline file, for a scheduled job (and the `epf snapshot` command):
     `config` is a `DataPipeline` YAML, a `Workflow` YAML (its `data_pipeline`), or a `DataPipeline`. Secrets come from the
-    environment as `${ENTSOE_API_KEY}` references in the file say."""
+    environment as `${ENTSOE_API_KEY}` references in the file say. `budget`, `deadline`, `timeout` and `retries` are `record`'s; a
+    workflow's `live:` section, which holds a forecast's, isn't read."""
     from epftoolbox2.pipelines.data_pipeline import DataPipeline
 
     if isinstance(config, DataPipeline):
@@ -910,7 +979,15 @@ def record_snapshot(
             pipeline = Workflow.load(path)._build_data_pipeline()
         else:
             pipeline = DataPipeline.load(path)
-    return SnapshotArchive(archive).record(pipeline, days_back=days_back, days_ahead=days_ahead)
+    return SnapshotArchive(archive).record(
+        pipeline,
+        days_back=days_back,
+        days_ahead=days_ahead,
+        budget=budget,
+        deadline=deadline,
+        timeout=timeout,
+        retries=retries,
+    )
 
 
 def _iter_days(start: pd.Timestamp, end: pd.Timestamp, zone: str) -> Iterator[pd.Timestamp]:
