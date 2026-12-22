@@ -291,6 +291,18 @@ def hourly_values(table: pd.DataFrame, lead_hours: np.ndarray, variables: Sequen
     return out
 
 
+def is_complete(table: pd.DataFrame, archive: str, params: Iterable[str], max_step: int) -> bool:
+    """Whether a run's `table` has every value a request for `params` up to `max_step` asks for. Step 0 isn't looked for: no
+    row uses it, and an archive may leave out an accumulation that hasn't begun."""
+    known = table["value"].notna().to_numpy(dtype=bool)
+    have = set(zip(table["param"].to_numpy()[known], table["end"].to_numpy()[known]))
+    for param in params:
+        spacing = 24 if archive == "s2s" and param not in S2S_6H_PARAMS else STEP_H
+        if any((param, end) not in have for end in range(spacing, max_step + 1, spacing)):
+            return False
+    return True
+
+
 def daily_values(table: pd.DataFrame, window: np.ndarray, variables: Sequence[str]) -> Dict[str, np.ndarray]:
     """Variables as means over the UTC day `window` (0 = the run's first 24 hours) of an S2S run.
 
@@ -388,14 +400,22 @@ class RunStore:
         self, archive: str, point: str, init: pd.Timestamp, max_step: int, params: Iterable[str]
     ) -> Optional[pd.DataFrame]:
         """The stored fields `params` of this run up to at least `max_step`, or None if they are not all stored."""
+        table, stored = self.parts(archive, point, init, max_step, params)
+        return table if set(params) <= stored else None
+
+    def parts(
+        self, archive: str, point: str, init: pd.Timestamp, max_step: int, params: Iterable[str]
+    ) -> Tuple[pd.DataFrame, set]:
+        """What is stored of the fields `params` of this run up to at least `max_step`, and which of them that is."""
         needed = set(params)
         usable = [(path, p) for path, step, p in self._entries(archive, point, init) if step >= max_step and p & needed]
-        if not needed <= set().union(*(p for _, p in usable)):
-            return None
+        if not usable:
+            return pd.DataFrame(columns=TABLE_COLUMNS), set()
         tables = [pd.read_parquet(path) for path, _ in usable]
         table = pd.concat(tables, ignore_index=True) if len(tables) > 1 else tables[0]
         table = table[table["param"].isin(needed)]
-        return table.drop_duplicates(["param", "start", "end"], keep="last").reset_index(drop=True)
+        table = table.drop_duplicates(["param", "start", "end"], keep="last").reset_index(drop=True)
+        return table, needed & set().union(*(p for _, p in usable))
 
     def write(
         self, archive: str, point: str, init: pd.Timestamp, max_step: int, params: Iterable[str], table: pd.DataFrame
@@ -716,7 +736,12 @@ def _http_status(error: requests.HTTPError) -> Optional[int]:
     return getattr(response, "status_code", None)
 
 
-def is_permanent_failure(message: str) -> bool:
-    """An ECDS failure that will not go away by asking again (MARS data lost, request impossible)."""
+def is_permanent_failure(message: str, young: bool = False) -> bool:
+    """An ECDS failure that will not go away by asking again: the archive lost the data, or has none. It says the latter of a
+    run that is only late as well, so that is no verdict while a run asked for is `young`."""
     text = message.lower()
-    return any(marker in text for marker in ("damaged tape", "data unavailab", "no data", "is not available"))
+    if any(marker in text for marker in ("damaged tape", "data unavailab")):
+        return True
+    return not young and any(
+        marker in text for marker in ("no data", "data is not available", "data are not available")
+    )

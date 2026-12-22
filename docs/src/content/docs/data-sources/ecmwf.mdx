@@ -122,7 +122,7 @@ ECDS queues requests and works through **one request per account at a time**; a 
 - requests TIGGE and S2S **one month at a time** (S2S in up to three requests per month, one per kind of field), for a small area around the location;
 - keeps every decoded run in `store_dir`, one file per run, so a run is downloaded once, whatever ranges are fetched later; adding variables or a longer horizon downloads those runs again;
 - records submitted requests in `store_dir/jobs.json`: a fetch that stops (or a second process) leaves them there, and the next fetch collects them instead of requesting again;
-- waits for queued requests it needs (logging every 10 minutes). A failed request is requested again after a day, its rows marked as not settled meanwhile. When ECMWF reports the data lost (a damaged MARS tape) its rows are NaN and settled, so a cached pipeline keeps them; after a week the source may ask again, if the pipeline cache for that period is cleared.
+- waits for queued requests it needs (logging every 10 minutes). A failed request is requested again after a day, its rows marked as not settled meanwhile. So is a run the archive doesn't have yet, or has only in part, for a week after its release: the leads it has are used, and the run is stored once it is whole. When ECMWF reports the data lost (a damaged MARS tape) its rows are NaN and settled, so a cached pipeline keeps them; after a week the source may ask again, if the pipeline cache for that period is cleared.
 
 At most 12 requests per archive and location are queued at a time; later months are requested as earlier ones finish, so a multi-year backfill doesn't flood the account's queue.
 
@@ -210,5 +210,5 @@ df = (
 - One location per source; add several sources with different prefixes for several locations.
 - The control run only: no ensemble members or spread.
 - TIGGE holds the medium-range run on a coarser grid (N640, about 16 km, in the 2025-01-15 file checked), interpolated to 0.25° on request; Open Data's 0.25° comes from the 9 km model. The 3×3 mean keeps the two copies of a run close; a single grid point can differ by much more where a front or cloud edge passes.
-- A month ECMWF reports lost (damaged tape) stays NaN.
+- A month ECMWF reports lost (damaged tape) stays NaN, except for runs a live forecast had read from Open Data: `"auto"` keeps using that copy where TIGGE has a hole.
 - Hourly radiation and precipitation are 6-hour means, so a block that includes sunrise gives a little radiation to its night hours too.

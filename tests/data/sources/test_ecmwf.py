@@ -75,7 +75,8 @@ def _decode_runs(blob: str):
     out = {}
     for item in json.loads(blob):
         init = pd.Timestamp(item["init"])
-        out[init] = s2s_table(init) if item["archive"] == "s2s" else medium_range_table(init)
+        table = s2s_table(init) if item["archive"] == "s2s" else medium_range_table(init)
+        out[init] = table[table["end"] <= item.get("last", 10**6)]
     return out
 
 
@@ -83,9 +84,10 @@ class FakeEcds:
     """ECDS stand-in: records requests, finishes jobs after `delay` polls, writes a fake GRIB on download.
 
     `fail` fails every job with that message, or only the months in a {"YYYY-MM": message} dict; `absent` lists
-    run days ("YYYY-MM-DD") a successful download leaves out."""
+    run days ("YYYY-MM-DD") a successful download leaves out, `partial` the last step of those it has in part."""
 
-    def __init__(self, delay=0, fail=None, absent=(), gone=(), expired=(), poll_errors=0):
+    def __init__(self, delay=0, fail=None, absent=(), gone=(), expired=(), poll_errors=0, partial=None):
+        self.partial = partial or {}
         self.requests = []
         self.delay = delay
         self.fail = fail
@@ -129,7 +131,8 @@ class FakeEcds:
             for day in request["day"]
             if f"{request['year']}-{request['month']}-{day}" not in self.absent
         ]
-        Path(target).write_text(json.dumps([{"archive": archive, "init": i} for i in inits]))
+        runs = [{"archive": archive, "init": i, "last": self.partial.get(i[:10], 10**6)} for i in inits]
+        Path(target).write_text(json.dumps(runs))
         return True
 
 
@@ -662,6 +665,77 @@ class TestBackends:
         df = source.fetch(start, end)
         assert len(ecds.requests) == 2 and "settled_until" not in df.attrs  # now known to be absent for good
 
+    @pytest.mark.parametrize("horizon, last, asked", [(3, 48, 2), (16, 24 * 17, 5)])
+    def test_a_run_only_partly_in_the_archive_is_used_but_asked_for_again(
+        self, tmp_path, opendata, horizon, last, asked
+    ):
+        """TIGGE to 48 h, or S2S (two requests) to 17 days: the leads there are used now, and it is not stored as the run."""
+        kwargs = dict(horizon=horizon, backend="tigge", columns=["temperature_2m", "precipitation"])
+        ecds = FakeEcds(partial={"2026-10-08": last, "2026-10-10": last})
+        start, end = pd.Timestamp("2026-10-09 22:00", tz="UTC"), pd.Timestamp("2026-10-10 22:00", tz="UTC")
+        early = build(tmp_path, opendata, "2026-10-12 08:00", ecds=ecds, **kwargs).fetch(start, end)
+        assert early["temperature_2m_d+1"].notna().sum() == 24 and early[f"temperature_2m_d+{horizon}"].isna().all()
+        assert pd.Timestamp(early.attrs["settled_until"]) == start
+        ecds.partial = {}
+        late = build(tmp_path, opendata, "2026-10-12 20:00", ecds=ecds, **kwargs).fetch(start, end)
+        assert len(late.dropna()) == 24 and "settled_until" not in late.attrs and len(ecds.requests) == asked
+
+    def test_a_late_run_s_other_fields_are_waited_for(self, tmp_path, opendata):
+        """S2S sends temperature and precipitation in two requests: the first came short, the second is still queued."""
+        ecds = FakeEcds(partial={"2026-10-08": 24 * 10})
+        real = ecds.state
+        ecds.state = lambda job: ("pending", "") if job == "job1" and len(waits) < 3 else real(job)
+        waits = []
+        source = build(
+            tmp_path, opendata, "2026-10-10 08:00", ecds=ecds, horizon=8, extended_from=2, backend="tigge",
+            columns=["temperature_2m", "precipitation"],
+        )  # fmt: skip
+        source._fill_hourly = lambda rows, *_: np.zeros(len(rows), dtype=bool)
+        source._sleep = waits.append
+        df = source.fetch(pd.Timestamp("2026-10-09 22:00", tz="UTC"), pd.Timestamp("2026-10-10 22:00", tz="UTC"))
+        assert len(waits) == 3 and len(df[["temperature_2m_d+2", "precipitation_d+2"]].dropna()) == 24
+        assert "settled_until" in df.attrs
+
+    @pytest.mark.parametrize("now, lost", [("2026-10-12 08:00", False), ("2026-10-25", True)])
+    def test_no_data_for_a_late_run_is_no_loss(self, tmp_path, opendata, now, lost):
+        """MARS says the same of a run it doesn't have yet and of one it never will: only the age of the run tells."""
+        ecds = FakeEcds(fail="MARS returned no data, please check your selection")
+        kwargs = dict(ecds=ecds, horizon=1, backend="tigge")
+        start, end = pd.Timestamp("2026-10-09 22:00", tz="UTC"), pd.Timestamp("2026-10-10 22:00", tz="UTC")
+        df = build(tmp_path, opendata, now, **kwargs).fetch(start, end)
+        assert df.empty and ("settled_until" in df.attrs) is not lost
+        ecds.fail = None
+        df = build(tmp_path, opendata, utc(now) + pd.Timedelta(days=1), **kwargs).fetch(start, end)
+        assert len(df.dropna()) == (0 if lost else 24)
+
+    def test_which_failures_are_for_good(self):
+        for message in ("damaged tape: J4422900", "MARS returned no data", "Requested data is not available"):
+            assert ec.is_permanent_failure(message)
+        assert ec.is_permanent_failure("damaged tape: J4422900", young=True)
+        assert not ec.is_permanent_failure("MARS returned no data", young=True)
+        assert not ec.is_permanent_failure("The MARS service is not available, please try again later")
+
+    def test_a_hole_in_tigge_keeps_the_open_data_copy(self, tmp_path, opendata):
+        start, end = pd.Timestamp("2026-10-10 22:00", tz="UTC"), pd.Timestamp("2026-10-12 22:00", tz="UTC")
+        live = build(tmp_path, opendata, "2026-10-12 12:00", horizon=1).fetch(start, end)
+        assert len(live.dropna()) == 48 and "settled_until" in live.attrs
+        ecds = FakeEcds(absent={"2026-10-12"})
+        build(tmp_path, opendata, "2026-11-20", ecds=ecds, horizon=1).fetch(start, end)  # asks TIGGE, doesn't wait
+        for now in ("2026-11-21", "2026-12-01"):  # from the download, then from the store
+            df = build(tmp_path, opendata, now, ecds=ecds, horizon=1).fetch(start, end)
+            pd.testing.assert_frame_equal(df, live)
+            assert "settled_until" not in df.attrs and len(ecds.requests) == 1
+
+    def test_what_a_complete_run_has(self):
+        table = medium_range_table(EPOCH)
+        assert ec.is_complete(table[table["end"] > 0], "tigge", ["2t", "tp"], 360)
+        assert not ec.is_complete(table[table["end"] != 66], "tigge", ["2t"], 72)
+        assert ec.is_complete(table[table["end"] <= 72], "tigge", ["2t"], 72)
+        assert not ec.is_complete(table, "tigge", ["2t", "2d"], 72)  # a field it lacks
+        table = s2s_table(EPOCH, 9)
+        assert ec.is_complete(table, "s2s", ["2t", "tp", "ssr"], 240)
+        assert not ec.is_complete(table, "s2s", ["2t"], 264)
+
     # -- a long download that breaks halfway ------------------------------------------------------------------
 
     def test_interrupted_wait_resumes_without_requesting_again(self, tmp_path, opendata):
@@ -793,7 +867,7 @@ class TestRefresh:
             assert pipeline.last_refresh.sources[0].status in ("timeout", "skipped") and len(ecds.requests) == 1
             ecds.delay = 0
             df = pipeline.run(self.START, self.END, budget=100)
-        assert df.notna().all().all() and len(ecds.requests) == 1
+        assert len(df.dropna()) == 72 and len(ecds.requests) == 1
 
     def test_an_outage_leaves_the_cached_rows(self, tmp_path, opendata, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -805,7 +879,7 @@ class TestRefresh:
             after = pipeline.run(self.START, "2025-02-02", cache=True, on_failure="cache")
             assert pipeline.last_refresh.sources[0].status == "failed"
             pd.testing.assert_frame_equal(after.loc[before.index], before, check_freq=False)
-            assert len(after.dropna()) == len(before)
+            assert len(after.dropna()) == len(before) == 72
 
     def test_an_error_that_is_no_outage_is_raised_at_the_first_poll(self, tmp_path, opendata):
         source = build(tmp_path, opendata, "2026-10-11", ecds=FakeEcds(delay=3), horizon=1, backend="tigge")

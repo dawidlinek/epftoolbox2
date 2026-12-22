@@ -21,6 +21,8 @@ ECDS_EMBARGO = pd.Timedelta(hours=48)
 # The extended-range part uses the newest S2S run that is at least this much older than the row's cutoff, so a
 # live forecast can use exactly what a backtest uses (S2S has no real-time open counterpart).
 EXTENDED_LAG = ECDS_EMBARGO
+# How long after its release a run ECDS doesn't have, or only in part, counts as late rather than missing for good.
+LATE_GRACE = pd.Timedelta(days=7)
 MAX_HOURLY_HORIZON = 14  # control run to 360 h; d+14 ends at most 358 h after D 00 UTC in Europe
 MAX_HORIZON = 43  # last S2S daily window (day 45 of a run from D-2)
 POLL_S = 30.0
@@ -407,14 +409,16 @@ class EcmwfForecastSource(DataSource):
                 got, waiting = self._ecds_runs(
                     "tigge", sorted(eligible), set(eligible) - set(fallback), params, max_step, point
                 )
-                tables.update(got)
-                for init in eligible - set(got):
-                    if init in fallback:
-                        tables[init] = fallback[init]
-                        changing.add(init)
-                    elif init in waiting:
-                        changing.add(init)
+                tables.update({**fallback, **got})
+                changing |= waiting | (set(fallback) - set(got))
             remaining -= eligible
+            if self.backend == "auto":
+                # A hole in TIGGE doesn't take away what a live forecast read from Open Data.
+                for init, table in tables.items():
+                    if init >= ec.OPENDATA_START and not ec.is_complete(table, "tigge", params, max_step):
+                        copy = store.read("opendata", point, init, max_step, params)
+                        if copy is not None and len(copy) > len(table):
+                            tables[init] = copy
             if self.backend == "tigge":
                 changing |= remaining  # not released yet
                 remaining = set()
@@ -559,29 +563,36 @@ class EcmwfForecastSource(DataSource):
         """Runs from TIGGE or S2S: read from the store, else collected from earlier jobs, else requested.
 
         Waits until every run in `wait_for` is stored or its request has failed; the other runs are returned only
-        if they are already stored. Returns the tables and the runs that may still arrive (queued, or failed for a
-        reason worth retrying), which a later fetch collects.
+        if they are already stored. Returns the tables and the runs that may still arrive or change (queued, failed for a
+        reason worth retrying, or in the archive only in part so far), which a later fetch collects.
         """
         store = self._store
 
         def stored() -> Dict[pd.Timestamp, pd.DataFrame]:
             return {i: t for i in inits if (t := store.read(archive, point, i, max_step, params)) is not None}
 
-        # Runs a finished job didn't contain: asked for again by a later fetch, not by this one.
-        absent = self._collect_jobs(archive, point)
+        # Runs a finished job didn't contain in full: asked for again by a later fetch, not by this one.
+        short = self._collect_jobs(archive, point)
         since_note, errors = WAIT_NOTE_S, 0
         while True:
             tables = stored()
             missing = [i for i in inits if i not in tables]
             if missing:
-                self._submit_missing(archive, point, [i for i in missing if i not in absent], params, max_step)
+                self._submit_missing(archive, point, [i for i in missing if i not in short], params, max_step)
             pending, retry, lost = self._covered_by_jobs(archive, point, params, max_step)
             # Runs still to come in this fetch: queued, or not requested yet because of MAX_QUEUED_JOBS.
-            waiting = {i for i in missing if i in wait_for and i not in retry | lost | absent}
+            waiting = {
+                i for i in missing if i in wait_for and i not in retry | lost and (i in pending or i not in short)
+            }
             if not waiting:
+                for init in missing:
+                    parts = [store.parts(archive, point, init, max_step, params)[0], *short.get(init, [])]
+                    parts = [part for part in parts if len(part)]
+                    if init in short and parts:
+                        tables[init] = pd.concat(parts, ignore_index=True)
                 # Everything not stored may still arrive (queued, failed for now, or not in a download yet),
                 # except what ECMWF reported lost.
-                return tables, {i for i in missing if i not in lost}
+                return tables, {i for i in missing if i not in lost or i in short}
             if since_note >= WAIT_NOTE_S:
                 queued = len(waiting & pending)
                 self.logger.info(
@@ -594,7 +605,8 @@ class EcmwfForecastSource(DataSource):
             _http.pause(POLL_S, f"{len(waiting)} queued {archive} runs", self._label, self._sleep)
             since_note += POLL_S
             try:
-                absent |= self._collect_jobs(archive, point)
+                for init, parts in self._collect_jobs(archive, point).items():
+                    short.setdefault(init, []).extend(parts)
                 errors = 0
             except (requests.RequestException, OSError) as error:
                 errors += 1
@@ -656,12 +668,16 @@ class EcmwfForecastSource(DataSource):
                 },
             )
 
-    def _collect_jobs(self, archive: str, point: str) -> Set[pd.Timestamp]:
+    def _collect_jobs(self, archive: str, point: str) -> Dict[pd.Timestamp, List[pd.DataFrame]]:
         """Store the runs of finished jobs; keep failures for a day before they may be retried, or a week when
-        ECMWF reports the data lost (e.g. a damaged MARS tape). Returns the runs a finished job didn't contain
-        and that are too recent to be called missing for good."""
+        ECMWF reports the data lost (e.g. a damaged MARS tape). Returns the runs a finished job didn't contain in full and
+        that are too recent to be called missing for good, with what it had of them: for this fetch, not for the store."""
         store, now = self._store, self._now()
-        absent: Set[pd.Timestamp] = set()
+        short: Dict[pd.Timestamp, List[pd.DataFrame]] = {}
+
+        def young(init: pd.Timestamp) -> bool:
+            return init + ECDS_EMBARGO + LATE_GRACE > now
+
         for job_id, entry in list(self._job_entries(archive, point)):
             if entry["state"] == "failed":
                 if pd.Timestamp(entry["retry_after"]) <= now:
@@ -675,7 +691,7 @@ class EcmwfForecastSource(DataSource):
                 store.update_job(job_id, None)
                 continue
             if state == "failed":
-                permanent = ec.is_permanent_failure(message)
+                permanent = ec.is_permanent_failure(message, young=any(young(pd.Timestamp(i)) for i in entry["inits"]))
                 retry = now + pd.Timedelta(days=7 if permanent else 1)
                 self.logger.warning(
                     f"{self._label}: ECDS job {job_id} ({archive}, runs {entry['inits'][0][:10]} to "
@@ -696,15 +712,13 @@ class EcmwfForecastSource(DataSource):
                 target.unlink(missing_ok=True)
             for iso in entry["inits"]:
                 init = pd.Timestamp(iso)
-                table = decoded.get(init)
-                if table is None:
-                    if init + ECDS_EMBARGO + pd.Timedelta(days=7) > now:
-                        absent.add(init)  # may just not be in the archive yet: ask again next time
-                        continue
-                    table = pd.DataFrame(columns=ec.TABLE_COLUMNS)  # the archive doesn't have it
+                table = decoded.get(init, pd.DataFrame(columns=ec.TABLE_COLUMNS))
+                if young(init) and not ec.is_complete(table, archive, entry["params"], entry["max_step"]):
+                    short.setdefault(init, []).append(table)  # the rest may still be on its way: ask again next time
+                    continue
                 store.write(archive, point, init, entry["max_step"], entry["params"], table)
             store.update_job(job_id, None)
-        return absent
+        return short
 
     # -- coverage ----------------------------------------------------------------
 

@@ -56,6 +56,7 @@ paths:
 - `eccodes` and `ecmwf.datastores` (the `[ecmwf]` extra) are imported only when a run is downloaded or decoded. The ECDS client never retries itself (`maximum_tries=1`): `EcdsSession` sends its requests through `_http.request`, and results are downloaded through that session, not with the client's `download`.
 - The wait for ECDS's queue is `_http.pause` on `SYSTEM` and ends with `SourceTimeout` before a refresh's deadline; the job stays in `store_dir/jobs.json`. Don't catch `SourceTimeout` in the poll loop.
 - `settled_until` is the first row that may still change, taken before trailing empty rows are cut: a failed month at the end must not be cached as empty.
+- A run ECDS lacks, has in part (`is_complete`) or has "no data" for is late for `LATE_GRACE` after its release: used as it is, unsettled, not stored. Only after that is it missing for good. A step a run lacks is NaN, never interpolated across.
 
 ## Fuel source (`data/sources/fuel.py`, `data/sources/_fuel/`)
 - One module per provider with its `SERIES` and `PROVIDER`; the catalogue (`_fuel/__init__.py`) and `spec.py` (`FuelSeries`, `Release`) are the only shared parts. `fetch` puts on every row of a local day D the newest observation released by `issue_time` on D: a release resolves a repeated or skipped wall time to the later instant, an issue to the earlier one (`localize(later=)`), so a doubt always makes a value later. `tests/data/sources/test_fuel_known.py` is the oracle over every series.
