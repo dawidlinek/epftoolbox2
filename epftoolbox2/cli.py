@@ -40,7 +40,20 @@ def cmd_run(args: argparse.Namespace) -> None:
         console.print("[green]Dry run OK — pipelines loaded successfully.[/green]")
         return
 
-    wf.run()
+    _exit_if_an_export_failed(wf.run())
+
+
+def _exit_if_an_export_failed(report) -> None:
+    """Exit with code 1 when an exporter of the run failed, the last thing a command does: the forecasts are made, and stored if the
+    run has a save_dir, but a script that goes on to the exported files mustn't take the run for a complete one."""
+    errors = getattr(report, "export_errors", None)
+    if not errors:
+        return
+    plain = {"markup": False, "highlight": False, "soft_wrap": True}
+    console.print("[red]The run finished, but not every exporter did:[/red]")
+    for name, exc in errors:
+        console.print(f"  {name}: {type(exc).__name__}: {exc}", **plain)
+    sys.exit(1)
 
 
 def cmd_report(args: argparse.Namespace) -> None:
@@ -53,6 +66,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     choices = report.choices()
     if not choices.empty:
         console.print(choices.to_string(index=False), markup=False, highlight=False, soft_wrap=True)
+    _exit_if_an_export_failed(report)
 
 
 def cmd_array(args: argparse.Namespace) -> None:
@@ -209,7 +223,7 @@ def cmd_model(args: argparse.Namespace) -> None:
         sys.exit(1)
     df = _load_data(args)
     mp = _load_model_pipeline(args)
-    mp.run(
+    report = mp.run(
         data=df,
         test_start=args.test_start,
         test_end=args.test_end,
@@ -224,6 +238,7 @@ def cmd_model(args: argparse.Namespace) -> None:
         allow_manifest_mismatch=args.allow_manifest_mismatch,
         require_manifest=args.require_manifest,
     )
+    _exit_if_an_export_failed(report)
 
 
 def cmd_verify(args: argparse.Namespace) -> None:

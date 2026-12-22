@@ -157,6 +157,9 @@ class EvaluationReport:
     Every method reads through `ModelResultRef.iter_records`, so nothing of another window is reachable from a report. The
     report of a run is the test window, and `report.validation` the validation report. Without a test window the run
     returns the validation report itself. `report.window` says which one it is.
+
+    `export_errors` holds a (which exporter, the exception) pair for each exporter of the pipeline that failed on this report:
+    the run or `report()` that built it ran the others, warned and returned it all the same.
     """
 
     def __init__(
@@ -173,6 +176,7 @@ class EvaluationReport:
         self._read_frames: Dict[str, Tuple[tuple, pd.DataFrame]] = {}
         self._validation = validation
         self._choices = dict(choices or {})
+        self.export_errors: List[Tuple[str, Exception]] = []
 
         validation_refs: Dict[str, ModelResultRef] = {}
         for name, v in results_or_refs.items():

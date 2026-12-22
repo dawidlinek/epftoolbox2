@@ -145,3 +145,23 @@ def test_the_trees_can_be_built_without_their_packages():
     assert (xgb.periods, xgb.device, xgb.name) == ("each", "cuda", "xgb")
     cat = tui._instantiate("CatBoostModel", {"predictors": ["price_d-1"], "iterations": 50})
     assert (cat.iterations, cat.depth, cat.name) == (50, 8, "catboost")
+
+
+def test_a_run_from_yaml_names_what_was_not_exported(monkeypatch, capsys):
+    """The run goes on past an exporter that fails, so the menu must say it: it prints nothing else at the end of a run."""
+
+    class Finished:
+        export_errors = [("ExcelExporter('[out].xlsx')", PermissionError(13, "Permission denied"))]
+
+        def run(self):
+            return self
+
+    class Answer:
+        def ask(self):
+            return "experiment.yaml"
+
+    monkeypatch.setattr(tui.questionary, "text", lambda *args, **kwargs: Answer())
+    monkeypatch.setattr("epftoolbox2.pipelines.workflow.Workflow.load", lambda path: Finished())
+    tui._run_experiment_from_yaml()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Not exported: ExcelExporter('[out].xlsx'): PermissionError" in out

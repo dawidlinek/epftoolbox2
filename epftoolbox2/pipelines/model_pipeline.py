@@ -99,6 +99,7 @@ from ..results.store import (
     ResultsFormatError,
     check_no_other_format,
     check_save_format,
+    outside_stacklevel,
     read_records,
 )
 from ..results.windows import SKIP_TARGET_IN_TEST, TEST, RunWindows, check_validation_every, period_ends, to_period
@@ -355,6 +356,30 @@ def _carded(models: Sequence[Any]) -> List[Any]:
     return [model.model if isinstance(model, PooledModel) else model for model in models]
 
 
+def _export(exporters: List[Exporter], report: EvaluationReport) -> None:
+    """Run every exporter on `report`. One that fails (its workbook is open in Excel, the disk is full, an evaluator refuses the
+    table it asks for) stops neither the others nor the caller, whose forecasts may be in memory alone: it goes into
+    `report.export_errors`, and one warning names them all."""
+    errors: List[Tuple[str, Exception]] = []
+    for exporter in exporters:
+        try:
+            exporter.export(report)
+        except Exception as exc:
+            path = getattr(exporter, "path", None)
+            name = type(exporter).__name__ if path is None else f"{type(exporter).__name__}({str(path)!r})"
+            errors.append((name, exc))
+    if errors:
+        report.export_errors.extend(errors)
+        failed = "; ".join(f"{name}: {type(exc).__name__}: {exc}" for name, exc in errors)
+        warnings.warn(
+            f"{len(errors)} of {len(exporters)} exporter(s) failed: {failed}. A file already at such a path is an "
+            "earlier run's, or incomplete. The forecasts are made, the other exporters ran, and the report is returned: once the cause "
+            "is gone, export again with exporter.export(report).",
+            UserWarning,
+            stacklevel=outside_stacklevel(),
+        )
+
+
 class ModelPipeline:
     """Runs models over a test period, computes ensembles of them, then runs evaluators and exporters.
 
@@ -534,7 +559,8 @@ class ModelPipeline:
         validation_every: int = 1,
     ) -> EvaluationReport:
         """Run every model, compute the ensembles from what they stored, then (unless `forecast_only`) run the evaluators
-        and exporters.
+        and exporters. An exporter that fails doesn't stop the run: the others still export, one warning names each that failed
+        and why, and the report is returned, with the failures in `report.export_errors`.
 
         `horizon=H` forecasts every horizon from 1 to H (7 if neither is given), `horizons` only the ones it lists, such as
         `[1, 3, 7]` or `range(3, 10)`; passing both raises. Each forecast is what a run with `horizon=max(horizons)` gives it, and
@@ -796,8 +822,7 @@ class ModelPipeline:
         report = EvaluationReport(refs, evaluators, source_data=data, choices=choices)
 
         if not forecast_only:
-            for exporter in self.exporters:
-                exporter.export(report)
+            _export(self.exporters, report)
 
         return report
 
@@ -1302,7 +1327,8 @@ class ModelPipeline:
         horizons: Optional[Sequence[int]] = None,
         issue_days: Optional[Sequence[str]] = None,
     ) -> EvaluationReport:
-        """Build one report from the per-model JSONL files in `save_dir`, then run evaluators and exporters.
+        """Build one report from the per-model JSONL files in `save_dir`, then run evaluators and exporters (a failing exporter
+        is a warning and an entry of `report.export_errors`, as in `run`).
 
         This is the merge step after runs that each wrote some models' results (e.g. a SLURM array with
         `Workflow(model_index=...)`). The test period and horizon (or `horizons`, as in `run`) must be those of the runs;
@@ -1535,8 +1561,7 @@ class ModelPipeline:
         report = EvaluationReport(refs, [] if forecast_only else self.evaluators, source_data=data, choices=choices)
         warn_about_thin(rows_of_refs(refs), stacklevel=2)  # on the whole file: a report holds one window
         if not forecast_only:
-            for exporter in self.exporters:
-                exporter.export(report)
+            _export(self.exporters, report)
         return report
 
     def _report_zones(self, save_dir: Union[str, Path], zones: List[str], data: Any = None, **told: Any) -> PanelReport:
