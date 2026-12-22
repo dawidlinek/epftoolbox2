@@ -1,35 +1,6 @@
 # epftoolbox2
 
-Electricity price forecasting library (a rewrite of Lago et al.'s epftoolbox): download market data, build features, run rolling-window forecasts, evaluate. It is used for research, so a methodological error — look-ahead, DST misalignment, models compared on different samples — is worse than a crash: it produces wrong numbers that look fine.
-
-## Commands
-- Fast tests (no network): `uv run pytest -m "not integration" -n auto --dist worksteal -q`. They run in parallel with pytest-xdist (in the `dev` extra: `uv sync --extra dev`): about 3 min on this 12-core machine while other test runs kept it at load 20-30, against 16 min serially on a quiet machine and 30 min on that busy one. Each worker takes about 10 s to start, so run a single file or test without `-n`. Tests share nothing between workers (`.claude/rules/tests.md`).
-- Lint / format: `uv run ruff check .` and `uv run ruff format .` (line length 120)
-- Integration tests need `ENTSOE_API_KEY` and hit real APIs; don't run them unless asked.
-- Example tests (~7 min, live APIs): `ENTSOE_API_KEY=... uv run pytest -m examples -q` runs every `examples/*.py` through its `main(...)` and executes the README and docs quick starts, each on a short window. Give the key on the command line only, never in a file. They are `integration` tests too, so the fast suite skips them. Don't run them unless asked.
-- Docs code check (in the fast suite, offline): `uv run pytest tests/test_docs_code.py -q` compiles every ```python block in README.md and `docs/`, executes its epftoolbox2 imports and binds its calls to the real signatures. A failing block is wrong documentation, so fix the block. Only a block that is not runnable Python opts out, with the fence ```` ```python nocheck ````, and `MAX_OPT_OUTS` in that file caps how many do.
-- `.python-version` pins free-threaded 3.14t locally, but CI runs 3.11–3.14 plus 3.14t and 3.15: no syntax newer than 3.11 in the package. The 3.15 cell and a separate `newest-dependencies` job install the newest releases instead of `uv.lock` (it has no 3.15 wheels), so they can fail on a new upstream release while the locked cells pass.
-- Dependencies live only in `pyproject.toml`. After changing them run `uv lock`; CI fails on a stale lock (`uv lock --check`).
-
-## Hooks you will see
-- Editing a `.py` file formats it with ruff and reports lint errors back (unused imports are ignored mid-edit).
-- Before finishing a turn in which Python files changed, `ruff check`, `ruff format --check` and the fast tests (in parallel, as above) run; failures come back as feedback. The user can disable this with `EPF_SKIP_STOP_CHECKS=1`.
-- `git commit` is blocked when changes contain a real-looking API key. `DataPipeline.save()` writes `api_key` as a `${ENV_VAR}` reference by default; the hook still matters because `save(path, include_secrets=True)` is an explicit, documented opt-out into plain text, and pipeline YAMLs are tracked.
-
-## How the pieces fit
-`DataPipeline` (sources → transformers → validators, UTC in, cached per source) produces one DataFrame. `ModelPipeline` fits one model per (period of day, horizon, run day) in a process pool, stores results (resumable), then evaluators and exporters run over an `EvaluationReport`. `Workflow` runs both from YAML; `environment.model_index` (with `models_per_task`) exists for SLURM array jobs. Component classes must be registered in `COMPONENT_REGISTRY` (`pipelines/data_pipeline.py`, `pipelines/model_pipeline.py`) to load from YAML.
-
-The store has two formats with the same records: JSONL (the default, `<name>.jsonl`) and `save_format="parquet"` (a `<name>.parquet/` directory of catalogued parts); every record ends with `status` (`"ok"`, or a skip reason for a skip record), `list_hash`, `refit_anchor` and `revision`, readers give ok records only, and `epf results convert|compact|verify` moves between and checks them (`results/`). `ModelPipeline(engine="on")` (the default; a resume follows the folder's `fit_path`) runs OLS, Ridge, LassoCV and LEAR in engine groups, one data read and one pool per refit rule, fitted from exact span sums shared across the group, so a model's records are the same bits alone, in any group or array task and at any process count, and within per-class tolerances of `"off"`; a fit the sums can't give to those digits goes back to the model path, bitwise (`models/_engine.py`, `models/_engine_worker.py`, docs `model-pipeline/engine.mdx`).
-
-Model families and unit kinds: a fit is a *unit* on the fixed refit calendar (`models/_calendar.py`, `refit_from=` moves its origin). `"period"` units (one period's rows, one target: linear models, `TabPFNModel`/`TabICLModel` with one padded call per refit block, `MLPHourlyModel`), `"day"` units (dates as rows, the P periods as outputs, day-level inputs: `MLPDailyModel`, `TorchModel(output="day")`; the foundation models `T0Model`, `ChronosModel`, `PatchTSTFMModel`, `TimestralModel`, `TimesFMModel` read each series' history cut by the information set, `models/_history.py`) and `"pooled"` units ((date, period) rows: `LightGBMModel`, `XGBoostModel`, `CatBoostModel`, `HistGBModel`, the learner of `ResidualModel`) (`models/_units.py`). A family that needs an extra or weights has a `ModelCard` (`models/_cards.py`: licence, commercial use, revenue cap, attribution, corpus and its end, runtime pins, weight sha256s); `run()`'s pre-flight checks every model's extra and weights before any fit, weights come only from `epf weights fetch` (never during a run), and the manifest records and compares runtime versions, weight hashes and device. Each heavy family is its own extra (`epftoolbox2/_extras.py`, `pyproject.toml`; `[all]` installs every permissive one), imported at its first fit: `import epftoolbox2` and the core models import none of them. Docs: `models/overview.mdx` (families, extras, licences, CPU/GPU), `models/zoo-reproduction.mdx` (each family against the research's stored forecasts).
-
-Chaining: `ForecastSource(path, model, column, horizon)` puts another run's stored forecasts back in the data at their target instants, known from the upstream's issue time by a rule only `InformationSet.with_source_rules(data.sources)` gives (`Workflow` applies it); a model reading one records `chained_inputs` in its manifest (the upstream's identity, compared on resume, and `coverage`, the training rows the upstream left empty) and refuses an upstream that read something late at `availability="raise"` (`data/sources/forecast.py`, `models/_chained.py`). Zones: `ModelPipeline.run(data={zone: frame})` runs each model per zone into `save_dir/<zone>/`, every zone's records those of its frame alone; `PooledModel(model, over=("zone",) or ("zone", "horizon"))` fits one model over every zone's rows, each zone scaled by its own member's scaler, and `report()` over a zone run is a `PanelReport` (`models/pooled.py`, `models/_pooled.py`, `results/panel.py`). Per-row targets: `normalise_by`, `bounds` and `zero_when` on a model divide each row's target by a column, clip the forecast, or make it 0 without a fit (`models/_row_target.py`). `ShapeModel(base, learner)` is a chained hourly forecast plus a learned shape within the hour, for 15-minute targets, trained on natively 15-minute days only (`models/shape.py`).
-
-Live mode (step 8; docs `operations/live.mdx`, rules `.claude/rules/live.md`): `ModelPipeline.forecast(data, issue, save_dir, wait_for=, deadline=, ensure=, dry_run=)` issues one day into a live directory (never a backtest's): it takes `live.lock` (`busy`, 75), refreshes the `DataPipeline` within a budget and polls on the clock (`epftoolbox2.clock`, every clock read and sleep of the package), serves OLS/Ridge/LassoCV/LEAR from fits stored by `refit(if_due=True)` (`fits/<model>/<anchor>/`) and runs every other model as a backtest of the day, applies `ForecastChecks`, computes the ensembles (`FallbackEnsemble` is the ladder), and commits a numbered revision (records, `issues/<D>/r<n>/` snapshot files, then a commit line in `issues.jsonl`), or reports `late` (30) or `unchanged`. A live forecast is the backtest's record of the same pipeline over the same frame, to the bit; `tests/test_simulated_week.py` (a fake clock against a fake ENTSO-E server, `tests/live_week.py`) is the end-to-end check. `mark_delivered` records receipts, `monitor()` scores a live directory, `SnapshotArchive` keeps what sources answered, and the CLI (`epf forecast|refit|mark-delivered|status|monitor|snapshot`, `cli.main(argv, clock=)`) runs them from a workflow YAML's `live:` section with exit codes 0/10/20/30/75/1 (3 for a monitor alert).
-
-Column suffixes are relative to the row's local date D: `x_d-k` is x on D-k, `x_d+h` is x on D+h as known on D (targets are `{target}_d+{h}`). Predictors may contain `{horizon}`, or be callables `(horizon)` / `(horizon, hour)`, which can't be saved to YAML, or a whole-list function of `ctx`, planned per forecast before any fit and saved by import path (`models/context.py`).
-
-Path-scoped rules in `.claude/rules/` load automatically for models, data, evaluation, live operations, docs and tests; they hold the invariants and known issues for each area.
+Electricity price forecasting library (a rewrite of Lago et al.'s epftoolbox): download market data, build features, run rolling-window forecasts, evaluate. It is used for research, so a methodological error (look-ahead, DST misalignment, models compared on different samples) is worse than a crash: it produces wrong numbers that look fine.
 
 ## Research invariants
 - A forecast issued on day D may use only information available at issue time. Training targets end at D-1 for a model with the default `newest_target="d-1"`; one with `newest_target="published"` trains on the newest targets its rule calls known by the issue time, up to the first that isn't, and never on a row dated D or later. Don't move either boundary, or the default, unless asked.
@@ -38,13 +9,57 @@ Path-scoped rules in `.claude/rules/` load automatically for models, data, evalu
 - Same data and config must give the same numbers. `tests/test_golden_metrics.py` pins them; update the golden file only for an intended change and explain it.
 - Known methodology issues are pinned by `xfail(strict=True)` tests in `tests/test_known_issues.py`. Don't fix them as a side effect of other work; fix them as their own change.
 
-## Changing public API
-- New source / transformer / validator / model / evaluator / exporter: use the `add-component` skill; it touches about eight places.
-- Any change to public classes, parameters or defaults must reach README.md and `docs/` (and the examples when the typical workflow changes). `llms.txt` is a short index of `docs/` for agents: a new, renamed or removed docs page needs its bullet there, and its essential rules must stay true. Use the `docs-sync` agent before finishing, or run `uv run python .claude/skills/docs-sync/scripts/check_docs.py` to see drift.
-- Changes under `models/`, `data/transformers/`, `evaluators/` or `results/`: have the `forecast-methodology-reviewer` agent review the diff.
-- Measuring the numeric effect of a change on real data: `experiment-check` skill.
+## Checking your work
+The whole fast suite is about 8,500 tests and takes well over 5 minutes on 12 cores. Work with the tests near your change and run the whole suite once, before the work is handed over or merged.
+
+| When | Command |
+|---|---|
+| While working | `uv run pytest <files> -q`; `python3 .claude/hooks/affected_tests.py [changed files]` lists the test files nearest a change. Leave out `-n` for one or two files: a worker takes 10 s to start |
+| Before handing over | `uv run pytest -m "not integration" -n auto --dist worksteal -q`, in the background |
+| Lint and format | `uv run ruff check .`, `uv run ruff format .` (line length 120) |
+| Docs | `uv run pytest tests/test_docs_code.py -q` checks every python block in README.md and `docs/` against the real signatures: fix a failing block, `nocheck` is for blocks that aren't runnable Python. `uv run python .claude/skills/docs-sync/scripts/check_docs.py` finds missing pages and parameters |
+| Numbers on real data | the `experiment-check` skill |
+
+- A bug fix comes with a test that fails without it. Report what you ran and what you didn't, with counts.
+- Integration and example tests (`-m integration`, `-m examples`) hit live APIs and need `ENTSOE_API_KEY`. Run them only when asked, with the key on the command line, never in a file.
+- `.python-version` pins free-threaded 3.14t; CI runs 3.11 to 3.15, so use no syntax newer than 3.11 in the package. CI runs only on pull requests into `main`. Its 3.15 and `newest-dependencies` jobs install the newest releases instead of `uv.lock`, so an upstream release can break them alone.
+- Dependencies live only in `pyproject.toml`; run `uv lock` after changing them.
+
+Hooks: an edited `.py` file is formatted and linted; when a turn changed Python files, ruff and the tests nearest the change run before it ends (`EPF_SKIP_STOP_CHECKS=1` turns that off); `git commit` is blocked when the changes hold something that looks like an API key.
+
+## Map
+`DataPipeline` (sources → transformers → validators, UTC in, cached per source) produces one DataFrame. `ModelPipeline` fits one model per (period of day, horizon, run day) in a process pool and stores the results (resumable); evaluators and exporters run over an `EvaluationReport`. `Workflow` runs both from YAML.
+
+Read the docs page of an area before its code: several modules have thousands of lines (`information_set.py`, `models/base.py`, `pipelines/model_pipeline.py`), so search them for the symbol instead of reading them whole. The rules in `.claude/rules/` load when you open a file of their area and hold what must not change there.
+
+| Area | Code (`epftoolbox2/`) | Docs (`docs/src/content/docs/`) |
+|---|---|---|
+| Sources, transformers, validators, caching | `data/`, `pipelines/data_pipeline.py` | `data-sources/`, `transformers/`, `validators/`, `data-pipeline/` |
+| What is known when (look-ahead checks) | `information_set.py`, `results/availability.py`, `verification.py` | `model-pipeline/information-set.mdx`, `verification.mdx` |
+| A run: tasks, windows, refits, workers | `models/base.py`, `_worker.py`, `_calendar.py`, `_units.py` | `model-pipeline/forecasting.mdx`, `time-and-calendars.mdx`, `training-windows.mdx` |
+| Predictor lists and functions | `models/context.py` | `model-pipeline/predictor-functions.mdx` |
+| Linear models and their shared-sums engine | `models/ols.py`, `lasso.py`, `ridge.py`, `lear.py`, `_engine*.py`, `_lars*.py` | `models/lear.mdx`, `model-pipeline/engine.mdx` |
+| Trees, networks, foundation and in-context models | `models/gbm.py`, `hgb.py`, `torch_model.py`, `mlp.py`, `foundation.py`, `_in_context.py`, `_cards.py` | `models/overview.mdx` (families, extras, licences) |
+| Models built on others: residual, shape, pooled zones, chained runs | `models/residual.py`, `shape.py`, `pooled.py`, `_chained.py`, `data/sources/forecast.py` | `models/residual.mdx`, `shape.md`, `pooled.md`, `model-pipeline/chaining.mdx`, `zones.mdx` |
+| Stored results, resume, manifests | `results/store.py`, `parquet_store.py`, `manifest.py` | `model-pipeline/caching.mdx`, `results.md` |
+| Metrics, tests, ensembles, exporters | `evaluators/`, `results/report.py`, `ensembles/`, `exporters/` | `evaluators/`, `model-pipeline/comparing-models.md`, `ensembles.mdx` |
+| Search | `tune/` | `model-pipeline/hyperparameter-search.mdx` |
+| Live operation | `pipelines/_live.py`, `results/live.py`, `monitor.py`, `data/archive.py`, `clock.py` | `operations/` |
+
+Facts that cut across areas:
+- Column suffixes are relative to the row's local date D: `x_d-k` is x on D-k, `x_d+h` is x on D+h as known on D, targets are `{target}_d+{h}`.
+- A live forecast is the backtest's record of the same pipeline over the same frame, to the bit (`tests/test_simulated_week.py`).
+- The engine is on by default and gives a model the same bits alone, in any group and at any process count, within a small tolerance of `engine="off"`.
+- `import epftoolbox2` and the core models import no optional package. Each heavy family is an extra, imported at its first fit; weights come only from `epf weights fetch`, never during a run.
+- Every clock read and sleep goes through `epftoolbox2.clock`.
+- A component class must be in `COMPONENT_REGISTRY` (`pipelines/data_pipeline.py`, `pipelines/model_pipeline.py`) to load from YAML.
+
+## Changing the public API
+- New source, transformer, validator, model, evaluator or exporter: use the `add-component` skill; it touches about eight places.
+- A change to public classes, parameters, defaults or behaviour reaches README.md, `docs/` and the Unreleased section of `reference/release-notes.md`, and the examples when the typical workflow changes. `llms.txt` is an index of `docs/`: one bullet per page and a few essential rules. The `docs-sync` agent does this.
+- Changes under `models/`, `data/transformers/`, `evaluators/`, `results/` or `information_set.py`: have the `forecast-methodology-reviewer` agent review the diff.
 
 ## Git
-- One branch per change (`feat/…`, `fix/…`, `chore/…`, `docs/…`), conventional commit prefixes (see `git log`). Never push without being asked.
+- One branch per change (`feat/…`, `fix/…`, `chore/…`, `docs/…`), conventional commit prefixes, no AI attribution in commits, pull requests, code or docs. Never push without being asked.
+- Several worktrees of this repository are often in use at once. They share one stash, so don't use `git stash`, and work in another worktree only when the task names it.
 - The version is set in `pyproject.toml` and `epftoolbox2/__init__.py`; the `release` skill bumps both.
-- The bulk ruff format commit is listed in `.git-blame-ignore-revs`.
