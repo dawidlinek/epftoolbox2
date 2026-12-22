@@ -53,6 +53,67 @@ def test_cv_keeps_both_rows_of_a_doubled_autumn_hour_in_one_block(monkeypatch):
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
+    reason="LassoCVModel cuts its folds by rows: the two rows of a doubled autumn hour can fall on either side of an edge",
+)
+@pytest.mark.parametrize("engine", ["off", "on"])
+def test_lassocv_keeps_both_rows_of_a_doubled_autumn_hour_in_one_fold(monkeypatch, engine):
+    """The same defect as `criterion="cv"` above, in `LassoCVModel` on both of its paths: `engine="off"` hands the rows to
+    scikit-learn's `LassoCV(cv=5)`, whose KFold counts rows, and `engine="on"` cuts the same blocks from the span's rows
+    (`_cv_stats.block_rows`). On the Warsaw frame of 2023 the 2023-10-29 rows of period 2 share a date and a target; issued on
+    2023-11-08 with a 49-day window they sit at rows 39 and 40 and the last fold starts at 40, so it is scored on one copy by a
+    fit that trained on the other. On this frame over November and December that is 4 fits at W 49 and 56 and 3 at 84, all of
+    period 2; moving the edge by a row changed the penalty and the forecast of all 4 at W 49 (by up to 0.07 EUR/MWh) and of 1
+    at W 56 (0.02). Frames through DSTNormalizeTransformer have no doubled rows."""
+    from sklearn.model_selection import check_cv
+
+    from epftoolbox2.models import LassoCVModel
+    from epftoolbox2.models._engine_worker import EngineFits
+    from epftoolbox2.models._worker import current_fit
+    from epftoolbox2.pipelines import ModelPipeline
+    from tests.models.test_engine_groups import InProcessPool as EnginePool
+    from tests.models.test_lear import InProcessPool
+    from tests.synthetic import PREDICTORS, make_market_data
+
+    monkeypatch.setenv("MAX_PROCESSES", "1")
+    monkeypatch.setenv("THREADS_PER_PROCESS", "1")
+    monkeypatch.setattr("epftoolbox2.models.base.ProcessPoolExecutor", InProcessPool)
+    monkeypatch.setattr("epftoolbox2.models._engine.ProcessPoolExecutor", EnginePool)
+    seen = []  # of each fit holding a date twice: the second row of the pair, and the row each fold after the first starts at
+
+    def note(days, edges):
+        seen.extend((int(i), tuple(int(e) for e in edges)) for i in np.flatnonzero(days[1:] == days[:-1]) + 1)
+
+    if engine == "off":
+        fit_predict = LassoCVModel._fit_predict
+
+        def noting(self, train_x, train_y, test_x):
+            folds = check_cv(self._estimator().cv).split(train_x, train_y)
+            note(np.asarray(current_fit().row_days), sorted(int(held_out.min()) for _, held_out in folds)[1:])
+            return fit_predict(self, train_x, train_y, test_x)
+
+        monkeypatch.setattr(LassoCVModel, "_fit_predict", noting)
+    else:
+        statistics = EngineFits._statistics
+
+        def noting(self, fit):
+            made = statistics(self, fit)
+            days = self.spans.hour_arrays[fit.period]["days"][fit.rows][fit.finite]
+            note(days, np.cumsum([block.n for block in made.stats.blocks])[:-1])
+            return made
+
+        monkeypatch.setattr(EngineFits, "_statistics", noting)
+    pipeline = ModelPipeline(engine=engine)
+    pipeline.add_model(LassoCVModel(PREDICTORS + ["price_d-1"], training_window=49, name="lasso"))
+    frame = make_market_data(start="2023-07-01", days=190, noise=5.0, seed=3, horizon=1)
+    pipeline.run(frame, "2023-11-08", "2023-11-08", horizon=1)
+    if not seen:
+        pytest.fail("no fit held both rows of the doubled hour: the case isn't exercised")
+    assert all(i not in edges for i, edges in seen), seen
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
     reason="a first_day run resumed over an earlier test start mixes masks read on two first days in one file, without an error",
 )
 def test_a_first_day_run_resumed_over_an_earlier_start_equals_the_fresh_run(monkeypatch, tmp_path):
