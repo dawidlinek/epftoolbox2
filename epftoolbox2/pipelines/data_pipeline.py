@@ -62,6 +62,7 @@ COMPONENT_REGISTRY = {
         "ForecastSource": "epftoolbox2.data.sources.forecast",
         "ArchiveSource": "epftoolbox2.data.sources.archive",
         "FuelSource": "epftoolbox2.data.sources.fuel",
+        "EcmwfForecastSource": "epftoolbox2.data.sources.ecmwf",
     },
     "transformers": {
         "TimezoneTransformer": "epftoolbox2.data.transformers.timezone",
@@ -171,8 +172,8 @@ class DataPipeline:
     def _bind_component_timezones(self) -> None:
         """Make ``self.timezone`` the single place the market zone needs to be written.
 
-        Every ``TimezoneTransformer``/``CalendarSource``/``OpenMeteoSource`` whose own zone (``target_tz`` /
-        ``timezone``) is left unset inherits ``self.timezone`` instead, resolved through
+        Every ``TimezoneTransformer``/``CalendarSource``/``OpenMeteoSource``/``EcmwfForecastSource`` whose own zone
+        (``target_tz`` / ``timezone``) is left unset inherits ``self.timezone`` instead, resolved through
         ``_market_timezone.bind``: the component's private ``_pipeline_timezone`` attribute is set (never the
         public one, so ``save()`` keeps writing the value the user gave, and a YAML round trip re-resolves the
         same way given the same ``DataPipeline.timezone``); an explicitly set, different zone still raises.
@@ -191,6 +192,7 @@ class DataPipeline:
         """
         from epftoolbox2.data.sources.benchmark import EpftoolboxBenchmarkSource
         from epftoolbox2.data.sources.calendar import CalendarSource
+        from epftoolbox2.data.sources.ecmwf import EcmwfForecastSource
         from epftoolbox2.data.sources.entsoe import EntsoeSource
         from epftoolbox2.data.sources.fuel import FuelSource
         from epftoolbox2.data.sources.open_meteo import OpenMeteoSource
@@ -202,7 +204,7 @@ class DataPipeline:
                 )
 
         for source in self.sources:
-            if isinstance(source, (OpenMeteoSource, CalendarSource, FuelSource)):
+            if isinstance(source, (OpenMeteoSource, CalendarSource, FuelSource, EcmwfForecastSource)):
                 _bind_timezone(source, source.timezone, self.timezone, f"{type(source).__name__}.timezone", owner=self)
                 # A source built with `locations` fetches through its own private per-location instances (see
                 # OpenMeteoBase._configure_locations); their own `timezone` was copied from this source's at

@@ -1,0 +1,214 @@
+---
+title: EcmwfForecastSource
+description: ECMWF forecasts as issued, 1 day to about 6 weeks ahead, from TIGGE and S2S for backtests and ECMWF Open Data live
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+ECMWF weather forecasts exactly as they were issued, from one day to about six weeks ahead, with the same numbers in a backtest and in a live forecast. One source covers two products:
+
+| Leads | Product | Backtest | Live | Run used for day D | Values |
+|---|---|---|---|---|---|
+| `d+1` .. `d+(extended_from-1)` | IFS control run (medium range, to 15 days) | [TIGGE](https://ecds.ecmwf.int/datasets/tigge-forecasts) (since October 2006) | [ECMWF Open Data](https://www.ecmwf.int/en/forecasts/datasets/open-data) | D at `run`:00 UTC | hourly, 0.25° |
+| `d+extended_from` .. `d+horizon` | S2S control run (sub-seasonal, to 46 days) | [S2S](https://ecds.ecmwf.int/datasets/s2s-forecasts) (since 2015) | S2S (the same archive) | the newest run at least 2 days before | daily mean, 1.5° |
+
+For every row of local day D, `{variable}_d+i` is the forecast for the **same local wall-clock hour on D+i** (`d+extended_from` and later: the daily mean of the calendar date D+i, taken as a UTC day). Each day uses exactly one run per product; there is no fallback to another run.
+
+## Setup
+
+```bash
+pip install 'epftoolbox2[ecmwf]'
+```
+
+The extra installs `ecmwf-datastores-client`, `eccodes` (GRIB decoding) and, on Linux and macOS, `eccodeslib`, the ecCodes library itself (the Windows wheels of `eccodes` include it). Free-threaded builds such as 3.14t have no `eccodeslib` wheel, so the extra doesn't install there: install the ecCodes library from your system (`apt install libeccodes0`, `brew install eccodes`), then `pip install ecmwf-datastores-client eccodes`. `[all]` includes this extra.
+
+TIGGE and S2S need a free ECMWF account: log in at [ecds.ecmwf.int](https://ecds.ecmwf.int), accept the **TIGGE** and **S2S** licences on the datasets' Download tabs (once), and put your API token in `ECMWF_DATASTORES_KEY` (or `~/.ecmwfdatastoresrc`, or pass `api_key`). Open Data needs no account, so `backend="opendata"` with `horizon < extended_from` runs without one.
+
+## Basic usage
+
+```python
+import pandas as pd
+from epftoolbox2.data.sources import EcmwfForecastSource
+
+source = EcmwfForecastSource(
+    latitude=52.2297,  # Warsaw
+    longitude=21.0122,
+    horizon=7,
+    timezone="Europe/Warsaw",
+    prefix="warsaw",
+)
+df = source.fetch(pd.Timestamp("2024-01-01", tz="UTC"), pd.Timestamp("2024-02-01", tz="UTC"))
+```
+
+`fetch` returns hourly rows in `[start, end)` with a **UTC** index and columns `warsaw_temperature_2m_d+1` .. `warsaw_net_solar_radiation_d+7`.
+
+## Parameters
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `latitude` | float | Yes | | Latitude (-90 to 90) |
+| `longitude` | float | Yes | | Longitude (-180 to 180) |
+| `horizon` | int | No | `7` | Days ahead, `d+1` .. `d+horizon`, 1-43. Leads from `extended_from` on are S2S daily means |
+| `columns` | List[str] \| None | No | `None` (= `DEFAULT_COLUMNS`) | Variables, see [Variables](#variables) |
+| `run` | str | No | `"00"` | UTC run of day D used for the hourly leads: `"00"` or `"12"` (TIGGE has these two only) |
+| `extended_from` | int | No | `15` | First lead taken from S2S, 2-15. The control run reaches 360 h, so `d+14` is the last hourly lead; west of UTC-1 the last evening hours of `d+14` lie beyond it and are NaN (reported) |
+| `backend` | str | No | `"auto"` | Where the hourly leads come from: `"auto"`, `"tigge"` or `"opendata"`, see [Backends](#backends) |
+| `neighbourhood` | int | No | `1` | 0.25° grid points on each side of the nearest one averaged into the hourly values (1 = a 3×3 mean, 0 = the nearest point). S2S values are always the nearest 1.5° point |
+| `timezone` | str \| None | No | `None` | Market time zone defining the local day D. `None` inherits `DataPipeline.timezone`; fetching without either raises |
+| `prefix` | str | No | `""` | Prefix for column names |
+| `api_key` | str \| None | No | `None` | ECDS token. `None` reads `ECMWF_DATASTORES_KEY` or `~/.ecmwfdatastoresrc`. Saved to YAML as `${ECMWF_DATASTORES_KEY}` |
+| `store_dir` | str | No | `".cache/ecmwf"` | Decoded runs and queued ECDS requests, see [Downloads and the store](#downloads-and-the-store) |
+| `strict` | bool | No | `False` | Raise instead of warning when settled rows have missing values |
+
+## Variables
+
+| Column | Unit | Hourly leads | S2S leads |
+|---|---|---|---|
+| `temperature_2m` | °C | instant, interpolated within the run | daily mean |
+| `dew_point_2m` | °C | instant | daily mean |
+| `wind_speed_10m` | km/h | from the interpolated 10 m components | mean of the speeds at 00, 06, 12 and 18 UTC |
+| `wind_direction_10m` | degrees, where the wind comes from | from the interpolated components | direction of the mean wind at those times |
+| `cloud_cover` | % | instant | daily mean |
+| `precipitation` | mm per hour | mean rate over the 6-hour block holding the hour ending at the row's time | the day's total / 24 |
+| `net_solar_radiation` | W m⁻² | surface **net** shortwave, mean over the 6-hour block holding the hour ending at the row's time | the day's mean |
+| `pressure_msl` | hPa | instant | not available (S2S stores one instant a day) |
+
+`DEFAULT_COLUMNS` is temperature, wind speed, cloud cover, precipitation and net solar radiation. Names and units match `OpenMeteoSource` where the variable exists there (wind speed in km/h, Open-Meteo's default), so swapping the sources keeps predictor names.
+
+The archives store 6-hourly steps (TIGGE has nothing finer; Open Data's 3-hourly steps are not used, so both give the same values). Accumulated fields are split into their 6-hour amounts, so hourly precipitation and radiation are constant within each 6-hour block. **Downward** solar radiation and 100 m wind are not offered: TIGGE doesn't have them, and a live forecast must use what the backtest used.
+
+## Backends
+
+TIGGE releases a run 48 hours after it starts and has no real-time access; Open Data has the run about 7.5 hours after it starts (the 00 UTC run at 07:34-07:40 UTC, checked 2026-10-09) but keeps only the last four days on data.ecmwf.int, plus an AWS mirror: temperature, wind, pressure and precipitation from 2024-02-29, dew point, cloud cover and radiation from about 2025 (absent on 2024-03-01, present on 2025-04-01). Both carry the same run: for 2026-09-22, 09-24 and 10-08 at Warsaw (steps 0-360 h) they agreed within 0.4 K, 0.25 m/s and about 5 % in accumulated precipitation, and cloud cover within 3 percentage points as a 3×3 mean (checked on 2026-10-08; a single grid point differed by up to 24 points where a cloud edge passed). The runs of 2026-09-15 to 09-18 (steps 0-108 h, 3×3 mean) stayed within 0.09 K, 0.1 m/s per wind component and about 6 % in the 108-hour precipitation total (checked on 2026-10-30).
+
+| `backend` | Hourly leads from | Use |
+|---|---|---|
+| `"auto"` (default) | TIGGE for every month whose last run is past the embargo; Open Data for newer runs | backtests and live forecasts |
+| `"tigge"` | TIGGE only; runs younger than 48 hours are NaN | strictly one archive |
+| `"opendata"` | Open Data only | no account, recent periods only |
+
+Under `"auto"`, rows filled from Open Data are returned but marked as not settled (`attrs["settled_until"]`, see [Caching](/epftoolbox2/data-pipeline/caching/)), so a cached pipeline reads them again until TIGGE has their run and they are replaced by the archive's copy. TIGGE is asked for whole months only, once the month's last run is released. A run already taken from Open Data is used while that request is queued rather than waiting for it, so a daily live forecast never waits on the TIGGE queue.
+
+<Aside type="caution">
+Since IFS cycle 50r1 (May 2026) the control run is the high-resolution forecast (TIGGE's control and high-resolution fields were identical to the last digit on 2026-10-08). Before that it was the control member of the ensemble, a coarser configuration. A model trained on earlier years therefore learns from a slightly different forecast than the one it gets live, as with any archive spanning model upgrades.
+</Aside>
+
+## Extended range (S2S)
+
+Leads from `extended_from` on use the S2S control run, a separate archive at 1.5° (about 150 km) with daily values to 46 days. S2S is released 48 hours after the run and has no open real-time counterpart, so each day D uses **the newest S2S run started at least 2 days before D's cutoff**: D-2 since daily S2S runs began on 2023-06-28, and before that the latest Monday or Thursday run, 2 to 5 days before D. A backtest and a live forecast therefore read the same archive and the same run.
+
+The daily windows are UTC days; `d+i` gets the window of the calendar date D+i, which covers 22 or 23 of the 24 local hours in Central Europe.
+
+`horizon` can reach 43 (the last S2S window of a run from D-2). Hourly and daily leads differ in resolution and smoothing, but every lead keeps the same source for all days, and models are fit per horizon, so each model sees one consistent series.
+
+## Choosing `run`
+
+The source fixes the run nominally, D at `run`:00 UTC; when that run is actually published is checked by the [Information Set](/epftoolbox2/model-pipeline/information-set/). Its rule for these columns is the one for ECMWF IFS on Open-Meteo: known **9 hours** after the run, whatever the `d+i` (class `snapshot`: a published run never changes). ECMWF disseminates a run from 5.75 to 7.6 hours after it starts. The S2S leads come from a run released before that. With `run="00"` this means 09:00 UTC, before an 11:45 CET or CEST issue time all year.
+
+Without this rule the check would reject these columns as unknown (`unknown="raise"`), and declaring them static would hide a run that isn't out yet. With the defaults it rejects none of the source's own columns. It rejects:
+
+- `run="12"` with an 11:45 issue time: the run is known at 21:00 UTC, after the issue;
+- an issue time before 09:00 UTC with `run="00"`;
+- a shift that moves forward after the lead, such as `warsaw_temperature_2m_d+1_d+1`, which holds a value from D+1's run. `warsaw_temperature_2m_d+1_d-1` comes from D-1's run and passes.
+
+<Aside type="caution" title="What the public could read in the past">
+The rule says when ECMWF had a run out, not when it was free. Before Open Data (January 2022) a run of day D reached only ECMWF's licensed users on the day. S2S forecasts were released to the public after three weeks until 2024 (ECMWF announced 48 hours for its own on 2024-02-29, and for the database's users on 2024-12-02). A backtest over those years shows what the forecasts are worth, not what a user without a licence could have run then.
+</Aside>
+
+## Downloads and the store
+
+ECDS queues requests and works through **one request per account at a time**; a request waits from minutes to several hours (2 h 13 min and 2 h 52 min for two small TIGGE requests on 2026-10-10, about a minute for S2S the same day). Your own large requests count too: on 2026-10-30 a 4-run TIGGE request waited 23 hours behind a month of ensemble members from the same account, then ran in 27 seconds. An S2S request ran straight away while that TIGGE request was running. The source therefore:
+
+- requests TIGGE and S2S **one month at a time** (S2S in up to three requests per month, one per kind of field), for a small area around the location;
+- keeps every decoded run in `store_dir`, one file per run, so a run is downloaded once, whatever ranges are fetched later; adding variables or a longer horizon downloads those runs again;
+- records submitted requests in `store_dir/jobs.json`: a fetch that stops (or a second process) leaves them there, and the next fetch collects them instead of requesting again;
+- waits for queued requests it needs (logging every 10 minutes). A failed request is requested again after a day, its rows marked as not settled meanwhile. When ECMWF reports the data lost (a damaged MARS tape) its rows are NaN and settled, so a cached pipeline keeps them; after a week the source may ask again, if the pipeline cache for that period is cleared.
+
+At most 12 requests per archive and location are queued at a time; later months are requested as earlier ones finish, so a multi-year backfill doesn't flood the account's queue.
+
+### Refreshes with a time limit
+
+`DataPipeline.run(..., budget=, deadline=, timeout=, retries=)` holds for both services: every request goes through the package's retries, and a wait for a queued request that would end after the deadline isn't started. The fetch then stops with `SourceTimeout`, the request stays queued on ECDS, and the next refresh collects it. With `on_failure="cache"` the refresh goes on with the rows already in the pipeline's cache. Give a first download no budget, or run it on its own: it can wait for hours.
+
+The wait for the queue is in real time even under a `FakeClock`; what counts as released is judged on the clock in use.
+
+### If a long download breaks
+
+Nothing already downloaded is lost, and nothing is requested twice:
+
+- **Stopped while waiting** (Ctrl-C, a closed laptop, a crash in another part of the pipeline, a killed job): every run that arrived is already in `store_dir`, and every queued request is in `store_dir/jobs.json` and keeps running on ECDS. Run the same pipeline again: it collects the finished requests, waits for the rest and requests the remaining months.
+- **Network or ECDS errors while waiting**: each request is retried, and polling carries on through short outages (about 10 minutes); a longer one stops the fetch with the error, and a rerun picks up as above.
+- **A request ECDS no longer has** (results expired while the pipeline was down, or deleted): it is requested again.
+- **A different configuration** (more columns, a longer horizon): runs stored with fewer fields or steps are downloaded again for the new configuration; requests queued for the old one still finish and are stored.
+- **`DataPipeline`'s own cache** is written per source, after that source's fetch returns, so the ECMWF source's progress lives in `store_dir` until then; other sources that finished are cached as usual.
+
+Keep `store_dir` between runs. The default `.cache/ecmwf` is relative to the working directory (or, for a pipeline loaded from YAML, to the YAML file), so rerun from the same place or set an absolute path.
+
+A 2006-2026 backtest is about 240 monthly requests: a day when the queue is quiet, weeks when it is busy. Start long downloads early, or split them over several pipeline runs; the store keeps what has arrived.
+
+Open Data downloads whole global fields (about 0.8 MB each), only the ones needed: 6 variables to `d+7` are about 160 MB per run. Throttling (HTTP 429 or 503, or an HTTP 200 whose body is "Too Many Requests") is retried with backoff on the other mirror.
+
+## Several weeks ahead, one predictor name
+
+```python
+import os
+from epftoolbox2.pipelines import DataPipeline, ModelPipeline
+from epftoolbox2.data.sources import EntsoeSource, EcmwfForecastSource, CalendarSource
+from epftoolbox2.data.transformers import TimezoneTransformer, LagTransformer
+from epftoolbox2.models import OLSModel
+
+df = (
+    DataPipeline(timezone="Europe/Warsaw")
+    .add_source(EntsoeSource(country_code="PL", api_key=os.environ["ENTSOE_API_KEY"], type=["price"]))
+    .add_source(
+        EcmwfForecastSource(
+            latitude=52.2297,
+            longitude=21.0122,
+            horizon=35,
+            columns=["temperature_2m", "wind_speed_10m", "precipitation"],
+            prefix="warsaw",
+        )
+    )
+    .add_source(CalendarSource(country="PL", weekday="onehot"))
+    .add_transformer(TimezoneTransformer())
+    .add_transformer(LagTransformer(columns=["price"], lags=[1, 7], freq="day"))
+    .run(start="2023-07-01", end="2026-10-01", cache=True)
+)
+
+predictors = ["price_d-1", "price_d-7", "warsaw_temperature_2m_d+{horizon}", "warsaw_wind_speed_10m_d+{horizon}"]
+report = (
+    ModelPipeline()
+    .add_model(OLSModel(predictors=predictors, training_window=365, name="OLS"))
+    .run(data=df, test_start="2025-07-01", test_end="2026-09-01", target="price", horizon=35)
+)
+```
+
+The same predictor string serves every horizon: `d+1` .. `d+14` are hourly values of D's medium-range run, `d+15` .. `d+35` daily means of the S2S run from two days before.
+
+## Live forecasts
+
+The same pipeline with `end` in the future produces today's forecast: history comes from the store, D's run from Open Data, the S2S leads from the D-2 run. Schedule it after the 00 UTC run is out (about 07:40 UTC; 08:00 UTC leaves a margin). Run earlier and D's hourly leads are NaN (or, while the run is still being published, its later leads), so the models skip those forecasts and report them (`missing_test_predictors`); a partly published run is not kept in the store, so the next run reads it again. The source never substitutes yesterday's 12 UTC run, which a backtest never used.
+
+```python
+import os
+from epftoolbox2.pipelines import DataPipeline
+from epftoolbox2.data.sources import EntsoeSource, EcmwfForecastSource
+from epftoolbox2.data.transformers import TimezoneTransformer, LagTransformer
+
+df = (
+    DataPipeline(timezone="Europe/Warsaw")
+    .add_source(EntsoeSource(country_code="PL", api_key=os.environ["ENTSOE_API_KEY"], type=["price"]))
+    .add_source(EcmwfForecastSource(latitude=52.2297, longitude=21.0122, horizon=7, prefix="warsaw"))
+    .add_transformer(TimezoneTransformer())
+    .add_transformer(LagTransformer(columns=["price"], lags=[1, 7], freq="day"))
+    .run(start="now_d-735", end="today_d+8", cache=True)
+)
+```
+
+## Limitations
+
+- One location per source; add several sources with different prefixes for several locations.
+- The control run only: no ensemble members or spread.
+- TIGGE holds the medium-range run on a coarser grid (N640, about 16 km, in the 2025-01-15 file checked), interpolated to 0.25° on request; Open Data's 0.25° comes from the 9 km model. The 3×3 mean keeps the two copies of a run close; a single grid point can differ by much more where a front or cloud edge passes.
+- A month ECMWF reports lost (damaged tape) stays NaN.
+- Hourly radiation and precipitation are 6-hour means, so a block that includes sunrise gives a little radiation to its night hours too.

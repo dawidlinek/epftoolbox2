@@ -11,6 +11,7 @@ from .energy_charts import EnergyChartsSource
 from .forecast import ForecastSource, UpstreamError
 from .archive import ArchiveSource
 from .fuel import FuelSource
+from .ecmwf import EcmwfForecastSource
 
 __all__ = [
     "DataSource",
@@ -25,4 +26,5 @@ __all__ = [
     "UpstreamError",
     "ArchiveSource",
     "FuelSource",
+    "EcmwfForecastSource",
 ]

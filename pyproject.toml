@@ -131,12 +131,22 @@ timestral = [
     "safetensors>=0.4",
     "huggingface_hub>=1",
 ]
+# EcmwfForecastSource (epftoolbox2/data/sources/ecmwf.py): the ECDS client (TIGGE, S2S requests) and GRIB decoding, imported by
+# the first request and the first decoded file. eccodes needs the ecCodes C library: its Windows wheels bundle it, elsewhere it
+# comes from eccodeslib, which eccodes declares only in its pure-Python wheel, not in the metadata uv locks from, so it is
+# listed here. eccodeslib has no free-threaded (3.14t) wheels, so CI never installs the extra there.
+ecmwf = [
+    "ecmwf-datastores-client>=0.4.0",
+    "eccodes>=2.37.0",
+    "eccodeslib>=2.48.2; platform_system != 'Windows'",
+]
+
 # Every extra whose licence is permissive and which resolves with the others: the LEAR kernels, torch, the tree families, the
-# search, t0, Chronos-2, TabPFN and TabICL. Left out: [patchtst-fm] (resolved apart from every extra that holds torch, see the
+# search, t0, Chronos-2, TabPFN, TabICL and the ECMWF source's packages. Left out: [patchtst-fm] (resolved apart from every extra that holds torch, see the
 # conflicts below) and [timesfm] and [timestral] (their weights carry flagged licences: non-commercial; a revenue cap), which
-# are installed by name. tabpfn and catboost have no free-threaded (3.14t) wheels, so [all] doesn't install there.
+# are installed by name. tabpfn, catboost and eccodeslib have no free-threaded (3.14t) wheels, so [all] doesn't install there.
 all = [
-    "epftoolbox2[fast,torch,lightgbm,xgboost,catboost,tune,t0,chronos,tabpfn,tabicl]",
+    "epftoolbox2[fast,torch,lightgbm,xgboost,catboost,tune,t0,chronos,tabpfn,tabicl,ecmwf]",
 ]
 dev = [
     "pytest>=7.4.0",

@@ -23,7 +23,8 @@ What doesn't read the current clock, on purpose:
   lock's wait for another process's moment on a lock file (`results/store.py`) use `SYSTEM` too.
 - A server's clock: a Retry-After given as an HTTP date is an instant of real time, measured against `SYSTEM`
   (`data/sources/_http.py`; the wait it gives is on the current clock), and Energy-Charts' rate limit counts and waits in
-  real seconds (`SYSTEM`), as the server does, so a replay on a `FakeClock` against the real API can't send faster.
+  real seconds (`SYSTEM`), as the server does, so a replay on a `FakeClock` against the real API can't send faster. The wait
+  for a request queued at ECMWF (`data/sources/ecmwf.py`) is on `SYSTEM` for the same reason: the queue moves in real time.
 
 `tests/test_clock.py` scans the package's source for other clock reads and timed waits.
 """

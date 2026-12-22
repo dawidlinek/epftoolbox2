@@ -178,13 +178,15 @@ def _collect_secrets(name: Any, value: Any, found: set, named: bool) -> None:
 def source_secrets(source: Any) -> List[str]:
     """The secret values a fetch of `source` must never write, longest first: its attributes named like a key, token, password,
     auth or credentials (`api_key` first of all, also nested in dicts, lists and tuples), the credentials of a URL, and every
-    environment variable whose name ends in API_KEY, TOKEN, SECRET or PASSWORD; each also URL-encoded. Values shorter than 6
+    environment variable whose name ends in API_KEY, TOKEN, SECRET or PASSWORD or that the source's class names as its key's
+    (`api_key_env`); each also URL-encoded. Values shorter than 6
     characters are left out."""
     found: set = set()
     for name, value in vars(source).items():
         _collect_secrets(name, value, found, False)
+    own = getattr(type(source), "api_key_env", None)
     for name, value in os.environ.items():
-        if _SECRET_ENVIRONMENT.search(name):
+        if _SECRET_ENVIRONMENT.search(name) or name == own:
             found.add(value)
     found = {value for value in found if len(value) >= _SECRET_MIN_LENGTH}
     encoded = {form for value in found for form in (quote(value, safe=""), quote_plus(value, safe=""), quote(value))}

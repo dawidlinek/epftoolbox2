@@ -38,7 +38,7 @@ from epftoolbox2.data.archive import (
     record_snapshot,
     source_secrets,
 )
-from epftoolbox2.data.sources import ArchiveSource, CalendarSource, CsvSource, EntsoeSource
+from epftoolbox2.data.sources import ArchiveSource, CalendarSource, CsvSource, EcmwfForecastSource, EntsoeSource
 from epftoolbox2.data.sources.base import DataSource
 from epftoolbox2.data.transformers import LagTransformer, TimezoneTransformer
 from epftoolbox2.information_set import _STEP_MINUTES, Availability, InformationSet, InformationSetError
@@ -1230,3 +1230,9 @@ def test_a_transformer_s_output_of_archive_columns_keeps_the_archive_s_rule():
     with pytest.warns(UserWarning, match="matches \\['fuel_gas_fuel_cost'\\], replayed by an ArchiveSource"):
         info = InformationSet("11:45", ZONE, rules={"fuel_*": early["fuel_gas_fuel_cost"]}).with_source_rules(parts)
     assert info.resolve("fuel_gas_fuel_cost_d+1").rule == source.availability()
+
+
+def test_the_variable_a_source_s_class_names_for_its_key_is_a_secret(monkeypatch):
+    monkeypatch.setenv("ECMWF_DATASTORES_KEY", "0123-token-of-ecds")
+    assert "0123-token-of-ecds" in source_secrets(EcmwfForecastSource(52.2, 21.0))
+    assert "0123-token-of-ecds" not in source_secrets(CalendarSource(country="PL"))

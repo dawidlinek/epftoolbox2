@@ -946,6 +946,7 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
     from .data.sources.archive import ArchiveSource
     from .data.sources.benchmark import DATASETS, EpftoolboxBenchmarkSource
     from .data.sources.calendar import CalendarSource
+    from .data.sources.ecmwf import EcmwfForecastSource
     from .data.sources.energy_charts import EnergyChartsSource
     from .data.sources.entsoe import EntsoeSource
     from .data.sources.forecast import ForecastSource
@@ -1001,6 +1002,10 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
         elif isinstance(source, OpenMeteoSource):
             rule = _weather_availability(source)
             for name in _weather_column_names(source):
+                rules[name] = rule
+        elif isinstance(source, EcmwfForecastSource):
+            rule = _ecmwf_availability(source)
+            for name in _ecmwf_column_names(source):
                 rules[name] = rule
         elif isinstance(source, PseSource):
             rules.update(_pse_rules(source))
@@ -1220,8 +1225,10 @@ def fuel_rules(source: Any) -> Dict[str, Availability]:
 def _source_market_zones(sources: Iterable[Any]) -> Dict[str, str]:
     """Rule key -> the market zone of the source whose rule it is, for rules that only mean something on an index
     in that zone. An OpenMeteoSource's cutoff is `run`:00 UTC of the local market day D, so the issue day D of a row
-    is a day of the market's zone: on an index in another zone (UTC, say) a row can belong to another day D.
+    is a day of the market's zone: on an index in another zone (UTC, say) a row can belong to another day D. The same holds
+    for an EcmwfForecastSource.
     Rules that carry their own zone and convert exactly (the week-ahead load rule, calendar columns) need none."""
+    from .data.sources.ecmwf import EcmwfForecastSource
     from .data.sources.fuel import FuelSource
     from .data.sources.open_meteo import OpenMeteoSource
 
@@ -1237,6 +1244,9 @@ def _source_market_zones(sources: Iterable[Any]) -> Dict[str, str]:
         zone = getattr(source, "market_timezone", None)
         if isinstance(source, OpenMeteoSource) and zone:
             for name in _weather_column_names(source):
+                zones[name] = zone
+        elif isinstance(source, EcmwfForecastSource) and zone:
+            for name in _ecmwf_column_names(source):
                 zones[name] = zone
     return zones
 
@@ -1259,6 +1269,28 @@ def _weather_availability(source: Any) -> Availability:
         f"{delay_h}h",
         note="Open-Meteo: known after the model run's typical publication delay",
         vintage="snapshot",  # each issue day's own run, as the previous-runs archive holds it
+    )
+
+
+def _ecmwf_column_names(source: Any) -> List[str]:
+    """The unshifted column names an EcmwfForecastSource emits (each is emitted as `{name}_d+{i}`)."""
+    prefix = f"{source.prefix}_" if source.prefix else ""
+    return [f"{prefix}{variable}" for variable in source.columns]
+
+
+def _ecmwf_availability(source: Any) -> Availability:
+    """An EcmwfForecastSource column is known the delay of ECMWF IFS on Open-Meteo (`publication_delay_hours`, 9 hours) after D
+    at `run`:00 UTC, whatever its `_d+k`. Its hourly leads come from that run, which ECMWF disseminates from 5.75 to 7.6 hours
+    after it starts (Open Data had the last step of the 00 UTC run at about 07:40 UTC); its S2S leads from a run at least two
+    days older, released 48 hours after it started, so by that cutoff plus the same delay. Both are ECMWF's own times: what
+    the public could read, and when, was less before Open Data and before S2S's 48 hours (see the source's page)."""
+    from .data.sources.open_meteo import publication_delay_hours
+
+    return Availability.weather_cutoff(
+        source.run,
+        f"{publication_delay_hours('ecmwf_ifs')}h",
+        note="ECMWF: known after the run's dissemination; S2S leads come from a run at least 2 days older",
+        vintage="snapshot",  # each issue day's own run: a published run never changes
     )
 
 
@@ -2390,7 +2422,8 @@ class InformationSet:
 
     @staticmethod
     def _weather_cutoff_hint(col: ResolvedColumn) -> str:
-        """An OpenMeteoSource column's own cutoff is a source-side setting, not a data fact: point at it."""
+        """An OpenMeteoSource or EcmwfForecastSource column's own cutoff is a source-side setting, not a data fact: point at
+        it."""
         cutoffs = [] if col.rule is None else [one for one in rule_elements(col.rule) if one.kind == "weather_cutoff"]
         if not cutoffs:
             return ""
@@ -2407,8 +2440,9 @@ class InformationSet:
                 "after the issue time whatever `run` is; drop the forward shift"
             )
         run = rule.time.split(":", 1)[0]
+        source = "EcmwfForecastSource" if rule.note.startswith("ECMWF") else "OpenMeteoSource"
         return (
-            f"OpenMeteoSource(run={run!r}, ...) is known {rule.delay} after that UTC run; suggest an "
+            f"{source}(run={run!r}, ...) is known {rule.delay} after that UTC run; suggest an "
             "earlier run or a later issue time"
         )
 

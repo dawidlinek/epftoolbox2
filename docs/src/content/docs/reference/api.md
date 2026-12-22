@@ -644,6 +644,19 @@ class EnergyChartsSource(DataSource):
                  prefix: str = "ec", cache_dir: Optional[str] = None, use_cache: bool = True): ...
     def fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...  # [start, end), UTC, no key
 
+class EcmwfForecastSource(DataSource):
+    def __init__(self, latitude: float, longitude: float,
+                 horizon: int = 7,  # d+1..d+horizon, up to 43; leads from extended_from on are S2S daily means
+                 columns: Optional[List[str]] = None,
+                 run: str = "00",  # "00" | "12": UTC run of D for the hourly leads
+                 extended_from: int = 15,
+                 backend: str = "auto",  # "auto" | "tigge" | "opendata"
+                 neighbourhood: int = 1,  # 0.25 deg points averaged on each side (1 = 3x3)
+                 timezone: Optional[str] = None,  # inherits DataPipeline.timezone
+                 prefix: str = "", api_key: Optional[str] = None,  # None: ECMWF_DATASTORES_KEY
+                 store_dir: str = ".cache/ecmwf", strict: bool = False): ...
+    def fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...  # [start, end)
+
 class EpftoolboxBenchmarkSource(DataSource):
     def __init__(self, dataset: str, cache_dir: Optional[str] = None, prefix: str = ""): ...
     index_timezone: str   # property: fixed-offset zone of the index

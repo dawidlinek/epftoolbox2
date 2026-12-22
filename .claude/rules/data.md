@@ -51,6 +51,12 @@ paths:
 - `publication_ts` of the other PSE tables is a last-write stamp (bulk reloads rewrite it), so it never decides availability; the built-in rules in `information_set._pse_rules` do. `rce_pln` is a different series from `csdac_pln`, never the day-ahead price. The cache records nothing newer than two days, so a later PSE reload isn't seen: caches can differ.
 - Not offered, on purpose: the balancing tables `sk`, `cor`, `energy-prices` (their lag changed from D+4 to D+1 on 2026-10-08; they need `RuleChain` periods), `poze-redoze` and `unav-pk5l`.
 
+## ECMWF source (`data/sources/ecmwf.py`, `data/sources/_ecmwf.py`)
+- One run per local day D, no fallback: hourly leads from D at `run`:00 UTC, S2S leads from the newest run at least 48 h before that cutoff. The rule is `weather_cutoff(run, "9.0h")`, class `snapshot`, for every lead; a test decodes the run from each value over zones and both clock changes (`tests/data/sources/test_ecmwf.py`).
+- `eccodes` and `ecmwf.datastores` (the `[ecmwf]` extra) are imported only when a run is downloaded or decoded. The ECDS client never retries itself (`maximum_tries=1`): `EcdsSession` sends its requests through `_http.request`, and results are downloaded through that session, not with the client's `download`.
+- The wait for ECDS's queue is `_http.pause` on `SYSTEM` and ends with `SourceTimeout` before a refresh's deadline; the job stays in `store_dir/jobs.json`. Don't catch `SourceTimeout` in the poll loop.
+- `settled_until` is the first row that may still change, taken before trailing empty rows are cut: a failed month at the end must not be cached as empty.
+
 ## Fuel source (`data/sources/fuel.py`, `data/sources/_fuel/`)
 - One module per provider with its `SERIES` and `PROVIDER`; the catalogue (`_fuel/__init__.py`) and `spec.py` (`FuelSeries`, `Release`) are the only shared parts. `fetch` puts on every row of a local day D the newest observation released by `issue_time` on D: a release resolves a repeated or skipped wall time to the later instant, an issue to the earlier one (`localize(later=)`), so a doubt always makes a value later. `tests/data/sources/test_fuel_known.py` is the oracle over every series.
 - Its rule is `published(issue_time, 0, timezone=market zone, day_zone=market zone)`: unshifted is right, a lead is late. A frame on another clock than the source's is refused by the information set (`_check_source_zone`).
