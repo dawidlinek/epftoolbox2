@@ -656,21 +656,15 @@ class DataPipeline:
         """One source's fetch within the refresh's limits: its frame, the instant it declared its rows unsettled from,
         its status, what it raised (None when ok) and its request counts. A source that raised, or got no time, has the
         rows its cache holds (``on_failure="cache"``: settled ones only, see ``_cached_rows``)."""
-        # Always started, also after the deadline: a full hit of its cache or work of its own needs no time, and a
-        # request it really needs raises `SourceTimeout` (`_http.request`, or the cache lock's wait).
-        try:
-            with _http.limits(refresh.deadline, refresh.timeout, refresh.retries) as counted:
-                if cache_manager is not None:
-                    df, settled_until = self._fetch_with_cache(source, start, end, cache_manager)
-                else:
-                    df, settled_until = self._fetch_source(source, start, end)
-            return df, settled_until, "ok", None, counted
-        except Exception as exc:  # noqa: BLE001 - recorded, then raised or answered from the cache (on_failure)
-            failure = exc
-        if not isinstance(failure, SourceTimeout):
-            status = "failed"
-        else:  # out of time before it sent a request (a cache lock's wait too): it got no time at all
-            status = "timeout" if counted.requests else "skipped"
+
+        def fetch() -> Tuple[Optional[pd.DataFrame], Optional[pd.Timestamp]]:
+            if cache_manager is not None:
+                return self._fetch_with_cache(source, start, end, cache_manager)
+            return self._fetch_source(source, start, end)
+
+        fetched, status, failure, counted = refresh.ask(fetch)
+        if failure is None:
+            return (*fetched, status, None, counted)
         # Only a source out of reach for now is answered from its cache; an invalid key, a missing file or a bug is raised.
         if refresh.on_failure == "raise" or not _http.is_unavailable(failure):
             return None, None, status, failure, counted
