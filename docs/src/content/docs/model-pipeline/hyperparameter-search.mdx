@@ -248,6 +248,15 @@ validation end) raises `ValueError` before any fit,
 as a validation period that doesn't end before the test starts does: a test forecast must not be scored on days its settings
 were chosen on.
 
+The same holds for a model from `best()` inside another: a `PooledModel`'s model, a `ResidualModel`'s base (given, or named
+with `base="name"`) or learner, a `ShapeModel`'s learner, at any depth. The run refuses a test period starting on or before its
+`data_through`, naming the model that holds it ("chose its base 'ols_bayes_00' on data through ..."). The holder's manifest
+records where each was chosen as `nested_search` (path -> the same provenance), and `report.choices()` has a row for each,
+named `{model}.{path}`. A `ResidualModel`'s base (`residual.base`) is scored on its own forecasts in `residual.base.jsonl` over
+the test period, which is the model the search scored. A learner (`residual.learner`) has no `test_mae` or `gap`, because it
+forecasts the base's residuals, not what its search scored. A base run held in memory has none either, since its forecasts
+aren't kept.
+
 A pipeline saved to YAML writes where each such model was chosen as a `search:` block next to its `params`, and loading it
 restores it, so a `Workflow` and its array tasks refuse the same test periods and show the same rows.
 

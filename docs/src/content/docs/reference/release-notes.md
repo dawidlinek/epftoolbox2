@@ -218,6 +218,13 @@ an issue day it didn't sample.
 
 ### Fixed
 
+- **A searched model inside another is refused on its validation days too.** A run refused a model from
+  `SearchResult.best()` whose test started on or before the search's `data_through` only at the top of the pipeline or as a
+  `PooledModel`'s model. As a `ResidualModel`'s base or learner (or a `ShapeModel`'s learner) it ran, and its test forecasts
+  were scored on days its settings were chosen on. Every nested model now counts, at any depth. Its holder's manifest records
+  `nested_search`, and `report.choices()` has a row for it (`residual.base`, scored on the base's own forecasts;
+  `residual.learner`, without a test MAE). A run this now refuses was scored in sample. Start the test after the search's
+  validation end.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the
