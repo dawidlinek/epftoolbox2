@@ -494,6 +494,13 @@ class RuleChain:
         return len(self.rules)
 
 
+@dataclass(frozen=True)
+class _CalendarRule(RuleChain):
+    """The chain of a `CalendarSource`'s holiday columns (`_calendar_holiday_rule`): regular days known years ahead, each one-off
+    day from its announcement. Every value it calls known is a calendar value known in advance, so the checks of `verify` take it as
+    they take a static rule there (`known_in_advance`, `perturb_recent`), and as any other rule on the days it calls unknown."""
+
+
 Rule = Union[Availability, RuleChain]
 
 
@@ -973,12 +980,12 @@ def _calendar_holiday_rule(zone: str, announced: Dict[str, Optional[str]]) -> Ru
                 "23:59",
                 (day - pd.Timestamp(when)).days,
                 timezone=zone,
-                note=f"calendar (CalendarSource): a one-off holiday, announced {when}, known from the end of that day",
+                note=f"calendar (CalendarSource): a one-off holiday, announced by {when}, known from the end of that day",
             )
         rules.append(one.during(day.date(), day.date()))
         previous = day
     rules.append(advance.during(valid_from=(previous + pd.Timedelta(days=1)).date()))
-    return RuleChain(tuple(rules))
+    return _CalendarRule(tuple(rules))
 
 
 def _calendar_rules(sources: Iterable[Any]) -> Dict[str, Rule]:
@@ -1013,7 +1020,7 @@ def _capacity_rule(zone: str) -> Availability:
     return replace(_CAPACITY, timezone=zone)
 
 
-def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
+def source_rules(sources: Iterable[Any]) -> Dict[str, Rule]:
     """Rules for the columns a DataPipeline's sources emit, following their prefixes and column choices; and of a
     `SolarGeometryTransformer` among them, its own column names (prefixed ones included), which `Workflow` passes too."""
     from .data.sources.archive import ArchiveSource
@@ -1026,7 +1033,7 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
     from .data.sources.pse import PseSource
     from .data.transformers.solar_geometry import SolarGeometryTransformer
 
-    rules: Dict[str, Availability] = {}
+    rules: Dict[str, Rule] = {}
     defaults = default_rules()
     for source in sources:
         if isinstance(source, CalendarSource) and getattr(source, "prefix", ""):
@@ -3710,8 +3717,9 @@ def perturb_recent(
     Only rows dated D-1 or later change: older rows are what the forecast is trained on, and an outlier there would
     move a fit whatever the forecast's own inputs are. `first_row_day=0` changes only rows dated D or later, for a model with
     `newest_target="published"`, which may train on the row of D-1. A column with a `static` rule is left alone: a calendar value
-    can't be known late, so perturbing it says nothing about the boundary. A missing value stays missing. Columns
-    without a rule are left alone and listed, as in `perturb_unknown`.
+    can't be known late, so perturbing it says nothing about the boundary. So is a `CalendarSource`'s holiday column, but for a
+    one-off holiday first known on D-1 or later. A missing value stays missing. Columns without a rule are left alone and
+    listed, as in `perturb_unknown`.
     """
     index = data.index
     step = _STEP_MINUTES[freq]
@@ -3740,9 +3748,11 @@ def perturb_recent(
         # `issue_day=day` reads an `as_of` or `weather_cutoff` value at its own row's run, not at D's, which is all
         # `perturb_unknown` needs to know whether a run is out yet: here it tells yesterday's run from older ones.
         published = _available_array(col, col.rule, day, minute, step, ctx, first, issue_day=day, daily=daily)
-        delivered = _available_array(col, _DELIVERED, day, minute, step, ctx, first, daily=daily)
+        fresh = published > yesterday
+        if not isinstance(col.rule, _CalendarRule):  # a holiday known for years isn't fresh for being today's
+            fresh = fresh | (_available_array(col, _DELIVERED, day, minute, step, ctx, first, daily=daily) > yesterday)
         values = out[name].to_numpy(dtype=float, copy=True)
-        fresh = (day >= first_row_day) & ((published > yesterday) | (delivered > yesterday))
+        fresh = (day >= first_row_day) & fresh
         mask = known & fresh & np.isfinite(values)
         if mask.any():
             values[mask] = 1e6 + rng.normal(0.0, 1e4, int(mask.sum()))
@@ -3750,6 +3760,34 @@ def perturb_recent(
             counts[name] = int(mask.sum())
     _report_unchecked(unchecked, information_set)
     return out, counts, unchecked
+
+
+def known_in_advance(
+    information_set: InformationSet,
+    name: str,
+    index: pd.DatetimeIndex,
+    run_days: Sequence[str],
+    freq: str = "1h",
+    last_row_day: int = 0,
+) -> bool:
+    """Whether column `name` of a frame with this index holds nothing a forecast of `run_days` could know too early: its rule is
+    static, or it is a `CalendarSource`'s holiday column whose value on every row up to `last_row_day` days after each run day was
+    known at that day's issue time (read as `perturb_unknown` reads it). So a one-off holiday those rows reach before it was
+    announced makes it False, and so does any other rule, however early its values are."""
+    col = information_set.resolve(name)
+    if not isinstance(col.rule, _CalendarRule):
+        return col.rule is not None and col.rule.kind == "static"
+    daily = _daily_rows(index, freq)
+    for run_day in run_days:
+        ctx, day, minute, first = _rows_around_issue(index, run_day, information_set)
+        read = day <= last_row_day
+        day, minute, first = day[read], minute[read], first[read]
+        available = _available_array(
+            col, col.rule, day, minute, _STEP_MINUTES[freq], ctx, first, np.maximum(day, 0), daily=daily
+        )
+        if (available > ctx.issue_minute).any():
+            return False
+    return True
 
 
 class StepsReader:

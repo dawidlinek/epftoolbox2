@@ -5,12 +5,17 @@ announcement; regular holidays stay known in advance. PL 2018-11-12 (act of 2018
 import logging
 
 import holidays
+import numpy as np
 import pandas as pd
 import pytest
 
 import epftoolbox2.data.sources._one_off_holidays as one_off
 from epftoolbox2.data.sources.calendar import COUNTRY_DATA, CalendarSource
-from epftoolbox2.information_set import InformationSet, source_rules
+from epftoolbox2.information_set import Availability, InformationSet, known_in_advance, perturb_recent, source_rules
+from epftoolbox2.models import OLSModel
+from epftoolbox2.models._history import HistorySpec
+from epftoolbox2.pipelines import ModelPipeline
+from tests.synthetic import calendar_shift
 
 
 pytestmark = pytest.mark.filterwarnings("ignore:The rules of .* change over time")
@@ -185,3 +190,133 @@ def test_every_table_entry_is_a_day_of_the_package():
             source = CalendarSource(country=country, region=region, holidays="binary")
             listed |= {(country, iso) for iso in one_off.announcements(country, region, source._holiday_calendar)}
     assert {(c, iso) for (c, _, iso) in one_off.ANNOUNCED} <= listed
+
+
+# ---------------------------------------------------------------------------
+# verify(): a calendar column counts as known in advance where its rule says so
+# ---------------------------------------------------------------------------
+
+POLAND = InformationSet("11:45", "Europe/Warsaw").with_source_rules(
+    [CalendarSource(country="PL", holidays="binary", timezone="Europe/Warsaw")]
+)
+
+
+def polish_prices(start, end):
+    """Hourly prices alone, and a `rebuild` that lags them and makes the holidays from the index."""
+    index = pd.date_range(start, end, freq="1h", tz="Europe/Warsaw", inclusive="left")
+    rng = np.random.default_rng(0)
+    raw = pd.DataFrame({"price": 40 + 10 * np.sin(index.hour / 24 * 6.28) + rng.normal(0, 3, len(index))}, index=index)
+    source = CalendarSource(country="PL", holidays="binary", weekday=False, timezone="Europe/Warsaw")
+
+    def rebuild(frame, ahead=(1, 5, 7)):
+        held = source.fetch(index[0].tz_convert("UTC"), index[-1].tz_convert("UTC") + pd.Timedelta(hours=1))
+        flag = pd.Series(held["is_holiday"].to_numpy(dtype=float), index=frame.index)
+        lagged = {f"is_holiday_d+{k}": calendar_shift(flag, k) for k in ahead}
+        return frame.assign(
+            is_holiday=flag, **lagged, **{f"price_d-{k}": calendar_shift(frame["price"], -k) for k in (1, 7)}
+        )
+
+    return raw, rebuild
+
+
+def calendar_pipeline(predictors, info=POLAND, model=OLSModel):
+    # At "warn" a holiday read too early runs, listed late.
+    pipeline = ModelPipeline(information_set=info, availability="warn")
+    return pipeline.add_model(model(predictors, training_window=30, name="OLS"))
+
+
+@pytest.fixture
+def one_process(monkeypatch):
+    monkeypatch.setenv("MAX_PROCESSES", "1")
+    monkeypatch.setenv("THREADS_PER_PROCESS", "1")
+
+
+def test_verify_takes_an_ordinary_year_s_holidays_as_known_in_advance(one_process):
+    raw, rebuild = polish_prices("2023-03-20", "2023-05-10")
+    pipeline = calendar_pipeline(["price_d-1", "is_holiday_d+{horizon}"])
+    report = pipeline.verify(raw, "2023-05-01", "2023-05-02", horizon=1, days=2, rebuild=rebuild)
+    assert report.ok, report.problems()
+
+
+@pytest.mark.parametrize("issue, ok", [("2018-11-07", False), ("2018-11-08", True)])
+def test_verify_sees_no_static_holiday_in_a_one_off_day_before_its_announcement(one_process, issue, ok):
+    # `is_holiday_d+5` of 2018-11-07 is 2018-11-12, unknown until the end of that day; on 11-08 every row read is known.
+    raw, rebuild = polish_prices("2018-09-20", "2018-11-20")
+    pipeline = calendar_pipeline(["price_d-1", "is_holiday_d+{horizon}"])
+    report = pipeline.verify(raw, issue, issue, horizons=[5], days=1, rebuild=rebuild)
+    assert report.checks[0].not_from_frame == ([] if ok else ["is_holiday_d+5"])
+    assert report.ok is ok
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [list(POLAND.resolve("is_holiday").rule), Availability.published("00:00", 3650, timezone="Europe/Warsaw")],
+    ids=["the calendar's own rules as a list", "ten years ahead"],
+)
+def test_verify_exempts_no_other_rule_that_isn_t_static(one_process, rule):
+    raw, rebuild = polish_prices("2023-03-20", "2023-05-10")
+    info = InformationSet("11:45", "Europe/Warsaw", rules={"is_holiday": rule})
+    pipeline = calendar_pipeline(["price_d-1", "is_holiday_d+{horizon}"], info)
+    report = pipeline.verify(raw, "2023-05-02", "2023-05-02", horizon=1, days=1, rebuild=rebuild)
+    assert report.checks[0].not_from_frame == ["is_holiday_d+1"]
+    assert not report.ok
+
+
+class ReadsHolidays(OLSModel):
+    """A model whose class says it reads the holidays up to the target day, as a sequence model does."""
+
+    def _history_spec(self, target):
+        return HistorySpec(168, ["is_holiday"], [], target)
+
+
+@pytest.mark.parametrize("issue, unknown", [("2018-11-05", True), ("2018-11-08", False)])
+def test_verify_reads_a_sequence_model_s_holidays_up_to_the_target_day(one_process, issue, unknown):
+    raw, rebuild = polish_prices("2018-09-20", "2018-11-20")
+    pipeline = calendar_pipeline(["price_d-1"], model=ReadsHolidays)
+    report = pipeline.verify(raw, issue, issue, horizons=[7], days=1, rebuild=rebuild, co_batch=False, rerun=False)
+    assert report.checks[0].not_from_frame == (["is_holiday"] if unknown else [])
+
+
+def test_a_sequence_model_records_the_rule_over_time_only_where_there_are_one_offs():
+    """What a resume compares: results written under the static rule could read a one-off day too early, so they are refused."""
+    recorded = {}
+    for country, region in (("PL", None), ("DE", "BY"), ("DE", "SN"), ("FR", None)):
+        info = InformationSet().with_source_rules([CalendarSource(country=country, region=region, holidays="binary")])
+        spec = ReadsHolidays(["price_d-1"], 30)._history_spec("price")
+        recorded[country, region] = OLSModel._history_rules_of(spec, info, "1h")["rules"]["is_holiday"]
+    assert recorded["FR", None] == recorded["DE", "SN"] == {"kind": "static"}
+    assert [len(recorded[key]) for key in (("PL", None), ("DE", "BY"))] == [3, 3]
+
+
+def test_known_in_advance_reads_the_rows_up_to_the_last_one_asked_for():
+    index = pd.date_range("2018-10-01", "2018-12-01", freq="1h", tz="Europe/Warsaw")
+    assert known_in_advance(POLAND, "is_holiday", index, ["2018-11-05"])
+    assert not known_in_advance(POLAND, "is_holiday", index, ["2018-11-05"], last_row_day=7)
+    assert known_in_advance(POLAND, "is_holiday", index, ["2018-11-05"], last_row_day=6)
+    assert known_in_advance(POLAND, "is_holiday", index, ["2018-11-08"], last_row_day=7)
+    assert not known_in_advance(POLAND, "is_holiday_d+7", index, ["2018-11-08", "2018-11-05"])  # every day counts
+    assert known_in_advance(POLAND, "is_monday", index, ["2018-11-05"], last_row_day=7)
+    assert not known_in_advance(POLAND, "price", index, ["2018-11-05"])
+
+
+def test_the_control_leaves_a_holiday_alone_unless_it_was_just_announced():
+    raw, rebuild = polish_prices("2018-09-20", "2018-11-20")
+    frame, columns = rebuild(raw), ["is_holiday", "is_holiday_d+5", "price_d-1"]
+    # The act of 2018-11-07 is fresh on 11-08: the hours of 11-12 on their own rows, and through `_d+5` on the row of 11-07.
+    for day, holiday in (
+        ("2018-10-31", {}),
+        ("2018-11-08", {"is_holiday": 24, "is_holiday_d+5": 24}),
+        ("2018-11-09", {}),
+    ):
+        _, counts, _ = perturb_recent(frame, day, POLAND, columns=columns)
+        assert counts.pop("price_d-1") > 0
+        assert counts == holiday, day
+
+
+def test_the_control_does_not_pass_through_holidays_alone(one_process):
+    # Nothing fresh reaches this model but the calendar, which says nothing about the boundary.
+    raw, rebuild = polish_prices("2023-03-20", "2023-05-10")
+    pipeline = calendar_pipeline(["price_d-7", "is_holiday_d+{horizon}"])
+    report = pipeline.verify(rebuild(raw), "2023-05-02", "2023-05-02", horizon=1, days=1)
+    assert report.checks[0].control.moved == []
+    assert not report.ok

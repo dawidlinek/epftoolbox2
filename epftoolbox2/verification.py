@@ -56,6 +56,7 @@ from .information_set import (
     co_batch_items,
     frame_cut,
     is_revised,
+    known_in_advance,
     leakage_probe,
     positive_control,
     vintage_of,
@@ -64,6 +65,7 @@ from .models._calendar import every_horizon, horizon_arguments, resolve_horizons
 from .models._cards import preflight
 from .models._engine import ENGINE_OFF, EngineAlone, check_engine
 from .models._fits import ServedAlone
+from .models._history import reads_history
 from .models._contract import wall_clock
 from .models._row_target import zero_columns
 from .results.availability import LATE
@@ -645,7 +647,11 @@ def verify_model(
         data = built = _booleans_as_numbers(data, [target, *used])
         columns = _probe_columns(data, information_set, target, used)
     else:
-        not_from_frame = _inputs_not_from_frame(data, built, features, used, information_set, seed)
+        # A tabular model's rows end at the issue day; one that reads history also reads known-ahead values up to the target day.
+        last_row_day = horizon if reads_history(checked) else 0
+        not_from_frame = _inputs_not_from_frame(
+            data, built, features, used, information_set, seed, run_days, freq, last_row_day
+        )
 
     # A forecast of D+1 may read today's published price, so a model can list its target as an input. What it reads as an
     # input is then up to the target's rule, and only what it trains on is up to the boundary (training targets end at
@@ -804,8 +810,12 @@ def _inputs_not_from_frame(
     used: Sequence[str],
     information_set: InformationSet,
     seed: int,
+    run_days: Sequence[str],
+    freq: str,
+    last_row_day: int,
 ) -> List[str]:
-    """The inputs that stay the same when every raw value changes, other than those with a static rule.
+    """The inputs that stay the same when every raw value changes, other than those known in advance on every one of
+    `run_days` (`information_set.known_in_advance`: a static rule, or a calendar's holidays with no unannounced one-off in reach).
 
     The control moving says a `rebuild` reads its argument for some input, not for every one, and an input it takes from
     elsewhere is out of the probe's reach, whatever it holds.
@@ -816,12 +826,12 @@ def _inputs_not_from_frame(
         if pd.api.types.is_numeric_dtype(noise[name]) and not pd.api.types.is_bool_dtype(noise[name]):
             noise[name] = 1e6 + rng.normal(0.0, 1e4, len(noise))
     rebuilt = features(noise)
-
-    def known_in_advance(name):
-        rule = information_set.resolve(name).rule
-        return rule is not None and rule.kind == "static"
-
-    return [name for name in used if not known_in_advance(name) and rebuilt[name].equals(built[name])]
+    return [
+        name
+        for name in used
+        if rebuilt[name].equals(built[name])
+        and not known_in_advance(information_set, name, built.index, run_days, freq, last_row_day)
+    ]
 
 
 def _merge(probe: ProbeResult, other: ProbeResult) -> ProbeResult:

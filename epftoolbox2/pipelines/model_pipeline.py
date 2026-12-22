@@ -1970,7 +1970,8 @@ class ModelPipeline:
         `rebuild` treats `data` as source data, before feature engineering: the perturbation goes into the raw columns
         and `rebuild(frame) -> features` reproduces the transformers. Without it a transformer that writes a future
         value into a legally named column can't be seen, since the check only has the column's name to go by. An input
-        with a non-static rule that `rebuild` doesn't build from its argument is `inconclusive` too.
+        with a non-static rule that `rebuild` doesn't build from its argument is `inconclusive` too. A `CalendarSource`'s
+        holidays count as static on days that reach no one-off holiday before its announcement.
 
         Only copies of the models run, in memory, so a later `run()` is unaffected. Each issue day costs four one-day
         runs per model (two for the probe, two for the control), six with `rebuild` or a target among the predictors; the
