@@ -535,6 +535,15 @@ def test_verify_of_a_pooled_model_is_ok_with_its_control():
     assert all(len({id(control) for control in controls}) == len(ZONES) for controls in by_day.values())
 
 
+def test_the_verify_bar_takes_a_step_for_each_zone_and_day_of_a_pooled_model(monkeypatch):
+    steps = []
+    monkeypatch.setattr("epftoolbox2.models._pooled.step", lambda: steps.append(1))
+    frames = {zone: daily(zone, seed=i) for i, zone in enumerate(("PL", "FI"))}
+    rules = {**RULES, "actual_daily_max": Availability.realised("10h")}
+    report = verify_pooled_model(PREDICTORS, rules, frames)
+    assert len(steps) == len(report.checks) == 2 * 3  # zones x days
+
+
 def test_a_zone_whose_own_control_moves_nothing_is_inconclusive():
     # Finland has none of the predictors (zeros by missing="zero"): its forecasts read nothing of its own frame, as alone.
     frames = {zone: daily(zone, seed=i) for i, zone in enumerate(("PL", "FI"))}

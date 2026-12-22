@@ -4,6 +4,7 @@ import contextlib
 import contextvars
 from typing import Callable, Iterator, Optional
 
+from rich.console import Console
 from rich.progress import Progress
 
 # Set while `one_bar` is open: it advances that bar.
@@ -12,7 +13,10 @@ _advance: contextvars.ContextVar[Optional[Callable[[], None]]] = contextvars.Con
 
 def run_progress() -> Progress:
     """The bar of one run; shows nothing inside `one_bar`."""
-    return Progress(disable=_advance.get() is not None)
+    if _advance.get() is None:
+        return Progress()
+    # A disabled bar still ends with an empty line where the output isn't a terminal: its console is silent too.
+    return Progress(console=Console(quiet=True), disable=True)
 
 
 @contextlib.contextmanager

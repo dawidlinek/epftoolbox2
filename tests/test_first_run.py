@@ -12,6 +12,7 @@ import yaml
 import epftoolbox2
 from epftoolbox2 import cli
 from epftoolbox2._extras import EXTRAS, MissingExtraError
+from epftoolbox2._progress import one_bar, run_progress, step
 from epftoolbox2.models import LightGBMModel, OLSModel, PooledModel, T0Model, TabPFNModel
 from epftoolbox2.pipelines import ModelPipeline
 from tests.synthetic import make_market_data
@@ -173,3 +174,13 @@ def test_the_source_distribution_leaves_out_the_repository_tooling():
     excluded = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]["exclude"]
     assert {"/.claude", "/CLAUDE.md", "/.github"} <= set(excluded)
     assert not {"/tests", "/docs"} & set(excluded)
+
+
+def test_the_bars_inside_one_bar_print_nothing_to_a_pipe(capsys):
+    with one_bar("verify", 2):
+        for _ in range(2):
+            with run_progress() as progress:
+                progress.add_task("a run", total=1)
+            step()
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("verify")

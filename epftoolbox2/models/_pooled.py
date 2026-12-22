@@ -30,7 +30,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
-from .._progress import run_progress
+from .._progress import run_progress, step
 from ..information_set import InformationSet, InformationSetError, frame_first_day, over_time
 from ..results.availability import listing_rows, merge_listings
 from ..results.manifest import manifest_path
@@ -835,4 +835,5 @@ def verify_pooled(
                     horizons=None if planned is None else tuple(planned),
                 )
             )
+            step()  # of the bar `ModelPipeline.verify` shows: a zone's issue day
     return checks
