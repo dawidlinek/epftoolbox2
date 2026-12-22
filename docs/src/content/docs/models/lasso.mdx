@@ -37,7 +37,7 @@ model = LassoCVModel(
 |-----------|------|---------|-------------|
 | `predictors` | List or function | Required | Predictor specifications (strings, `{horizon}` templates, or callables), or a [function of `ctx`](/epftoolbox2/model-pipeline/predictor-functions/) returning the list for each forecast |
 | `training_window` | int, `"expanding"` or list | `365` | Days of training data (an int from 1), `"expanding"` for every row from the frame's first date, or a list such as `[56, 84, 728, "expanding"]` whose windows are fitted separately and averaged in the model. See [Training Windows](/epftoolbox2/model-pipeline/training-windows/) |
-| `cv` | int | `5` | Cross-validation folds |
+| `cv` | int | `5` | Cross-validation folds, blocks of consecutive training rows. Cut by rows, not by dates: on a frame that keeps both rows of a doubled autumn hour the two can fall in different folds, in 3 or 4 fits an autumn per window of 49 to 84 days (a known issue; frames through [`DSTNormalizeTransformer`](/epftoolbox2/transformers/dst-normalize/) have no doubled rows) |
 | `max_iter` | int | `10000` | Max optimization iterations |
 | `name` | str | `"Model"` | Display name for reports |
 | `scaler` | str, dict or scaler | `"standard"` | `"standard"`, `"asinh"`, `"mlog"`, `"poly"` or `"npit"`, or `{"name": ..., "params": {...}}`. See [Scalers and VSTs](/epftoolbox2/models/scalers/) |
