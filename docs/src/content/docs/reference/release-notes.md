@@ -27,7 +27,16 @@ Notes for changes that need something from you. The full list of changes of a re
     list, where it was static. That is right: the rule says which values a forecast may read, and under the static one a forecast
     issued before an announcement read the one-off day with nothing refused or listed, so the old records can hold a look-ahead the
     file wouldn't show. The rules are compared, not their effect, so a period with no one-off day in reach is refused too, though its
-    numbers are the same. Use a new `save_dir`. Other models' results resume.
+    numbers are the same. Use a new `save_dir`. Other models' results resume, but for a
+    predictor function whose list changed.
+
+- **`verify` reads the whole test period for a list with a rule over time.** A fixed list was checked on the sampled issue days alone,
+  which is enough when every day reads alike. Under a rule that changes over time (a one-off holiday, a list of rules of yours)
+  an input can be late on other days only, and the model was `ok` though a run at `"raise"` refused it. It is now a `leak`, as for a
+  predictor function.
+
+- **`DataPipeline.add_source` gives the source the pipeline's `timezone` at once**, not at the first run, so rules taken from the
+  source in between (`with_source_rules`) are in that zone. A source of another zone therefore raises when it is added.
 
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E
   for the EXAA auction (A44, classificationSequence position 2) of `DE_AT_LU` on 2018-01-15 and 2018-07-15 and got "No matching data

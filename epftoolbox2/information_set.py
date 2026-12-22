@@ -30,7 +30,7 @@ import threading
 import warnings
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -498,7 +498,13 @@ class RuleChain:
 class _CalendarRule(RuleChain):
     """The chain of a `CalendarSource`'s holiday columns (`_calendar_holiday_rule`): regular days known years ahead, each one-off
     day from its announcement. Every value it calls known is a calendar value known in advance, so the checks of `verify` take it as
-    they take a static rule there (`known_in_advance`, `perturb_recent`), and as any other rule on the days it calls unknown."""
+    they take a static rule there (`known_in_advance`, `perturb_recent`), and as any other rule on the days it calls unknown.
+
+    `zone` and `announced` (one-off date, announcement date or None) are what it was made from, for a union with another
+    calendar's (`_with_calendar_rules`)."""
+
+    zone: str = "UTC"
+    announced: Tuple[Tuple[str, Optional[str]], ...] = ()
 
 
 Rule = Union[Availability, RuleChain]
@@ -985,7 +991,39 @@ def _calendar_holiday_rule(zone: str, announced: Dict[str, Optional[str]]) -> Ru
         rules.append(one.during(day.date(), day.date()))
         previous = day
     rules.append(advance.during(valid_from=(previous + pd.Timedelta(days=1)).date()))
-    return _CalendarRule(tuple(rules))
+    return _CalendarRule(tuple(rules), zone, tuple(sorted(announced.items())))
+
+
+def _merge_announcements(
+    known: Dict[str, Optional[str]], zone: str, found: Mapping[str, Optional[str]], own_zone: str
+) -> None:
+    """Add a calendar's one-off days `found`, dates of `own_zone`, to `known`, dates of `zone`, for calendars that share a column's
+    name: one rule covers every frame, so the later announcement of a day counts, and none is the latest of all. In another zone
+    the day covers part of a neighbouring date, so that date waits for the announcement as well."""
+    for iso, when in found.items():
+        for shift in (0,) if own_zone == zone else (-1, 0, 1):
+            day = (pd.Timestamp(iso) + pd.Timedelta(days=shift)).date().isoformat()
+            # Without an announcement the day before waits for the day itself.
+            told = iso if when is None and shift < 0 else when
+            if day not in known or told is None or (known[day] is not None and told > known[day]):
+                known[day] = told
+
+
+def _with_calendar_rules(old: Mapping[str, Rule], new: Mapping[str, Rule]) -> Dict[str, Rule]:
+    """`new` source rules over `old` ones. A holiday column both have, one calendar told after another (one `with_source_rules`
+    per market), keeps the one-off days of both: replacing the first market's would read its days as regular ones."""
+    out = {**old, **new}
+    for name, before in old.items():
+        after = new.get(name)
+        if not isinstance(before, _CalendarRule) or after is None or after == before:
+            continue
+        if isinstance(after, _CalendarRule):
+            known = dict(before.announced)
+            _merge_announcements(known, before.zone, dict(after.announced), after.zone)
+            out[name] = _calendar_holiday_rule(before.zone, known)
+        elif after == _CALENDAR:  # a calendar without one-off days
+            out[name] = before
+    return out
 
 
 def _calendar_rules(sources: Iterable[Any]) -> Dict[str, Rule]:
@@ -1003,10 +1041,7 @@ def _calendar_rules(sources: Iterable[Any]) -> Dict[str, Rule]:
             continue
         prefix = getattr(source, "prefix", "") or ""
         zone, known = merged.setdefault(prefix, (source.market_timezone, {}))
-        for iso, when in found.items():
-            # Two calendars under one prefix: the later announcement counts, and "none" is the latest of all.
-            if iso not in known or when is None or (known[iso] is not None and when > known[iso]):
-                known[iso] = when
+        _merge_announcements(known, zone, found, source.market_timezone)
     rules: Dict[str, Rule] = {}
     for prefix, (zone, known) in merged.items():
         chain = _calendar_holiday_rule(zone, known)
@@ -1582,7 +1617,8 @@ class InformationSet:
         data pipeline's sources and transformers."""
         sources = list(sources)
         out = self.copy()
-        out._source_rules = {**self._source_rules, **{k: _as_rule(v) for k, v in source_rules(sources).items()}}
+        new = {k: _as_rule(v) for k, v in source_rules(sources).items()}
+        out._source_rules = _with_calendar_rules(self._source_rules, new)
         out._source_zones = {**self._source_zones, **_source_market_zones(sources)}
         out._slot_lengths = {**self._slot_lengths, **_profile_slot_lengths(sources)}
         out._chained = {**self._chained, **chained_sources(sources)}
@@ -3717,8 +3753,8 @@ def perturb_recent(
     Only rows dated D-1 or later change: older rows are what the forecast is trained on, and an outlier there would
     move a fit whatever the forecast's own inputs are. `first_row_day=0` changes only rows dated D or later, for a model with
     `newest_target="published"`, which may train on the row of D-1. A column with a `static` rule is left alone: a calendar value
-    can't be known late, so perturbing it says nothing about the boundary. So is a `CalendarSource`'s holiday column, but for a
-    one-off holiday first known on D-1 or later. A missing value stays missing. Columns without a rule are left alone and
+    can't be known late, so perturbing it says nothing about the boundary. So is a `CalendarSource`'s holiday column, a one-off
+    holiday announced on D-1 included: which rows hold it depends on the calendar, not on the boundary. A missing value stays missing. Columns without a rule are left alone and
     listed, as in `perturb_unknown`.
     """
     index = data.index
@@ -3739,7 +3775,8 @@ def perturb_recent(
         if col.rule is None:
             unchecked.append(name)
             continue
-        if col.rule.kind == "static":
+        # A holiday says nothing about the boundary, one announced yesterday neither: a model needn't move with it.
+        if col.rule.kind == "static" or isinstance(col.rule, _CalendarRule):
             continue
         information_set._check_source_zone(col, index)
         # Known at the issue time on D, a row after D read at its own issue day, as in `perturb_unknown`.
@@ -3749,8 +3786,7 @@ def perturb_recent(
         # `perturb_unknown` needs to know whether a run is out yet: here it tells yesterday's run from older ones.
         published = _available_array(col, col.rule, day, minute, step, ctx, first, issue_day=day, daily=daily)
         fresh = published > yesterday
-        if not isinstance(col.rule, _CalendarRule):  # a holiday known for years isn't fresh for being today's
-            fresh = fresh | (_available_array(col, _DELIVERED, day, minute, step, ctx, first, daily=daily) > yesterday)
+        fresh = fresh | (_available_array(col, _DELIVERED, day, minute, step, ctx, first, daily=daily) > yesterday)
         values = out[name].to_numpy(dtype=float, copy=True)
         fresh = (day >= first_row_day) & fresh
         mask = known & fresh & np.isfinite(values)

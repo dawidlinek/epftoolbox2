@@ -37,6 +37,7 @@ import contextlib
 import copy
 import random
 import sys
+import warnings
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -58,6 +59,7 @@ from .information_set import (
     is_revised,
     known_in_advance,
     leakage_probe,
+    over_time,
     positive_control,
     vintage_of,
 )
@@ -201,7 +203,7 @@ class IssueDayCheck:
     not_sampled: List[str] = field(default_factory=list)  # inputs of a predictor function on no sampled issue day
     late_in_period: List[str] = field(
         default_factory=list
-    )  # what a predictor function uses late in the whole test period
+    )  # what a predictor function, or a list with a rule that changes over time, uses late in the whole test period
     horizons: Optional[Tuple[int, ...]] = None  # the horizons verified; None is every one from 1 to `horizon`
     # Columns of a revised class (with it) a predictor function reads on a training day of a `train_on="matching"` list.
     revised_reads: Dict[str, str] = field(default_factory=dict)
@@ -385,9 +387,9 @@ class VerifyReport:
             found.append(
                 (
                     LEAK,
-                    f"{model}: leak: over the whole test period its predictor function uses {late} though its rule puts "
-                    "them after the issue time, on sampled issue days or not. No perturbation was needed to see it: the "
-                    "plan says so. report.availability() of a run lists where.",
+                    f"{model}: leak: over the whole test period it uses {late} on issue days whose issue time comes before the "
+                    "rule says they are known, sampled days or not. No perturbation was needed to see it: the rules say so. "
+                    "report.availability() of a run lists where.",
                 )
             )
         found += [(INCONCLUSIVE, f"{model}: inconclusive: {line}") for line in _blind_spots(checks)]
@@ -640,6 +642,12 @@ def verify_model(
         late_in_period = sorted(
             {row["predictor"] for row in whole.listing(target) if row["status"] == LATE and row["role"] != ROLE_TARGET}
         )
+    elif test_period is not None:
+        step = _STEP_MINUTES[freq]
+        if any(over_time(information_set._resolve_for(name, step).rule) for name in used):
+            late_in_period = _late_in_period(
+                make_model(), built, target, horizon, horizons, freq, information_set, test_period, weekdays
+            )
 
     not_from_frame = []
     columns = None
@@ -767,6 +775,34 @@ def verify_model(
             )
         )
     return checks
+
+
+def _late_in_period(model, frame, target, horizon, horizons, freq, information_set, test_period, weekdays) -> List[str]:
+    """What a model with a fixed list reads late on any issue day of `test_period`, as a run at "warn" lists it. Under rules that
+    don't change over time each issue day reads as any other, so the sampled days say it; under one that does (a one-off
+    holiday, a publication that moved) only the whole period does."""
+    start, end = resolve_date(test_period[0]), resolve_date(test_period[1])
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model._check_inputs(
+                frame,
+                target,
+                horizon,
+                freq,
+                information_set,
+                start,
+                end,
+                availability="warn",
+                horizons=horizons,
+                weekdays=weekdays,
+            )
+    except (
+        ValueError
+    ):  # a run over the whole period is refused before any fit (data that start too late, say), so reads nothing
+        return []
+    rows = model._availability_listing
+    return sorted({row["predictor"] for row in rows if row["status"] == LATE and row["role"] != ROLE_TARGET})
 
 
 def _revised_training_reads(plan: Any, information_set: InformationSet, freq: str) -> Dict[str, str]:

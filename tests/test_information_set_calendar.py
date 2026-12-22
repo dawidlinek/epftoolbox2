@@ -11,10 +11,17 @@ import pytest
 
 import epftoolbox2.data.sources._one_off_holidays as one_off
 from epftoolbox2.data.sources.calendar import COUNTRY_DATA, CalendarSource
-from epftoolbox2.information_set import Availability, InformationSet, known_in_advance, perturb_recent, source_rules
+from epftoolbox2.information_set import (
+    Availability,
+    InformationSet,
+    InformationSetError,
+    known_in_advance,
+    perturb_recent,
+    source_rules,
+)
 from epftoolbox2.models import OLSModel
 from epftoolbox2.models._history import HistorySpec
-from epftoolbox2.pipelines import ModelPipeline
+from epftoolbox2.pipelines import DataPipeline, ModelPipeline
 from tests.synthetic import calendar_shift
 
 
@@ -299,24 +306,107 @@ def test_known_in_advance_reads_the_rows_up_to_the_last_one_asked_for():
     assert not known_in_advance(POLAND, "price", index, ["2018-11-05"])
 
 
-def test_the_control_leaves_a_holiday_alone_unless_it_was_just_announced():
+def test_the_control_leaves_every_holiday_alone():
     raw, rebuild = polish_prices("2018-09-20", "2018-11-20")
     frame, columns = rebuild(raw), ["is_holiday", "is_holiday_d+5", "price_d-1"]
-    # The act of 2018-11-07 is fresh on 11-08: the hours of 11-12 on their own rows, and through `_d+5` on the row of 11-07.
-    for day, holiday in (
-        ("2018-10-31", {}),
-        ("2018-11-08", {"is_holiday": 24, "is_holiday_d+5": 24}),
-        ("2018-11-09", {}),
-    ):
+    for day in ("2018-10-31", "2018-11-08", "2018-11-09"):  # the act is of 11-07, so its day is news on 11-08
         _, counts, _ = perturb_recent(frame, day, POLAND, columns=columns)
         assert counts.pop("price_d-1") > 0
-        assert counts == holiday, day
+        assert counts == {}, day
 
 
-def test_the_control_does_not_pass_through_holidays_alone(one_process):
-    # Nothing fresh reaches this model but the calendar, which says nothing about the boundary.
-    raw, rebuild = polish_prices("2023-03-20", "2023-05-10")
+@pytest.mark.parametrize("issue, horizon", [("2023-05-02", 1), ("2018-11-08", 5), ("2018-11-09", 5)])
+def test_the_control_does_not_pass_through_holidays_alone(one_process, issue, horizon):
+    # Nothing fresh reaches this model but the calendar, which says nothing about the boundary, on the day after an act either.
+    day = pd.Timestamp(issue)
+    raw, rebuild = polish_prices(str((day - pd.Timedelta(days=45)).date()), str((day + pd.Timedelta(days=12)).date()))
     pipeline = calendar_pipeline(["price_d-7", "is_holiday_d+{horizon}"])
-    report = pipeline.verify(rebuild(raw), "2023-05-02", "2023-05-02", horizon=1, days=1)
+    report = pipeline.verify(rebuild(raw), issue, issue, horizons=[horizon], days=1)
     assert report.checks[0].control.moved == []
     assert not report.ok
+
+
+@pytest.mark.parametrize("as_function", [False, True])
+def test_verify_looks_for_a_late_holiday_on_the_days_it_does_not_sample(one_process, as_function):
+    # Of these issue days `is_holiday_d+7` is late on 2018-11-05 alone, which the two sampled ones miss.
+    raw, rebuild = polish_prices("2018-08-20", "2018-12-05")
+    names = ["price_d-1", "is_holiday_d+{horizon}"]
+    pipeline = calendar_pipeline((lambda ctx: names) if as_function else names)
+    report = pipeline.verify(rebuild(raw), "2018-10-20", "2018-11-20", horizons=[7], days=2, seed=0)
+    assert "2018-11-05" not in report.issue_days
+    assert report.status("OLS") == "leak"
+    assert any("over the whole test period" in line and "is_holiday_d+7" in line for line in report.problems())
+    other = pipeline.verify(rebuild(raw), "2018-11-06", "2018-11-20", horizons=[7], days=2, seed=0)
+    assert other.ok, other.problems()
+
+
+# ---------------------------------------------------------------------------
+# Several calendars under one column name
+# ---------------------------------------------------------------------------
+
+WARSAW, LONDON = "Europe/Warsaw", "Europe/London"
+
+
+def calendars(*countries, prefix=""):
+    zones = {"PL": WARSAW, "GB": LONDON, "FR": "Europe/Paris"}
+    return [CalendarSource(country=c, holidays="binary", timezone=zones[c], prefix=prefix) for c in countries]
+
+
+def hours_late(info, column, issue, horizon, zone):
+    index = pd.date_range("2018-01-01", "2022-12-31", freq="1h", tz=zone)
+    lists = {(hour, horizon): [f"{column}_d+{horizon}"] for hour in range(24)}
+    found, unknown = info.violations(lists, "price", "1h", index, issue, issue, check_target=False)
+    assert not unknown
+    return {use.period for use in found}
+
+
+@pytest.mark.parametrize("prefix", ["", "cal_"])
+@pytest.mark.parametrize(
+    "calls", [["PL,GB"], ["PL", "GB"], ["GB", "PL"], ["PL", "FR", "GB"], ["PL", "GB", "FR"], ["GB,PL"]]
+)
+def test_calendars_told_one_after_another_keep_the_one_offs_of_each(calls, prefix):
+    info = InformationSet("11:45", "Europe/Brussels")
+    for countries in calls:
+        info = info.with_source_rules(calendars(*countries.split(","), prefix=prefix))
+    column, every_hour = f"{prefix}is_holiday", set(range(24))
+    # All the hours of the day in its own market, whichever calendar's zone the rule is in, and none once it was announced.
+    assert hours_late(info, column, "2018-11-05", 7, WARSAW) == every_hour
+    assert hours_late(info, column, "2022-09-09", 10, LONDON) == every_hour
+    assert hours_late(info, column, "2018-11-08", 4, WARSAW) == set()
+    assert hours_late(info, column, "2022-09-12", 7, LONDON) == set()
+
+
+def test_the_same_calendar_told_twice_changes_nothing():
+    once = InformationSet().with_source_rules(calendars("PL"))
+    twice = once.with_source_rules(calendars("PL"))
+    assert twice.resolve("is_holiday").rule == once.resolve("is_holiday").rule
+    both = once.with_source_rules(calendars("GB"))
+    assert both.with_source_rules(calendars("GB")).resolve("is_holiday").rule == both.resolve("is_holiday").rule
+
+
+def test_a_run_over_zones_refuses_the_first_market_s_one_off_told_in_its_own_call(one_process):
+    raw, rebuild = polish_prices("2018-09-20", "2018-11-20")
+    frame = rebuild(raw)
+    info = InformationSet("11:45", "Europe/Brussels")
+    for country in ("PL", "GB"):
+        info = info.with_source_rules(calendars(country))
+    pipeline = ModelPipeline(information_set=info, availability="raise")
+    pipeline.add_model(OLSModel(["price_d-1", "is_holiday_d+{horizon}"], training_window=30, name="OLS"))
+    zones = {"PL": frame, "GB": frame.tz_convert(LONDON)}
+    with pytest.raises(InformationSetError, match="is_holiday_d\\+7"):
+        pipeline.run(zones, "2018-11-05", "2018-11-05", horizons=[7])
+
+
+def test_a_source_added_to_a_pipeline_gives_its_rule_in_the_pipeline_s_zone():
+    # The rules are taken before the pipeline ran: the zone is bound when the source is added.
+    pipeline = DataPipeline(timezone="Europe/Paris").add_source(CalendarSource("GB", holidays="binary", prefix="gb_"))
+    info = InformationSet("11:45", "Europe/Brussels").with_source_rules(pipeline.sources)
+    assert {rule.timezone for rule in info.resolve("gb_is_holiday").rule} == {"Europe/Paris"}
+    assert hours_late(info, "gb_is_holiday", "2022-09-09", 10, "Europe/Paris") == set(range(24))
+
+
+def test_a_source_of_another_zone_is_refused_when_added_and_not_kept():
+    pipeline = DataPipeline(timezone="Europe/Paris")
+    with pytest.raises(ValueError, match="does not match"):
+        pipeline.add_source(CalendarSource("PL", timezone=WARSAW))
+    assert pipeline.sources == []
