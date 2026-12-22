@@ -5,15 +5,36 @@ it was read an hour early: `load_forecast_d+2` of period 0 passed an 11:45 issue
 delivers on the day after, a 13:30 one. The zone comes from the transformers told to the information set, else from its
 sources' markets, and from the frame itself in a model's run. Markets on Brussels' clock (DE_LU, PL) are read as before."""
 
+import copy
+import pickle
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from epftoolbox2._date_utils import WALL_CLOCK_ATTR
 from epftoolbox2.data.sources import CalendarSource, CsvSource, EntsoeSource, EpftoolboxBenchmarkSource, OpenMeteoSource
-from epftoolbox2.data.transformers import DSTNormalizeTransformer, LagTransformer, TimezoneTransformer
-from epftoolbox2.information_set import Availability, InformationSet, InformationSetError
-from epftoolbox2.models import OLSModel
+from epftoolbox2.data.transformers import (
+    DailyProfileTransformer,
+    DailyStatsTransformer,
+    DSTNormalizeTransformer,
+    ImputeTransformer,
+    LagTransformer,
+    LambdaTransformer,
+    PeriodStatsTransformer,
+    ResampleTransformer,
+    RollingStatsTransformer,
+    TimezoneTransformer,
+)
+from epftoolbox2.data.transformers.base import Transformer
+from epftoolbox2.data.transformers.dst_normalize import WALL_CLOCK_ATTR
+from epftoolbox2.information_set import (
+    Availability,
+    InformationSet,
+    InformationSetError,
+    perturb_recent,
+    perturb_unknown,
+)
+from epftoolbox2.models import NaiveModel, OLSModel
 from epftoolbox2.pipelines import DataPipeline, ModelPipeline, Workflow
 
 BRUSSELS = "Europe/Brussels"
@@ -125,6 +146,65 @@ def test_a_model_s_run_refuses_a_frame_that_names_its_clock_whatever_the_informa
     assert here.run(data=frame, **run).forecast_counts()["produced"].tolist() == [48]
 
 
+def test_at_level_none_a_frame_is_refused_where_the_rules_still_decide():
+    """A predictor function's `ctx` and a `known_only` model answer from the rules at every level."""
+    frame = _for_a_model(LISBON)
+    run = dict(test_start="2024-06-01", test_end="2024-06-02", horizon=1)
+
+    def asks(ctx):
+        return ["load_forecast_d+1"] if ctx.published("load_forecast_d+1") else ["load_actual"]
+
+    for model in (OLSModel(asks, training_window=30, name="m"), NaiveModel(["load_forecast_d+1"], name="m")):
+        with pytest.raises(InformationSetError, match=REFUSED):
+            ModelPipeline(issue_time="11:45", availability="none").add_model(model).run(data=frame, **run)
+
+
+def test_explain_and_the_probes_read_the_frame_s_mark():
+    frame = _for_a_model(LISBON)
+    model = OLSModel(["load_forecast_d+1"], training_window=30, name="m")
+    pipeline = ModelPipeline(issue_time="11:45").add_model(model)
+    with pytest.raises(InformationSetError, match=REFUSED):
+        pipeline.explain(frame, "m", horizon=1, hour=23, echo=False)
+    for probe in (perturb_unknown, perturb_recent):
+        with pytest.raises(InformationSetError, match=REFUSED):
+            probe(frame, "2024-06-01", InformationSet("11:45"), "1h", ["load_forecast_d+1"])
+
+
+class _Rebuilt(Transformer):
+    """A user's transformer that returns a new frame, as `pd.DataFrame(...)` makes it."""
+
+    def transform(self, df):
+        return pd.DataFrame({name: df[name].to_numpy() for name in df.columns}, index=df.index)
+
+
+@pytest.mark.parametrize(
+    "transformer",
+    [
+        LagTransformer(columns=["price"], lags=[1], freq="day"),
+        DailyProfileTransformer(columns=["price"]),
+        DailyStatsTransformer(columns=["price"]),
+        PeriodStatsTransformer(columns=["price"], freq="30min"),
+        RollingStatsTransformer(column="price", window_days=2),
+        ResampleTransformer(freq="1h"),
+        ImputeTransformer(columns=["price"]),
+        LambdaTransformer(columns={"twice": "price * 2"}),
+        _Rebuilt(),
+    ],
+    ids=lambda one: type(one).__name__,
+)
+def test_the_frame_s_mark_stays_through_every_later_transformer(transformer, monkeypatch):
+    """`pd.concat` and a new frame drop `attrs`: the documented chain normalises, then takes profiles, and lost the zone."""
+    hourly = _hourly(LISBON, end="2024-01-20")
+    freq = getattr(transformer, "freq", None)
+    if isinstance(transformer, PeriodStatsTransformer):
+        hourly = hourly.resample("30min").ffill()
+    naive = DSTNormalizeTransformer(freq=freq if freq == "30min" else "1h").transform(hourly)
+    pipeline = DataPipeline(sources=[], transformers=[transformer], timezone=LISBON)
+    assert pipeline._run_transformers(naive).attrs[WALL_CLOCK_ATTR] == LISBON
+    if not isinstance(transformer, _Rebuilt):
+        assert transformer.transform(naive).attrs[WALL_CLOCK_ATTR] == LISBON
+
+
 def _csv(path, zone):
     _hourly(zone, end="2024-07-01").tz_convert("UTC").rename_axis("datetime").to_csv(path)
     return str(path)
@@ -227,6 +307,32 @@ def test_a_zone_bound_after_the_information_set_was_told_counts():
         _late(info, index)
 
 
+def test_an_information_set_told_a_source_copies_and_pickles():
+    """A source holds a session or a lock that neither `copy.deepcopy` nor `pickle` takes, and `explain` and `verify` copy a model
+    that keeps the information set. A copy answers as the original; a pickle with the zones known by then."""
+    told = [_source("PT"), OpenMeteoSource(latitude=38.7, longitude=-9.1, columns=["temperature_2m"], timezone=LISBON)]
+    index = pd.date_range("2024-01-01", "2024-12-31", freq="1h")
+    for source in told:
+        info = InformationSet("11:45").with_source_rules([source])
+        for one in (copy.deepcopy(info), pickle.loads(pickle.dumps(info)), pickle.loads(pickle.dumps(info)).copy()):
+            with pytest.raises(InformationSetError, match=REFUSED):
+                _late(one, index)
+        assert _late(pickle.loads(pickle.dumps(info)), _hourly(LISBON).index) == _late(info, _hourly(LISBON).index)
+
+
+def test_explain_and_verify_after_a_foundation_model_ran():
+    """The model keeps the information set its series were cut by, and both copy the model."""
+    from tests.models.test_foundation import FakeFM
+
+    frame = _hourly("Europe/Warsaw")
+    info = InformationSet("11:45").with_source_rules([_source("PL")])
+    pipeline = ModelPipeline(information_set=info).add_model(FakeFM(known_ahead=(), context=3, name="fm"))
+    run = dict(horizon=1, freq="1h")
+    pipeline.run(data=frame, test_start="2024-06-01", test_end="2024-06-02", **run)
+    assert pipeline.explain(frame, "fm", hour=0, test=("2024-06-01", "2024-06-02"), echo=False, **run)
+    assert len(pipeline.verify(frame, "2024-06-01", "2024-06-02", days=1, **run).table()) == 1
+
+
 def test_a_told_normaliser_that_ran_says_its_zone_and_a_copy_keeps_it():
     normaliser = DSTNormalizeTransformer(freq="1h")
     info = InformationSet("11:45").with_source_rules([normaliser])
@@ -295,10 +401,26 @@ def test_benchmark_files_are_their_market_s_wall_clock(dataset, issue_zone):
 
 
 def test_the_american_benchmark_on_brussels_clock_is_refused():
+    """Told its source, or by the frame alone: neither reading of its label is Brussels' clock."""
     source = EpftoolboxBenchmarkSource("PJM")
     index = pd.date_range("2016-01-01", "2016-12-31", freq="1h")
+    info = InformationSet("11:45")
     with pytest.raises(InformationSetError, match="America/New_York"):
-        _late(InformationSet("11:45").with_source_rules([source]), index, "2016-06-01", "2016-06-05")
+        _late(info.with_source_rules([source]), index, "2016-06-01", "2016-06-05")
+    frame = DSTNormalizeTransformer(freq="1h").transform(_hourly(source.index_timezone))
+    with pytest.raises(InformationSetError, match="America/New_York"):
+        info.check_naive_frame(frame)
+    InformationSet("11:45", "America/New_York").check_naive_frame(frame)
+
+
+def test_a_fixed_offset_is_not_told_to_convert():
+    """A copy of a benchmark file is refused as a CSV (nothing says its zone is a label), without the advice to convert it, which
+    would move its summer hours."""
+    index = pd.date_range("2024-01-01", "2024-12-31", freq="1h")
+    told = InformationSet("11:45").with_source_rules([TimezoneTransformer("Etc/GMT-1"), DSTNormalizeTransformer()])
+    with pytest.raises(InformationSetError, match=r"Issue on the data's clock: issue_timezone='Etc/GMT-1'") as caught:
+        _late(told, index)
+    assert "Normalise the data" not in str(caught.value)
 
 
 def test_the_frame_s_mark_survives_a_parquet_file(tmp_path):
