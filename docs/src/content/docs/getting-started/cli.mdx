@@ -87,6 +87,11 @@ epf run experiment.yaml --model-index 2
 epf run experiment.yaml --dry-run
 ```
 
+**Exit code:** `0` when everything was made. `1` on an error, and also when the run finished but an exporter failed (a workbook that is
+open in Excel): the other exporters have run by then, the forecasts are in `model_pipeline.save_dir` if it is set, and the exporters that
+failed are printed last, so a script doesn't go on to a file that wasn't written. With a `save_dir`, run the command again or use
+`epf report`: neither fits anything that is already there. `epf report` and `epf model` exit the same way.
+
 ---
 
 ## `epf report`: Merge array results

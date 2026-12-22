@@ -218,6 +218,26 @@ an issue day it didn't sample.
 
 ### Fixed
 
+- **An exporter that fails no longer costs the others or the forecasts.** An `ExcelExporter` whose workbook was open in Excel made
+  `run()` and `report()` raise `PermissionError`: the exporters after it never ran, and a run without `save_dir` lost every forecast.
+  Every exporter now runs, one warning names each that failed and why, and the report is returned, with the exceptions in the new
+  `report.export_errors`. **`epf run`, `epf report` and `epf model` still exit with code 1**, after everything else is done. **A Python script
+  that relied on the exception must read `report.export_errors`:** one that calls `run()`, `report()` or `Workflow.run()` and catches
+  nothing ended with an error, and now ends normally, with an earlier run's file still at the path that couldn't be written. See
+  [Exporters that failed](/epftoolbox2/model-pipeline/results/#exporters-that-failed).
+- **A run killed while it writes a manifest leaves no half manifest.** Manifests and the zone index of a run over zones are written to a
+  temporary file and renamed. A manifest that can't be read (from an earlier version, a full disk) raises `ValueError` naming the file
+  and what to do, where it was a bare `JSONDecodeError`. See [The Manifest](/epftoolbox2/model-pipeline/caching/#the-manifest).
+- **Worker processes end with a run that is killed alone.** After `kill -9`, or the kernel's out-of-memory killer, of the process that
+  started them, the workers of every pool stayed for good, at about 200 MB each. The kernel now ends them on Linux; on macOS and Windows
+  each worker looks once a second whether its parent is there.
+- **A model or ensemble name can't write outside `save_dir`.** `name="../x"` wrote its results beside the directory, and `name="a/b"` in a
+  folder of its own. With a `save_dir`, a name that holds `/` or `\`, or is `.`, `..` or empty, raises `ValueError` before
+  anything is fitted. A run, `verify()` or `forecast()` kept in memory takes any name, as before.
+- **Clear messages for an empty frame and for `MAX_PROCESSES` and `THREADS_PER_PROCESS`.** A frame without rows raised `IndexError: single
+  positional indexer is out-of-bounds`, and `MAX_PROCESSES=0` or `abc` a `ValueError` that didn't name the variable. Both variables are
+  whole numbers of at least 1, and an empty one counts as unset. `MAX_PROCESSES=0`, which `refit()` and a `PooledModel` over zones
+  read as 1, raises there too, and so does `THREADS_PER_PROCESS=0` with a foundation model.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the

@@ -63,6 +63,10 @@ report = pipeline.run(
   <LinkCard title="ExcelExporter" description="Excel file" href="/epftoolbox2/exporters/excel/" />
 </CardGrid>
 
+Every exporter runs, whatever the others do. When one fails (a workbook that is open in Excel gives `PermissionError`), `run()` and
+`report()` return the report all the same and give one warning that names each exporter that failed and why. The failures are in
+`report.export_errors`, a list of (exporter, exception): once the cause is gone, call `exporter.export(report)` again.
+
 ---
 
 ## Predictor Specification
@@ -157,6 +161,8 @@ os.environ["MAX_PROCESSES"] = "4"
 os.environ["THREADS_PER_PROCESS"] = "1"  # more only helps with the GIL off (free-threaded build, PYTHON_GIL=0)
 ```
 
+Both are whole numbers of at least 1; anything else raises `ValueError` naming the variable, and an empty one counts as unset.
+
 See [Installation](/epftoolbox2/getting-started/installation/#parallel-model-training) for full setup including platform notes.
 
 ---
@@ -204,6 +210,7 @@ Model names must be unique: they name the result files in `save_dir`.
 
 Before any model is fitted, `run()` checks every model's input and raises `ValueError` with a description of the problem:
 
+- **Rows:** the data has at least one.
 - **Resolution:** rows must be `freq` apart, with one row per local day and period (hour, or quarter-hour for `freq="15min"`). Only the hour repeated when clocks fall back may occur twice. Data finer than `freq` would mix several times of day in one period. Resample it first (`ResampleTransformer`) or pass the matching `freq`. Gaps (missing days, periods or scattered rows) are allowed, but rows off the `freq` grid are not, and neither is more than a day of rows evenly spaced at a multiple of `freq`, e.g. hourly prices before 15-minute ones with `freq="15min"`: that would train the quarter-hour periods on far fewer days than the full hours. The spacing is checked only on the days a run can read, from `test_start` minus `training_window + horizon + 1` days (the largest window of a list; the whole frame with `"expanding"`, see [Training Windows](/epftoolbox2/model-pipeline/training-windows/#expanding)) to `test_end` plus `horizon + 1` days, so hourly history before the switch doesn't block a run that stays inside the 15-minute part. If the run does reach it, bring those rows to one grid with `ResampleTransformer(freq="15min")` or shorten the training window. Duplicates and several rows in one slot are refused anywhere in the frame. At `freq="1D"` the rule is at most one row per local date, every row at one time of day, and finer data is refused: see [Daily frames](/epftoolbox2/model-pipeline/time-and-calendars/#daily-frames).
 - **Timestamps:** no duplicates. Rows are sorted by time.
 - **Names:** the data must not contain the model's target columns (`{target}_d+1` … `{target}_d+{horizon}`, e.g. from a `LagTransformer` with negative lags on the target) or columns named `hour` or `day`, which the model uses internally (use `CalendarSource(prefix=...)` for its `hour` column).

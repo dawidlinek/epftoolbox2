@@ -17,7 +17,7 @@ exporter = ExcelExporter("results.xlsx")
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `path` | str | Required | Output file path |
+| `path` | str | Required | Output file path. A workbook that is open in Excel can't be written: the run warns, runs the other exporters and returns its report ([Exporters that failed](/epftoolbox2/model-pipeline/results/#exporters-that-failed)) |
 | `sheets` | List[str] | All | Sheets to include |
 
 ### Sheets Options

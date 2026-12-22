@@ -406,6 +406,7 @@ class EvaluationReport:
     window: str                                     # "test" or "validation": what this report is on
     validation: EvaluationReport                    # The validation window; ValueError on a run with none
     windows: Optional[RunWindows]                   # The windows and segments of the run; None for a plain run
+    export_errors: List[Tuple[str, Exception]]      # (exporter, exception) of each exporter of the pipeline that failed on it
 
     def summary(self) -> pd.DataFrame: ...          # model, forecasts, one column per evaluator
     def forecast_counts(self) -> pd.DataFrame: ...  # model, planned, produced, missing, skip reasons; attrs: passed_over (a fallback's members without results)

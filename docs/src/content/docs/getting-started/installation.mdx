@@ -160,6 +160,9 @@ from epftoolbox2.models import OLSModel, LassoCVModel
 | `TORCH_STACKS` | `on` | `off` trains every torch model on its own instead of in [torch stacks](/epftoolbox2/models/neural-networks/#many-networks-at-once-torch-stacks) with the models of its stack key (the same numbers either way); `check` stacks and trains a sample of the stacked fits alone too, recording the comparison in each manifest |
 | `TORCH_STACK_MEMBERS` | one stack, up to four | Networks a torch stack job holds at least |
 
+`MAX_PROCESSES` and `THREADS_PER_PROCESS` are whole numbers of at least 1: `0`, `abc` or `2.5` raises `ValueError` naming the variable, and
+an empty one counts as unset.
+
 You don't need `OMP_NUM_THREADS`, `MKL_NUM_THREADS` or `OPENBLAS_NUM_THREADS`: each worker process limits BLAS and OpenMP to one thread per task itself (with `threadpoolctl`). While a run's worker pools exist (from the first model to the last in `ModelPipeline.run`, `verify` and so `Workflow`; one pool in a model's own `run`), your own process's OpenBLAS runs on one thread too: a worker forked from it inherits that count, and setting it there would start one idle OpenBLAS thread per CPU (on Windows, where workers are spawned and load their own libraries, these three variables, `BLIS_NUM_THREADS` and `VECLIB_MAXIMUM_THREADS` are also set to `1` for that time). It gets its count back when the models are done, before ensembles, evaluators and exporters, which restarts its OpenBLAS threads once. Other BLAS and OpenMP libraries in your process, and the variables on Linux and macOS, keep their settings.
 
 ### Platform Notes
@@ -176,6 +179,9 @@ You don't need `OMP_NUM_THREADS`, `MKL_NUM_THREADS` or `OPENBLAS_NUM_THREADS`: e
     ```
   </TabItem>
 </Tabs>
+
+Worker processes end with the process that started them, even when that one is killed alone (`kill -9`, or the kernel's out-of-memory
+killer): at once on Linux, within about a second on macOS and Windows.
 
 <Aside type="tip">
   On a shared machine, set `MAX_PROCESSES` below the CPU count to leave cores for others. With `spawn`, each worker process holds its own copy of the data: if memory runs short, use fewer processes.

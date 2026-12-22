@@ -45,6 +45,9 @@ Each model gets a results file (a directory with [Parquet results](#parquet-resu
 
 </FileTree>
 
+The files carry the model's or ensemble's name in lower case, with `_` for a space. So with a `save_dir` a name can't be a path: one
+that holds `/` or `\`, or is `.`, `..` or empty, raises `ValueError` before anything is fitted. Without a `save_dir` any name goes.
+
 A second run into the same model's results, from another process or the same one, raises `ResultsLockedError` naming the lock
 file at once, before it reads or writes anything: two writers would put two forecasts on one key. The lock is the operating system's
 (`flock`), so a run that is killed holds none. On a file system that refuses locks the run warns and goes on, and nothing then stops
@@ -284,6 +287,17 @@ directory you resume into:
 ```python
 report = pipeline.run(..., save_dir="results", require_manifest=True)
 ```
+
+**A manifest that can't be read** raises `ValueError` naming the file. A run writes its manifests whole or not at all, so one it was
+killed at stays as it was; a file damaged in another way (a full disk, a partial copy, a version before this rule) needs one of these:
+
+- put back a copy of the file, or run into a new `save_dir`;
+- only if neither the pipeline nor its data changed since the results were made, delete the manifest and run again. The results are then
+  accepted as files with no manifest are, with a warning and marked unverified. For an ensemble delete its `.jsonl` too: both are
+  computed again from the members.
+
+In a [live directory](/epftoolbox2/operations/live/) don't delete it: a live call compares its configuration with this file alone, and
+without one it takes any. Put back a copy, or issue into a new directory.
 
 <Aside type="caution">
   A `training_window`, `refit`, predictor list, model hyperparameter, or the data itself changing between runs into
