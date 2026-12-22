@@ -130,14 +130,30 @@ class ModelResultRef:
             return None
         from .parquet_store import read_frame
 
-        return read_frame(
+        start = self._first_issue_day()
+        recount = start is not None and "day_in_test" in columns
+        frame = read_frame(
             Path(self.path),
-            list(columns),
+            [*columns, "run_date"] if recount and "run_date" not in columns else list(columns),
             self._keep_rows(clock),
             extra=_FILTER_FIELDS,
             visible=visible_revisions(committed),
             marks=commit_marks(committed, visible_revisions(committed)),
         )
+        if recount:
+            import numpy as np
+
+            days = frame["run_date"].to_numpy().astype("datetime64[D]") - np.datetime64(start, "D")
+            frame["day_in_test"] = days.astype("int64")
+        return frame[list(columns)]
+
+    def _first_issue_day(self) -> Optional[date]:
+        """The first issue day of what this ref reads, which `day_in_test` is counted from as it is read. None where it is
+        read as stored: results held as plain lists, which say no first day, and the ref of a whole run with windows, whose
+        records each count from their own window's start (its `by_window` refs recount them)."""
+        if not self.test_start or (self.window is None and self.windows is not None):
+            return None
+        return date.fromisoformat(self.test_start)
 
     def _committed(self) -> Optional[Dict[str, Dict[int, Any]]]:
         """The revisions this ref may read of a live directory's results (`policy`, `cutoff`; `results.live.live_reading`),
@@ -224,9 +240,10 @@ class ModelResultRef:
         deleted), and a run with validation holds both windows, so each ref keeps to its own. Refs built from plain result
         lists have no window (test_start/test_end are "") and are read as given.
 
-        A window's ref gives `day_in_test` from the window's start as it is now: a record resumed after the start moved
-        holds the old count in the file. A record of a slot the clock doesn't have is left out, and so is one of a horizon
-        `horizons` doesn't list or issued on a weekday `issue_days` doesn't list (see the class docstring).
+        `day_in_test` is counted from this ref's first issue day (`test_start`: the run's, or the window's in a run with
+        validation) as it is now, not as stored (the ref of a whole run with windows gives the stored one): a record resumed after that day moved holds the old count in the file.
+        A record of a slot the clock doesn't have is left out, and so is one of a horizon `horizons` doesn't list or issued
+        on a weekday `issue_days` doesn't list (see the class docstring).
         """
         return (read for read, _ in self._records(cols, clock=self._on_the_clock()))
 
@@ -276,7 +293,7 @@ class ModelResultRef:
         and the forecasts of results held in memory as they are. `first` reads a file's lines in order without the per-key rule, for
         a caller that stops at the first (`first_record`)."""
         filter_dates = bool(self.test_start and self.test_end)
-        window_start = date.fromisoformat(self.test_start) if self.window is not None and self.test_start else None
+        start = self._first_issue_day() if cols is None or "day_in_test" in cols else None
         horizons = None if self.horizons is None else frozenset(self.horizons)
         weekdays = None if self.issue_days is None else frozenset(self.issue_days)
         # A validation window issued on every k-th day (`RunWindows.validation_every`): a record of another day is none of its.
@@ -307,7 +324,7 @@ class ModelResultRef:
                 def read(r: Dict) -> Optional[Tuple[Dict, Dict]]:
                     if not keep(r) or (clock is not None and not clock(r)):
                         return None
-                    as_read = self._as_read(r, cols, window_start)
+                    as_read = self._as_read(r, cols, start)
                     return as_read, (r if cols is None else as_read)  # a file's whole records aren't held
 
                 if not first or committed is not None:  # a live directory's first record by the whole rule too
@@ -330,14 +347,14 @@ class ModelResultRef:
             for r in self._results or []:
                 if (wanted is None or r.get("status", STATUS_OK) in wanted) and keep(r):
                     if clock is None or clock(r):
-                        yield self._as_read(r, cols, window_start), r
+                        yield self._as_read(r, cols, start), r
 
     @staticmethod
-    def _as_read(r: Dict, cols: Optional[List[str]], window_start: Optional[date]) -> Dict:
-        if window_start is not None and "day_in_test" in r:
-            day_in_window = (date.fromisoformat(r["run_date"]) - window_start).days
-            if r["day_in_test"] != day_in_window:
-                r = {**r, "day_in_test": day_in_window}
+    def _as_read(r: Dict, cols: Optional[List[str]], start: Optional[date]) -> Dict:
+        if start is not None and "day_in_test" in r:
+            day_in_test = (date.fromisoformat(r["run_date"]) - start).days
+            if r["day_in_test"] != day_in_test:
+                r = {**r, "day_in_test": day_in_test}
         return {k: r[k] for k in cols if k in r} if cols else r
 
 

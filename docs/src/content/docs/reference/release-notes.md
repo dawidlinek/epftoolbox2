@@ -257,6 +257,8 @@ an issue day it didn't sample.
 
 ### Fixed
 
+- **`day_in_test` of a plain run resumed over an earlier `test_start` was stale.** `iter_details()` and the CSV and Excel exporters gave the stored count of the old run for its days. It is now counted from the report's `test_start`, as for a run with validation. Predictions and results files are unchanged.
+- **`summary()` warns when the models hold different forecast keys.** Its `MAE` column is each model's own, so it can compare different samples; the warning names each model's count and the comparisons on common keys. No number changes.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the
@@ -323,7 +325,7 @@ an issue day it didn't sample.
     picks columns by position must change, not code that picks them by name. `TerminalExporter` prints the column, and `ExcelExporter` writes a
     sheet of counts after the metric sheets of each breakdown (`horizon_forecasts`, `HourHorizon_forecasts`, ...), with 0 where a model has no
     forecast and no colours, which shifts the sheets after it. The `Summary` sheet's colour scale no longer covers the `forecasts` column, which
-    it coloured like an error. `CsvExporter` is unchanged. `summary()` does not warn.
+    it coloured like an error. `CsvExporter` is unchanged. `summary()` warns on different keys (see Fixed).
 
 - **`binary_mask="first_day"`: nothing after the issue day decides how a column is scaled.** (Only for `"first_day"`, the rule up to
   2.3, kept for old results; the default, `None`, reads each fit's own rows and has none of this, see Changed defaults.) A model leaves a 0/1 column unscaled and decides which columns

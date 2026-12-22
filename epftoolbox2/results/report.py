@@ -230,7 +230,12 @@ class EvaluationReport:
         return next((ref.windows for ref in self.refs.values() if ref.windows is not None), None)
 
     def summary(self) -> pd.DataFrame:
-        """One row per model: `model, forecasts`, then the metrics. `forecasts` is the model's own number of forecasts."""
+        """One row per model: `model, forecasts`, then the metrics. `forecasts` is the model's own number of forecasts.
+
+        MAE, RMSE and the like are each model's on its own forecasts, so when the models don't hold the same forecast keys
+        the table warns: those columns compare different samples. `leaderboard()` and `compare()` compare on the keys a
+        pair shares, `mcs()` and `ranks()` on the keys all models hold.
+        """
         return self._summary_table(self._model_frames())
 
     def by_hour(self) -> pd.DataFrame:
@@ -427,7 +432,11 @@ class EvaluationReport:
                     rows, seen, missing = block_aggregate(frame, agg, per_hour, peak_hours, on_the_day)
                 else:
                     rows, seen, missing = daily_aggregate(frame, agg, per_hour, periods, clock)
-            records = _period_records(rows, start, ref.window, freq)
+            # `day_in_test` counts from the ref's first issue day (the window's in a run with validation), as it is read; from
+            # the earliest run date for result lists, which say none.
+            period = _period_of(ref)
+            first = pd.Timestamp(period[0]) if period else start
+            records = _period_records(rows, first, ref.window, freq)
             results[name] = ModelResultRef(
                 name=name,
                 path=None,
@@ -1557,6 +1566,7 @@ class EvaluationReport:
         by_evaluator = {e.name: e.clones(frames) for e in self.evaluators if isinstance(e, SetEvaluator)}
         if by_evaluator:  # `DM` and `MCS` read them on other keys, so they needn't agree
             table.attrs["clones"] = by_evaluator
+        _flag_unequal_keys(model_dfs)
         self._flag_dm_vintages(table, list(model_dfs), stacklevel=3)
         self._flag_relative_check_failed(table, list(model_dfs), stacklevel=3)
         return table
@@ -1715,8 +1725,8 @@ def _period_of(ref: ModelResultRef) -> Optional[Tuple[str, str, Optional[str]]]:
 def _period_records(
     rows: pd.DataFrame, start: pd.Timestamp, window: Optional[str] = None, freq: str = DAILY
 ) -> List[Dict[str, Any]]:
-    """Result records for the daily or hourly forecasts of `aggregate()`; `day_in_test` counts days from the earliest run
-    date, and `hour` is the period of the new frequency (0 for a day)."""
+    """Result records for the daily or hourly forecasts of `aggregate()`; `day_in_test` counts days from `start`,
+    and `hour` is the period of the new frequency (0 for a day)."""
     if rows.empty:
         return []
     run, target = pd.to_datetime(rows["run_date"]), pd.to_datetime(rows["target_date"])
@@ -1813,6 +1823,41 @@ def _flag_unequal_counts(table: pd.DataFrame, group_keys: Sequence[str], models:
         f"so their metrics there are on different samples (widest gap at {where}: {counts}). Relative metrics and tests "
         "use the keys a pair shares, MAE and RMSE do not; see report.forecast_counts() and "
         'df.attrs["unequal_counts"].',
+        stacklevel=4,
+    )
+
+
+# How many models `_flag_unequal_keys` names with their counts.
+_NAMED_MODELS = 10
+
+
+def _flag_unequal_keys(model_dfs: Mapping[str, pd.DataFrame]) -> None:
+    """Say so when the models of `summary()` don't hold the same forecast keys (equal counts don't prove it). As in
+    `leaderboard()`, a key without a finite prediction and actual is not held. The frames are in `RECORD_ORDER`, so equal
+    key sets give equal columns. Raised by the public method that built the table (`stacklevel=4`)."""
+    if len(model_dfs) < 2:
+        return
+    columns = [c for c in FORECAST_KEYS if all(c in df.columns for df in model_dfs.values() if len(df))]
+    held = []
+    for df in model_dfs.values():
+        if not len(df):
+            held.append([np.empty(0)] * (len(columns) + 1))
+            continue
+        errors = pd.to_numeric(df["prediction"], errors="coerce") - pd.to_numeric(df["actual"], errors="coerce")
+        finite = np.isfinite(errors.to_numpy(dtype=float))
+        held.append([np.array([finite.sum()]), *(df[c].to_numpy()[finite] for c in columns)])
+    if all(np.array_equal(a, b) for other in held[1:] for a, b in zip(held[0], other)):
+        return
+    named = list(model_dfs)
+    if len(named) > _NAMED_MODELS:  # a zoo of hundreds: the ones with the fewest forecasts
+        named = sorted(named, key=lambda name: len(model_dfs[name]))[:_NAMED_MODELS]
+    counts = ", ".join(f"{name}: {len(model_dfs[name])}" for name in named)
+    if len(named) < len(model_dfs):
+        counts += f", and {len(model_dfs) - len(named)} more with as many or more"
+    warnings.warn(
+        f"These models have different forecast sets ({counts}), so their MAEs are on different samples. "
+        "leaderboard(benchmark=...) and compare() compare them on the keys each pair shares (the ratio column), mcs() and "
+        "ranks() on the keys all models hold; see report.forecast_counts().",
         stacklevel=4,
     )
 
