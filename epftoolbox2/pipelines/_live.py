@@ -46,6 +46,7 @@ import pandas as pd
 
 from .._clock import current_clock
 from .._date_utils import resolve_date
+from .._imputed import filled_tail, without_filled_tail
 from ..information_set import DATA_ZONE, InformationSet
 from ..models._calendar import (
     WEEKDAYS,
@@ -235,7 +236,8 @@ def data_span(models: Sequence[Any], day: datetime.date, horizons: Sequence[int]
 
 
 class _Data:
-    """The data of a call: a frame used as given, or a data pipeline refreshed on each `frame()` within the call's limits."""
+    """The data of a call: a frame used as given, or a data pipeline refreshed on each `frame()` within the call's limits. Either
+    is read as a run of `target` reads it (`_imputed.without_filled_tail`)."""
 
     def __init__(
         self,
@@ -245,8 +247,10 @@ class _Data:
         refresh: str,
         deadline: Any,
         dry_run: bool = False,
+        target: str = "price",
     ):
         self.data = data
+        self.target = target
         self.dry_run = dry_run
         self.span = span
         self.options = options
@@ -261,7 +265,7 @@ class _Data:
 
     def frame(self) -> pd.DataFrame:
         if not self.refreshable:
-            return self.data
+            return without_filled_tail(self.data, self.target)
         options = dict(self.options)
         if self.dry_run:  # decision 6: the caches are read, never written
             options["cache_writes"] = False
@@ -271,18 +275,21 @@ class _Data:
             options["deadline"] = self.deadline
         options = {key: value for key, value in options.items() if value is not None}
         try:
-            return self.data.run(*self.span, **options)
+            return without_filled_tail(self.data.run(*self.span, **options), self.target)
         finally:
             self.last = getattr(self.data, "last_refresh", None)
             self.refreshes += 1
 
 
 def lacking_cells(frame: pd.DataFrame, column: str, day: datetime.date, zone: str) -> int:
-    """How many cells of `column` on the issue rows of D (its local date in `zone`, the issue zone) hold no value."""
+    """How many cells of `column` on the issue rows of D (its local date in `zone`, the issue zone) hold no value, or one filled
+    after the column's last real one (`_imputed.filled_tail`): what an `ImputeTransformer` puts there is not the publication a
+    wait is for."""
     if column not in frame.columns:
         raise KeyError(f"wait_for: the frame has no column {column!r}")
     rows = records_io.issue_rows(frame, day, zone)
-    return int(np.count_nonzero(~pd.notna(frame[column]).to_numpy()[rows]))
+    lacking = ~pd.notna(frame[column]).to_numpy() | filled_tail(frame, column)
+    return int(np.count_nonzero(lacking[rows]))
 
 
 def read_columns(
@@ -888,7 +895,7 @@ def forecast(
     if span is None and _is_pipeline(data):
         span = data_span(pipeline.models, day, horizons, data)
     options = dict(cache=cache, budget=budget_s, timeout=timeout_s, retries=retries, on_failure=on_failure)
-    source = _Data(data, span, options, refresh, deadline_at, dry_run)
+    source = _Data(data, span, options, refresh, deadline_at, dry_run, target)
     store = None if save_dir is None else LiveStore(save_dir)
     frame_zone = getattr(data.index, "tz", None) if isinstance(data, pd.DataFrame) else getattr(data, "timezone", None)
     data_zone = None if frame_zone is None else str(frame_zone)

@@ -115,6 +115,7 @@ from ._worker import (
     training_row_days,
     training_rows,
 )
+from .._imputed import without_filled_tail
 from .._date_utils import is_utc_index, resolve_date, resolve_span, shift_calendar_days, zone_name
 from ..information_set import (
     _STEP_MINUTES,
@@ -900,6 +901,9 @@ class BaseModel(ABC):
         A forecast (period, h, D) trains on the rows of its period dated in `training_span` and forecasts from the last row dated
         D: see `epftoolbox2.models._calendar`.
 
+        A target cell an `ImputeTransformer` filled after the target's last real value (`{target}_imputed` marks it) is read as
+        missing: it is no actual, no training target and no input named `target` (`epftoolbox2._imputed.without_filled_tail`).
+
         `horizon=H` forecasts every horizon from 1 to H, 7 if neither it nor `horizons` is given. `horizons` forecasts the ones it
         lists, such as `[1, 3, 7]` or `range(3, 10)`, and nothing else; giving both raises (`resolve_horizons`). Each forecast
         (period, h, D) reads its own rows whatever else is listed, so its record is what a run with `horizon=max(horizons)`
@@ -1024,6 +1028,7 @@ class BaseModel(ABC):
         function (to the caller of `run`, mostly)."""
         self._set_freq(freq)
         check_level(availability)
+        data = without_filled_tail(data, target)  # before the plan and the checks, which are of this very frame
         horizon, horizons = resolve_horizons(horizon, horizons, 7)
         weekdays = resolve_issue_days(issue_days)
         rules = self._cut_rules(information_set, cut_rules)

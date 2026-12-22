@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set,
 import numpy as np
 import pandas as pd
 
+from .._imputed import filled_tail
 from ..information_set import (
     _LATE_ADVICE,
     _STEP_MINUTES,
@@ -347,7 +348,7 @@ class _Cells:
         values = [self.values(name) for name in names]
         answers = np.ones((self.periods, self._n_days), dtype=bool)
         for name, column in zip(names, values):
-            answers = answers & self.known(name) & self._present(column)
+            answers = answers & self.known(name) & self._present(column) & ~self._filled_tail(name)
         entry = names, answers, np.zeros_like(answers)
         self._published[(columns, horizon)] = entry
         self._asked.setdefault(columns, [set(), 0, False])[0].update(names)
@@ -356,6 +357,12 @@ class _Cells:
     @staticmethod
     def _present(values: np.ndarray) -> np.ndarray:
         return pd.notna(values)
+
+    def _filled_tail(self, name: str) -> np.ndarray:
+        """The cells an `ImputeTransformer` filled after the column's last real value: present, but nothing was published."""
+        grid = np.zeros((self.periods, self._n_days), dtype=bool)
+        grid[self._row_cell] = filled_tail(self._data, name)[self._rows]
+        return grid
 
     def value(self, column: str, horizon: int, period: int, position: int, issue_day: datetime.date) -> Any:
         name = _expand(column, horizon)
@@ -505,7 +512,9 @@ class PredictorContext:
         not the server's at the issue time: a value that came late and was backfilled reads as published. Live
         (`ModelPipeline.forecast()`) the frame is the one refreshed now, so the answer is "known by the issue time under the
         rules and present now" (decision 7 of step 8): a revision made before a value is out plans without it, and a value out
-        early whose rule says after the issue time is never used, so no live list holds a column the backtest's couldn't.
+        early whose rule says after the issue time is never used, so no live list holds a column the backtest's couldn't. A
+        value an `ImputeTransformer` filled after the column's last real one (its `{column}_imputed` flag says so) isn't out,
+        so it doesn't count as present; `value` returns it.
 
         The answer is the same at every `availability` level. A column without a rule raises `InformationSetError` at
         "raise"; at "warn" and "none" only NaN counts for it, and "warn" lists it as "no rule".
