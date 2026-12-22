@@ -1032,10 +1032,8 @@ def _issue(
         elif wait_for == "rules":
 
             def give_ups(frame: pd.DataFrame) -> Dict[str, pd.Timestamp]:
-                columns = read_columns(
-                    pipeline.models, frame, day, target, horizons, freq, info.in_data_zone(frame.index)
-                )
-                return rule_give_ups(frame, columns, info.in_data_zone(frame.index), day, freq, settings.grace_s)
+                columns = read_columns(pipeline.models, frame, day, target, horizons, freq, info.for_frame(frame))
+                return rule_give_ups(frame, columns, info.for_frame(frame), day, freq, settings.grace_s)
 
             frame, polls = wait(source, {}, day, zone, settings.poll_s, deadline_at, columns_of=give_ups)
         else:
@@ -1043,9 +1041,7 @@ def _issue(
 
             def check_waits(frame: pd.DataFrame) -> None:
                 warn_unread_waits(
-                    unread_waits(
-                        pipeline.models, list(give), frame, day, target, horizons, freq, info.in_data_zone(frame.index)
-                    )
+                    unread_waits(pipeline.models, list(give), frame, day, target, horizons, freq, info.for_frame(frame))
                 )
 
             frame, polls = wait(source, give, day, zone, settings.poll_s, deadline_at, first_frame=check_waits)

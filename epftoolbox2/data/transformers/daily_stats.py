@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 
+from ..._attrs import carry_attrs
 from ._daily import (
     PEAK_HOURS,
     as_column_list,
@@ -104,4 +105,4 @@ class DailyStatsTransformer(Transformer):
             for column in self.columns
             for stat in self.stats
         }
-        return pd.concat([df, pd.DataFrame(out, index=df.index)], axis=1)
+        return carry_attrs(df, pd.concat([df, pd.DataFrame(out, index=df.index)], axis=1))

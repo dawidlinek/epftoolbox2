@@ -889,9 +889,9 @@ class ModelPipeline:
         return report
 
     def _information_set_for(self, data: pd.DataFrame) -> Optional[InformationSet]:
-        """The pipeline's information set for a frame: with `issue_timezone="data"` issued in the frame's zone
-        (`InformationSet.in_data_zone`), else itself."""
-        return None if self.information_set is None else self.information_set.in_data_zone(data.index)
+        """The pipeline's information set for a frame (`InformationSet.for_frame`): with `issue_timezone="data"` issued in the
+        frame's zone, and told the periods its values came from where a `ResampleTransformer` spread them; else itself."""
+        return None if self.information_set is None else self.information_set.for_frame(data)
 
     def _refuse_pooled(self, action: str) -> None:
         """A `PooledModel` is fitted over the zones of `run(data={zone: frame})`: on one frame it raises before anything runs."""
@@ -2149,7 +2149,8 @@ class ModelPipeline:
                 weekdays,
             )
         self._refuse_pooled("verify")
-        # With `rebuild` the frame the models read is the rebuilt one, whose zone is the market's (a source can be in UTC).
+        # With `rebuild` the frame the models read is the rebuilt one, whose zone is the market's (a source can be in UTC);
+        # `verify_model` reads the periods its values came from there.
         info = self.information_set
         if info.issue_timezone == DATA_ZONE:
             info = info.in_data_zone((data if rebuild is None else rebuild(data.copy())).index)
@@ -2211,7 +2212,7 @@ class ModelPipeline:
                 "verify() over zones takes the frames the models read: rebuild= is for one frame's source data"
             )
         zones = self._check_zones(frames)
-        infos = {zone: self.information_set.in_data_zone(frames[zone].index) for zone in zones}
+        infos = {zone: self.information_set.for_frame(frames[zone]) for zone in zones}
         check_issue_days_in(resolve_date(test_start), resolve_date(test_end), weekdays)
         run_days = sample_issue_days(frames[zones[0]].index, test_start, test_end, days, seed, issue_days=weekdays)
         report = VerifyReport(issue_days=run_days)

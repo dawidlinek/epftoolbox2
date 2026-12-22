@@ -187,7 +187,7 @@ For a predictor function it shows [the distinct lists first](/epftoolbox2/model-
 | `price` (ENTSO-E A44) | published ~13:00 Brussels on D-1 (within about 1h of the 12:00 gate closure) | `snapshot` |
 | `price_exaa` (A44, `EntsoeSource(price_exaa=True)`, AT and DE_LU; prefixed `<prefix>_price_exaa` too) | published 11:15 Vienna (Berlin for DE_LU) on D-1: one hour after the EXAA gate at 10:15 (legal bound, Art. 12.1.d; first seen about 10:35 in one check, unmeasured) | `snapshot` |
 | `price` of an `EntsoeSource("CH", ...)` | published 12:00 Zurich on D-1: the legal bound for the Swiss auction (gate 11:00). Its first-seen time, about 11:05 to 11:30, is unmeasured: measure it before issuing at 11:45 | `snapshot` |
-| `load_actual` (A65/A16) | 1h after the end of the delivery period | `latest_revision` |
+| `load_actual` (A65/A16) | 1h after the end of the delivery period ([its own](#values-spread-over-finer-slots), where an hourly value is spread over quarter-hours) | `latest_revision` |
 | `load_forecast` (A65/A01) | published 10:00 Brussels on the date before the delivery day: the later of the data's local date and Brussels' (an `EntsoeSource` names its area's zone, see below) | `latest_revision` |
 | `load_forecast_daily_min`/`_max` (A65/A31) | published Friday 10:00 Brussels for the whole following Monday-to-Sunday week: the later of the data's week and Brussels', each market's own east of Brussels (a bound `EntsoeSource` names its market's zone, see below) | `latest_revision` |
 | `generation_*_forecast` (A69 wind/solar) | published 18:00 Brussels on the date before the delivery day (legal deadline, Reg. 543/2013 Art. 14(2)(d)), the delivery day read as for `load_forecast` | `latest_revision` |
@@ -620,6 +620,34 @@ takes the source's rule and is known exactly when the latest forecast of that da
   such a case, although it uses that zone: its 23:00 is 23:00 on D of the files' wall clock, and its rules
   (`with_source_rules`) say so, so `price_day_max` and `price_h23` pass all year.
 </Aside>
+
+## Values Spread over Finer Slots
+
+A `realised` value is known `delay` after its delivery period ends. The period is the frame's slot, unless
+[`ResampleTransformer`](/epftoolbox2/transformers/resample/#when-an-upsampled-value-is-known) spread a coarser value over several: the four
+quarter-hours from 10:00 of an hourly load all hold the 10:00-11:00 value, so with `realised("1h")` all four are known at 12:00.
+
+| Column, 15-minute model, 11:45 issue | Reads | Natively 15-minute | Hourly, spread |
+|---|---|---|---|
+| `load_actual_h-2` at 12:00 | 10:00 of D | 11:15 | 12:00: late |
+| `load_actual_h-2` at 12:15 | 10:15 of D | 11:30 | 12:00: late |
+| `load_actual_h-2` at 12:45 | 10:45 of D | 12:00: late | 12:00: late |
+
+The frame says which columns were spread, and from what: the transformer writes it into `df.attrs`, per column and stretch of
+time (a series that turned from hourly to quarter-hourly is read at each part's own period), a daily value as its whole local
+day of 23, 24 or 25 hours. `ModelPipeline` and a model's `run` read it from the frame they are given, zone by zone in a run over zones, through every
+transformer that ran after, live runs included; `InformationSet.for_frame(df)` does the same for a check of your own.
+It holds for shifted columns, profiles and aggregates alike.
+
+- **A frame that lost its `attrs`** (a CSV file, `join`, `merge`, `pd.concat`) is read by the transformers the information set was told,
+  `with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])`, and without either as native quarter-hours. That accepts
+  values not known yet, so a column that repeats over whole hours for a week warns.
+- **Resuming.** Where the periods decide which forecasts are made or what they train on (`newest_target="published"`,
+  `known_only`, a series read by a foundation model), the manifest's `training_cut` records their lengths (`native_periods`) and a
+  resume compares them. A live directory doesn't: its frame rolls on, and with it the periods in it.
+- **Other rules don't read a period's end** (`published`, `weekly`, `as_of`, the weather rules, `static`), so nothing changes for them.
+
+---
 
 ## Rolling Statistics
 

@@ -597,6 +597,7 @@ def verify_model(
     # A rebuild that edits its argument must not reach the caller's frame.
     features = None if rebuild is None else (lambda frame: rebuild(frame.copy()))
     built = data if features is None else features(data)
+    information_set = information_set.with_periods_of(built)
     checked = make_model()
     # A predictor function's inputs are the lists it returns on these days, and whatever it reads to choose them.
     plan = checked._plan_predictors(
@@ -661,6 +662,8 @@ def verify_model(
         label_rules.rules[label] = (
             information_set._resolve_for(target, _STEP_MINUTES[freq]).rule if published else Availability.static()
         )
+        # The copy holds the target's values, so it is known when they are: after the periods they came from.
+        label_rules._frame_periods[label] = information_set._periods_recorded(target)
 
     def with_label(frame):
         return frame if label == target else frame.assign(**{label: frame[target]})

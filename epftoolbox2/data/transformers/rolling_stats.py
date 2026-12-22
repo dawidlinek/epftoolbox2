@@ -6,6 +6,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from ..._attrs import carry_attrs
 from ._daily import check_index, check_new_columns, check_spacing, local_days, parse_step, slot_of_day, slots_in_day
 from .base import Transformer
 
@@ -116,4 +117,5 @@ class RollingStatsTransformer(Transformer):
             least = self.window_days if self.min_days is None else self.min_days
             window = getattr(daily.rolling(self.window_days, min_periods=least), self.stat)()
             out = window.shift(self.lag_days).reindex(days).to_numpy()
-        return pd.concat([df, pd.DataFrame({self.output_column: out}, index=df.index)], axis=1)
+        out = pd.DataFrame({self.output_column: out}, index=df.index)
+        return carry_attrs(df, pd.concat([df, out], axis=1))

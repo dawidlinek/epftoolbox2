@@ -126,6 +126,7 @@ from ..information_set import (
     TrainingRows,
     check_level,
     frame_first_day,
+    native_lengths,
     parse_predictor,
     rule_dict,
 )
@@ -1043,6 +1044,7 @@ class BaseModel(ABC):
         check_level(availability)
         horizon, horizons = resolve_horizons(horizon, horizons, 7)
         weekdays = resolve_issue_days(issue_days)
+        information_set, cut_rules = self._rules_for(data, information_set, cut_rules)
         rules = self._cut_rules(information_set, cut_rules)
 
         if windows is not None:
@@ -1248,7 +1250,7 @@ class BaseModel(ABC):
                     binary_masks=self._fixed_mask_digests(plan, windows, masks, horizons),
                     read_columns=() if plan is None else sorted(plan.queried),
                     frame_hashes=frame_hashes,
-                    training_cut=self._training_cut(rules, target, freq),
+                    training_cut=self._training_cut(rules, target, freq, test_end),
                     issue_days=weekdays,
                     vintages=vintages,
                     kernels=kernels,
@@ -1457,6 +1459,17 @@ class BaseModel(ABC):
                 )
         return ref
 
+    @staticmethod
+    def _rules_for(
+        data: pd.DataFrame, information_set: Optional["InformationSet"], cut_rules: Optional["InformationSet"]
+    ) -> Tuple[Optional["InformationSet"], Optional["InformationSet"]]:
+        """Both information sets told the periods the values of `data` came from (`InformationSet.with_periods_of`), which
+        `ModelPipeline` told them already for its runs: each stays the object it is then."""
+        told = None if information_set is None else information_set.with_periods_of(data)
+        if cut_rules is None or cut_rules is information_set:
+            return told, None if cut_rules is None else told
+        return told, cut_rules.with_periods_of(data)
+
     def _cut_rules(
         self, information_set: Optional["InformationSet"], cut_rules: Optional["InformationSet"]
     ) -> Optional["InformationSet"]:
@@ -1464,6 +1477,31 @@ class BaseModel(ABC):
         if information_set is not None and cut_rules is not None and cut_rules is not information_set:
             raise ValueError(f"{self.name}: pass information_set or cut_rules, not both")
         return information_set if information_set is not None else cut_rules
+
+    def _warn_about_step_filled(
+        self,
+        data: pd.DataFrame,
+        target: str,
+        freq: str,
+        information_set: Optional["InformationSet"],
+        cut_rules: Optional["InformationSet"],
+        stacklevel: int,
+        queried: Iterable[str] = (),
+    ) -> None:
+        """`_contract.warn_about_step_filled_realised` for the predictors used, the columns a predictor function read (`queried`), a
+        sequence model's series, and the target where `newest_target="published"` reads its rule: a realised column spread from
+        hours over quarter-hours that the information set wasn't told of."""
+        names = [*(self._used_predictors or ()), *sorted(queried)]
+        spec = history_spec_of(self, target)
+        if spec is not None:
+            names += [*spec.past, *spec.known_ahead]
+        if self.newest_target == "published":
+            names.append(target)
+        elif spec is not None:
+            names.append(f"{target}_d-1")  # its context ends at D-1, as its training targets do
+        _contract.warn_about_step_filled_realised(
+            data, freq, names, self._cut_rules(information_set, cut_rules), self.name, stacklevel=stacklevel
+        )
 
     @staticmethod
     def _check_issue_days(
@@ -1505,14 +1543,16 @@ class BaseModel(ABC):
         days = list(issue_days) if self.refit is None else self._anchor_days(issue_days)
         return NewestTargets(days, rules.newest_targets(target, freq, data.index, days, horizon, window))
 
-    def _training_cut(self, rules: Optional["InformationSet"], target: str, freq: str) -> Dict[str, Any]:
+    def _training_cut(
+        self, rules: Optional["InformationSet"], target: str, freq: str, test_end: Optional[str] = None
+    ) -> Dict[str, Any]:
         """What a manifest's `training_cut` says of this run: rows by date, with an `"expanding"` training window the frame's
         first local date its rows start on (`expanding_from`; read after `_load_periods`), with `refit` the rule and its epoch (and
         with `"auto"` each member's resolved rule, `refit_rules`), with the `"fit"` rule (`_mask_rule`: None, the default, or
         `"fit"`) and no `refit` that rule (`binary_mask`: with `refit` it is the refit's own, and `"first_day"`, the default up to
         2.3, is what results without it were written with, so neither is written), and with
         `newest_target="published"` what the newest target is read from. The information set isn't compared on resume, but these
-        decide numbers."""
+        decide numbers, and so do the periods up to `test_end` that such columns' values were spread from (`native_periods`)."""
         cut = dict(TRAINING_CUT_BY_DATE)
         if EXPANDING in self._members:
             # Where an expanding window's rows start: the frame's first local date, day id 0 (the data hash covers it too).
@@ -1534,6 +1574,10 @@ class BaseModel(ABC):
             # Where a sequence model's series are cut (`models._history`): every series' rule, the issue time and its zone decide
             # what each context holds, whatever the newest target.
             cut["history"] = self._history_rules_of(spec, rules, freq)
+        periods = {} if rules is None else self._deciding_periods(rules, spec, target, freq, test_end)
+        if periods:
+            # Written only then, so every other manifest is as it was.
+            cut["native_periods"] = periods
         if self.newest_target == "d-1":
             return cut
         rule = rules._resolve_for(target, _STEP_MINUTES[freq]).rule
@@ -1545,6 +1589,22 @@ class BaseModel(ABC):
             "issue_time": rules.issue_time,
             "issue_timezone": rules.issue_timezone,
         }
+
+    def _deciding_periods(
+        self, rules: "InformationSet", spec: Any, target: str, freq: str, test_end: Optional[str]
+    ) -> Dict[str, List[float]]:
+        """Column -> the lengths in minutes of the periods longer than a slot that its realised values were spread from
+        (`native_lengths`), of the columns whose availability decides the forecasts: a published target, a sequence model's
+        series, a `known_only` model's inputs that a longer period can make unknown."""
+        step = _STEP_MINUTES[freq]
+        names = [target] if self.newest_target == "published" else []
+        names += [] if spec is None else list(spec.names)
+        if self._known_only:
+            names += [
+                name for name in self._used_predictors if not _contract.known_whatever_the_period(name, rules, step)
+            ]
+        found = {name: native_lengths(rules._resolve_for(name, step), step, test_end) for name in dict.fromkeys(names)}
+        return {name: lengths for name, lengths in found.items() if lengths}
 
     @staticmethod
     def _history_rules_of(spec: Any, rules: "InformationSet", freq: str) -> Dict[str, Any]:
@@ -2008,6 +2068,7 @@ class BaseModel(ABC):
         contract once for all its models.
         """
         self._set_freq(freq)
+        information_set, cut_rules = self._rules_for(data, information_set, cut_rules)
         horizons = tuple(range(1, horizon + 1)) if horizons is None else tuple(horizons)
         self._availability_listing = []
         self._window_listings = {}
@@ -2072,6 +2133,7 @@ class BaseModel(ABC):
                 self.name,
                 stacklevel=stacklevel,
             )
+            self._warn_about_step_filled(data, target, freq, information_set, cut_rules, stacklevel, plan.queried)
             if kind == DAY:
                 self._check_day_level(data, freq, test_start, test_end, windows, weekdays, horizons, newest)
             if information_set is not None and availability == "raise":
@@ -2119,6 +2181,7 @@ class BaseModel(ABC):
             self.name,
             stacklevel=stacklevel,
         )
+        self._warn_about_step_filled(data, target, freq, information_set, cut_rules, stacklevel)
         if kind == DAY:
             self._check_day_level(data, freq, test_start, test_end, windows, weekdays, horizons, newest)
         found, by_window = self._judge_lists(
@@ -2427,7 +2490,7 @@ class BaseModel(ABC):
         self._used_predictors = list(dict.fromkeys([*self._used_predictors, *spec.past, *spec.known_ahead]))
         if information_set is None or availability == "none" or test_start is None or test_end is None:
             return
-        cuts = information_set.in_data_zone(data.index)
+        cuts = information_set.for_frame(data)
 
         def batches(start: str, end: str) -> List[Any]:
             days = [day for day in _test_days(start, end) if weekdays is None or day.weekday() in weekdays]
@@ -2834,6 +2897,7 @@ class BaseModel(ABC):
         if self._ctx_fn is None:
             return None
         self._set_freq(freq)
+        information_set, cut_rules = self._rules_for(data, information_set, cut_rules)
         if windows is not None:
             calendar_days = [datetime.date.fromisoformat(day) for day in windows.calendar_days()]
             days = listed_days(calendar_days, weekdays)
@@ -2910,7 +2974,9 @@ class BaseModel(ABC):
             problems.append("horizons")
         if plan.freq != freq:
             problems.append("freq")
-        if information_set is not None and plan.information_set is not information_set:
+        if information_set is not None and not (
+            plan.information_set is not None and plan.information_set._is_told_as(information_set)
+        ):
             problems.append("information set")
         if information_set is not None and plan.availability != availability:
             problems.append("availability level")

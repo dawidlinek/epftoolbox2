@@ -256,7 +256,7 @@ def history_table(
     if info is None:
         return pd.DataFrame([blank(name, "no issue time") for name in spec.names], columns=SERIES_COLUMNS)
     step = _STEP_MINUTES[freq]
-    ruleless = {name for name in spec.names if info.in_data_zone(data.index)._resolve_for(name, step).rule is None}
+    ruleless = {name for name in spec.names if info.for_frame(data)._resolve_for(name, step).rule is None}
     if spec.target in ruleless:
         rows = [
             blank(name, "no rule" if name in ruleless else "not cut (the target has no rule)") for name in spec.names

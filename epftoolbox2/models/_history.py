@@ -401,7 +401,7 @@ def history_batches(
         column = frame[name]
         if not pd.api.types.is_numeric_dtype(column) or pd.api.types.is_bool_dtype(column):
             raise ValueError(f"{name!r} isn't numeric, and a series is: convert it to float")
-    rules = information_set.in_data_zone(frame.index)
+    rules = information_set.for_frame(frame)
     minutes = _STEP_MINUTES[freq]
     resolved = {name: rules._resolve_for(name, minutes) for name in spec.names}
     for name, col in resolved.items():
