@@ -364,38 +364,87 @@ class TestCsvExporter:
             CsvExporter(path).export(report)
             assert not os.path.exists(path)
 
-    def test_mismatched_rows_across_models(self):
-        """Models with different forecast points should merge correctly."""
-        results = {
+    @staticmethod
+    def _full_and_partial():
+        """Two models: "Full" holds three keys, "Partial" two of them, as a benchmark that skips a key does. Actuals are
+        floats, as a results file's are."""
+        return {
             "Full": _make_results(
                 "Full",
                 predictions=[10, 20, 30],
-                actuals=[12, 18, 33],
+                actuals=[12.0, 18.0, 33.0],
                 hours=[0, 1, 0],
                 horizons=[1, 1, 2],
                 target_dates=["2024-01-01", "2024-01-01", "2024-01-02"],
+                day_in_test=[0, 0, 1],
             ),
             "Partial": _make_results(
                 "Partial",
                 predictions=[11, 19],
-                actuals=[12, 18],
+                actuals=[12.0, 18.0],
                 hours=[0, 1],
                 horizons=[1, 1],
                 target_dates=["2024-01-01", "2024-01-01"],
             ),
         }
-        report = EvaluationReport(results, [MAEEvaluator()])
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = os.path.join(tmpdir, "out.csv")
-            CsvExporter(path).export(report)
-            df = pd.read_csv(path)
 
-            assert len(df) == 3
-            assert "Full_prediction" in df.columns
-            assert "Partial_prediction" in df.columns
-            # Partial model should have NaN for the missing row
-            partial_h2 = df[df["horizon"] == 2]["Partial_prediction"]
-            assert partial_h2.isna().all()
+    @pytest.mark.parametrize("order", [("Full", "Partial"), ("Partial", "Full")], ids=["full_first", "partial_first"])
+    def test_mismatched_rows_across_models(self, tmp_path, order):
+        """Models with different forecast points merge on the keys, and every row has the actual and day in test of a model
+        holding its key, whichever model is listed first: the file is the same but for the order of the models' columns."""
+        results = self._full_and_partial()
+        files = {}
+        for names in (order, order[::-1]):
+            report = EvaluationReport({name: results[name] for name in names}, [MAEEvaluator()])
+            CsvExporter(tmp_path / f"{names[0]}.csv").export(report)
+            files[names] = pd.read_csv(tmp_path / f"{names[0]}.csv")
+        df = files[order]
+
+        assert len(df) == 3
+        assert "Full_prediction" in df.columns
+        assert "Partial_prediction" in df.columns
+        # Partial model should have NaN for the missing row
+        partial_h2 = df[df["horizon"] == 2]["Partial_prediction"]
+        assert partial_h2.isna().all()
+        # ... and the row keeps Full's actual and day in test (the file had none with Partial listed first)
+        assert df["actual"].tolist() == [12, 18, 33] and df["day_in_test"].tolist() == [0, 0, 1]
+        assert df["day_in_test"].dtype == np.int64
+        for name in order:
+            np.testing.assert_array_equal(df[f"{name}_error"], df[f"{name}_prediction"] - df["actual"])
+        pd.testing.assert_frame_equal(df, files[order[::-1]][df.columns])
+
+    def test_models_that_disagree_on_an_actual_raise(self, tmp_path):
+        """Two models holding a key with different actuals were scored against different targets: the one `actual` column
+        can't hold both, so the export raises, naming the key and both values. Round-off (a sum taken in another order, a
+        file written by another tool) is no disagreement: the first model's value is written."""
+        results = self._full_and_partial()
+        results["Partial"][1]["actual"] = 18.5
+        with pytest.raises(
+            ValueError, match=r"'Partial' and a model listed before it disagree on the `actual` of 1 .*18.5"
+        ):
+            CsvExporter(tmp_path / "out.csv").export(EvaluationReport(results, [MAEEvaluator()]))
+        assert not (tmp_path / "out.csv").exists()
+        results["Partial"][1]["actual"] = 18.0 * (1 + 1e-12)
+        CsvExporter(tmp_path / "out.csv").export(EvaluationReport(results, [MAEEvaluator()]))
+        assert pd.read_csv(tmp_path / "out.csv")["actual"].tolist() == [12.0, 18.0, 33.0]
+
+    @pytest.mark.parametrize("missing", [None, float("nan")], ids=["null", "nan"])
+    @pytest.mark.parametrize("without", ["Full", "Partial"])
+    def test_an_actual_one_model_lacks_is_another_s(self, tmp_path, without, missing):
+        """A model run before a target was published holds the key without its actual: no disagreement with one run after,
+        whichever is listed first. The file has the known actual, and that model's error stays empty, as its report scores
+        it. An actual no model knows stays empty."""
+        results = self._full_and_partial()
+        results[without][1]["actual"] = missing
+        CsvExporter(tmp_path / "out.csv").export(EvaluationReport(results, [MAEEvaluator()]))
+        df = pd.read_csv(tmp_path / "out.csv")
+        assert df["actual"].tolist() == [12.0, 18.0, 33.0]
+        assert df[f"{without}_error"].isna().tolist()[1]
+        assert df["Partial_error" if without == "Full" else "Full_error"].notna().tolist()[1]
+        for name in results:
+            results[name][1]["actual"] = missing
+        CsvExporter(tmp_path / "out.csv").export(EvaluationReport(results, [MAEEvaluator()]))
+        assert pd.read_csv(tmp_path / "out.csv")["actual"].isna().tolist() == [False, True, False]
 
     def test_extra_columns(self):
         results = {
