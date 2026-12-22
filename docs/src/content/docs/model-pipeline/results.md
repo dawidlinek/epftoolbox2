@@ -322,6 +322,24 @@ A [predictor function of `ctx`](/epftoolbox2/model-pipeline/predictor-functions/
 
 Workers write records as their tasks finish, so the order of the lines in a results file varies with the number of processes, scheduling and resuming. The report does not depend on it: each model's forecasts are evaluated in the order of their forecast key (`run_date`, `target_date`, `horizon`, `hour`), so the same results give the same metrics bit for bit (floating-point sums depend on the order of their terms). `iter_details()` lists a model's rows in that order, and `predictions()` is sorted by model, horizon, hour, then run date.
 
+## Exporters that failed
+
+`report.export_errors` lists the exporters of the pipeline that failed on this report, as (exporter, exception), such as
+`("ExcelExporter('results.xlsx')", PermissionError(...))` for a workbook that is open in Excel. `run()` and `report()` run the others,
+warn once and return the report, so no forecast is lost: close the file and export again. Until then, a file already at that path is an
+earlier run's. The evaluators run as an exporter asks for its tables, so an evaluator that refuses them (a source column that doesn't fit
+the results, say) fails the export too, and raises again from `report.summary()`.
+
+A script that must stop when a table wasn't written checks the list itself: `run()` returns normally, and only the `epf` commands
+exit with code 1.
+
+```python
+report = pipeline.run(data, test_start="2024-02-01", test_end="2024-03-01")
+if report.export_errors:
+    for exporter in pipeline.exporters:
+        exporter.export(report)
+```
+
 ## Reports from saved results
 
 `ModelPipeline.report(save_dir, test_start=..., test_end=..., horizon=..., freq=...)` builds a report from the per-model JSONL files a previous run wrote to `save_dir` and runs the evaluators and exporters. Given neither `horizon` nor `horizons`, it plans what the manifests record (7 when there is no manifest), and raises if the models were run with different horizons. It reads only the records of the horizons it plans, so `horizon=3` of a horizon-7 run is horizons 1 to 3 alone, and `horizons=[3]` of a `[1, 3, 7]` run is horizon 3 (see [Some horizons only](/epftoolbox2/model-pipeline/time-and-calendars/#some-horizons-only)). Given no `issue_days`, it plans the weekdays the manifests record, and raises if the models were run on different ones; told `issue_days=[...]`, it reads only the records issued on those weekdays, so `report(issue_days=["friday"])` of a run of every day is its Fridays (see [Some weekdays only](/epftoolbox2/model-pipeline/time-and-calendars/#some-weekdays-only)). Given no `freq`, it reads the one the manifests record (without a manifest, the one the records carry, and records of several raise; `"1h"` if they carry none); models run at different frequencies raise `ValueError`, and so does a `freq` the manifests contradict, which would plan another number of periods a day than the runs did. `Workflow.report()` / `epf report` use it to merge the results of a SLURM array (see [Workflow](/epftoolbox2/workflow/overview/#slurm-arrays-one-model-or-a-block-per-task)).

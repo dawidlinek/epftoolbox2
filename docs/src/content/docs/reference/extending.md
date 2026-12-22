@@ -459,6 +459,9 @@ class JsonExporter(Exporter):
             json.dump(data, f, indent=2)
 ```
 
+An exception your exporter raises doesn't stop the run: the other exporters run, and it goes into the run's warning, with the
+exporter's `path` if it has one, and into `report.export_errors`.
+
 ---
 
 ## Using Custom Components

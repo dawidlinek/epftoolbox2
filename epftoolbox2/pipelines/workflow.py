@@ -406,7 +406,7 @@ class Workflow:
         # A ResidualModel's base="name" and results format, over every model of the pipeline, before the data is fetched: an
         # array task's slice may hold the base alone.
         (self._build_model_pipeline(all_models=True) if array_task else mp)._check_residual_models(
-            self.model_save_format
+            self.model_save_format, save_dir
         )
         if array_task:
             # Better now than when `epf report` runs, after every task has.

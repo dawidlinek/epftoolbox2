@@ -64,6 +64,7 @@ from ...results.ref import ModelResultRef
 from ...results.store import StoreWriter
 from .._calendar import resolve_horizons
 from .._engine import _BASE_READERS, _Bar, _close, _close_writer, _release, engine_chunks, engine_limits, mask_readers
+from .._parent_watch import end_with_parent
 from .._worker import (
     pool_context,
     pool_start_note,
@@ -541,6 +542,7 @@ def _stack_init(hour_arrays: Dict, models: Sequence[tuple]) -> None:
     from ..torch_model import THREADS_PER_FIT
     from .runtime import pin_torch_threads
 
+    end_with_parent()
     pin_torch_threads(THREADS_PER_FIT, forked=not _POOLS_SPAWN)
     _limit_native_threads()
     pin_torch_threads(THREADS_PER_FIT, forked=not _POOLS_SPAWN)

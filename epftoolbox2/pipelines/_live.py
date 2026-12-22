@@ -62,6 +62,7 @@ from ..models._engine import ENGINE_OFF
 from ..models._fits import FIT_MISSING, SKIP_NO_STORED_FIT, serve, stores_fits
 from ..models._worker import pool_native_threads
 from ..models.base import empty_runs_kept
+from ..results._manifest_file import read_manifest
 from ..results.checks import check_records, planned_periods
 from ..results.forecast_result import (
     BUSY,
@@ -555,6 +556,7 @@ def serve_models(
         sub = ModelPipeline(information_set=pipeline.information_set, engine=pipeline._engine)
         sub._availability = pipeline._availability
         sub._bases_from_the_whole_list = True  # a ResidualModel's named base is bound already, to the pipeline's model
+        sub._scratch_save_dir = True  # below: any name of a forecast without save_dir will do
         for model in run_models:
             sub.add_model(model)
         with tempfile.TemporaryDirectory(prefix="epf-forecast-") as scratch, empty_runs_kept():
@@ -572,7 +574,7 @@ def serve_models(
                 path = sub.results_path(scratch, model)
                 lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
                 records[model.name] = [json.loads(line) for line in lines if line.strip()]
-                manifest = json.loads(manifest_path(path).read_text(encoding="utf-8"))
+                manifest = read_manifest(manifest_path(path))
                 manifests[model.name] = Manifest.from_dict(manifest)
                 lists[model.name] = _run_lists(manifest)
                 made[model.name] = {"source": "run", "reason": stores_fits(model)}
@@ -905,7 +907,7 @@ def forecast(
         )
     if wait_for is not None and wait_for != "rules" and not isinstance(wait_for, Mapping):
         raise ValueError(f"wait_for is a mapping of column -> give-up time ('HH:MM'), or 'rules', got {wait_for!r}")
-    pipeline._check_model_names()
+    pipeline._check_model_names(save_dir)
     pipeline._check_availability()
     names = [model.name for model in pipeline.models] + [ensemble.name for ensemble in pipeline.ensembles]
     for ensemble in pipeline.ensembles:

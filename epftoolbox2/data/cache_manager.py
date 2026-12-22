@@ -18,18 +18,18 @@ half-written file.
 import hashlib
 import json
 import os
-import uuid
 from collections import Counter
 import contextvars
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 from filelock import FileLock, SoftFileLock, Timeout
 
 from epftoolbox2._clock import settled_now
+from epftoolbox2._files import atomic_write
 from epftoolbox2.data.sources._http import SourceTimeout, time_left
 from epftoolbox2.logging import get_logger
 
@@ -85,19 +85,6 @@ def unsettled_boundary(period: pd.Timedelta = UNSETTLED_PERIOD, timezone: Option
     days, remainder = divmod(period, pd.Timedelta(days=1))
     local_midnight = now.tz_convert(timezone).floor("D")
     return (local_midnight - pd.DateOffset(days=int(days)) - remainder).tz_convert("UTC")
-
-
-def atomic_write(path: Path, write: Callable[[Path], None]) -> None:
-    """Call ``write(tmp_path)`` and rename the result onto ``path``; readers see the old or the new file, never a
-    partial one. The temporary file is removed if ``write`` fails."""
-    path = Path(path)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        write(tmp)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
 
 
 @contextmanager

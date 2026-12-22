@@ -823,7 +823,9 @@ def read_provenance(stored: Union[str, "os.PathLike", Mapping[str, Any]]) -> Opt
         path = Path(stored)
         if not path.is_file():
             return None
-        stored = json.loads(path.read_text())
+        from ..results._manifest_file import read_manifest  # `results` imports this module
+
+        stored = read_manifest(path)
     base = stored.get("residual_base")  # a ResidualModel's carded base
     # Any model's: the search that chose it or a model inside it, and the releases and commits of results made with more than one.
     others = {name: stored[name] for name in ("search", "nested_search", "version_history") if stored.get(name)}

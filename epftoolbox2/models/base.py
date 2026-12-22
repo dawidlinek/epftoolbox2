@@ -299,6 +299,24 @@ def _usable_cpu_count() -> int:
     return os.cpu_count() or 1
 
 
+def count_from_env(name: str) -> Optional[int]:
+    """The whole number of at least 1 the environment variable `name` holds (`MAX_PROCESSES`, `THREADS_PER_PROCESS`), None when it
+    is unset or empty."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        count = int(raw)
+    except ValueError:
+        count = 0
+    if count < 1:
+        raise ValueError(
+            f"The environment variable {name} must be a whole number of at least 1, got {raw!r} (a Workflow sets it from "
+            f"environment.{name.lower()}, `epf run` from its flags). Unset it for the default."
+        )
+    return count
+
+
 class _Sink(Protocol):
     """Where a run's records go as its jobs come back (`BaseModel._collect`): a `ResultStore`, or `_MemorySink`."""
 
@@ -2068,6 +2086,7 @@ class BaseModel(ABC):
         contract once for all its models.
         """
         self._set_freq(freq)
+        _contract.check_has_rows(data)
         information_set, cut_rules = self._rules_for(data, information_set, cut_rules)
         horizons = tuple(range(1, horizon + 1)) if horizons is None else tuple(horizons)
         self._availability_listing = []
@@ -3334,9 +3353,8 @@ class BaseModel(ABC):
         Defaults: one task thread per process and one process per usable CPU. Threads in one process share its GIL
         (on, unless a free-threaded build runs with PYTHON_GIL=0), so they are slower than as many processes.
         """
-        threads = int(os.environ.get("THREADS_PER_PROCESS", "1"))
-        processes = int(os.environ.get("MAX_PROCESSES", max(1, _usable_cpu_count() // threads)))
-        return threads, processes
+        threads = count_from_env("THREADS_PER_PROCESS") or 1
+        return threads, count_from_env("MAX_PROCESSES") or max(1, _usable_cpu_count() // threads)
 
     def _cleanup(self) -> None:
         self._release()

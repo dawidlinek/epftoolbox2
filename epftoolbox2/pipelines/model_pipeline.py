@@ -14,6 +14,7 @@ import pandas as pd
 
 from .._clock import current_clock, one_now
 from .._date_utils import resolve_date, resolve_span
+from .._files import atomic_write
 from ..information_set import DATA_ZONE, InformationSet, InformationSetError, check_level
 from ..models._calendar import (
     DAILY,
@@ -64,6 +65,7 @@ from ..evaluators.base import Evaluator
 from ..evaluators.dm import DMEvaluator
 from ..evaluators.economic import EconomicEvaluator
 from ..exporters.base import Exporter
+from ..results._manifest_file import read_manifest
 from ..results.availability import read_listing, warn_about
 from ..results.checks import ForecastChecks
 from ..results.manifest import (
@@ -99,6 +101,7 @@ from ..results.store import (
     ResultsFormatError,
     check_no_other_format,
     check_save_format,
+    outside_stacklevel,
     read_records,
 )
 from ..results.windows import SKIP_TARGET_IN_TEST, TEST, RunWindows, check_validation_every, period_ends, to_period
@@ -145,6 +148,13 @@ def check_zone_case(save_dir: Union[str, Path], zones: Sequence[str]) -> None:
         )
 
 
+def _names_a_file(name: str) -> bool:
+    """Whether `<name>.jsonl` is one file of a save_dir: no path separator (of any platform: a save_dir may move), and not `..`,
+    `.`, nothing or, on Windows, a drive, whose results or stored fits would land outside the folder meant for them."""
+    stem = name.lower().replace(" ", "_")
+    return not re.search(r"[/\\]", stem) and stem not in ("", ".", "..") and Path(stem).name == stem
+
+
 def write_zone_index(save_dir: Union[str, Path], zones: Sequence[str]) -> None:
     """Record `zones` in `save_dir`'s zone index, after those it holds: a later run over fewer keeps the others. A zone that
     differs from an indexed one only in case raises (`check_zone_case`)."""
@@ -156,7 +166,7 @@ def write_zone_index(save_dir: Union[str, Path], zones: Sequence[str]) -> None:
         "zones": merged,
         "about": "epftoolbox2: a run over zones, one folder per zone (ModelPipeline.run(data={zone: frame}))",
     }
-    (root / ZONE_INDEX).write_text(json.dumps(text, indent=1) + "\n")
+    atomic_write(root / ZONE_INDEX, lambda tmp: tmp.write_text(json.dumps(text, indent=1) + "\n"))
 
 
 @contextmanager
@@ -325,7 +335,7 @@ def _forecasts_of(ref: ModelResultRef, made: Optional[Mapping[str, Any]]) -> Opt
     reads), else `made` (what `run` was told); None if neither says."""
     path = None if ref.path is None else manifest_path(ref.path)
     if path is not None and path.exists():
-        stored = json.loads(path.read_text())
+        stored = read_manifest(path)
         horizon = stored.get("horizon")
         return {
             "target": stored.get("target"),
@@ -437,6 +447,30 @@ def _carded(models: Sequence[Any]) -> List[Any]:
     return [model.model if isinstance(model, PooledModel) else model for model in models]
 
 
+def _export(exporters: List[Exporter], report: EvaluationReport) -> None:
+    """Run every exporter on `report`. One that fails (its workbook is open in Excel, the disk is full, an evaluator refuses the
+    table it asks for) stops neither the others nor the caller, whose forecasts may be in memory alone: it goes into
+    `report.export_errors`, and one warning names them all."""
+    errors: List[Tuple[str, Exception]] = []
+    for exporter in exporters:
+        try:
+            exporter.export(report)
+        except Exception as exc:
+            path = getattr(exporter, "path", None)
+            name = type(exporter).__name__ if path is None else f"{type(exporter).__name__}({str(path)!r})"
+            errors.append((name, exc))
+    if errors:
+        report.export_errors.extend(errors)
+        failed = "; ".join(f"{name}: {type(exc).__name__}: {exc}" for name, exc in errors)
+        warnings.warn(
+            f"{len(errors)} of {len(exporters)} exporter(s) failed: {failed}. A file already at such a path is an "
+            "earlier run's, or incomplete. The forecasts are made, the other exporters ran, and the report is returned: once the cause "
+            "is gone, export again with exporter.export(report).",
+            UserWarning,
+            stacklevel=outside_stacklevel(),
+        )
+
+
 class ModelPipeline:
     """Runs models over a test period, computes ensembles of them, then runs evaluators and exporters.
 
@@ -528,7 +562,7 @@ class ModelPipeline:
             return False
         path = manifest_path(self.results_path(save_dir, model))
         try:
-            recorded = json.loads(path.read_text())
+            recorded = read_manifest(path)
         except (OSError, ValueError):
             return False  # no manifest, or one the resume itself will report
         if not isinstance(recorded, dict) or recorded.get("fit_path") is not None:
@@ -616,7 +650,8 @@ class ModelPipeline:
         validation_every: int = 1,
     ) -> EvaluationReport:
         """Run every model, compute the ensembles from what they stored, then (unless `forecast_only`) run the evaluators
-        and exporters.
+        and exporters. An exporter that fails doesn't stop the run: the others still export, one warning names each that failed
+        and why, and the report is returned, with the failures in `report.export_errors`.
 
         `horizon=H` forecasts every horizon from 1 to H (7 if neither is given), `horizons` only the ones it lists, such as
         `[1, 3, 7]` or `range(3, 10)`; passing both raises. Each forecast is what a run with `horizon=max(horizons)` gives it, and
@@ -715,7 +750,7 @@ class ModelPipeline:
             )
         horizon, horizons = resolve_horizons(horizon, horizons, 7)
         weekdays = resolve_issue_days(issue_days)
-        self._check_model_names()
+        self._check_model_names(save_dir)
         # Every model's extra, runtime packages and weights before anything else, so a missing one fails in seconds and names
         # every other problem with it (`models._cards.preflight`); a core model costs a lookup.
         preflight(self.models)
@@ -883,8 +918,7 @@ class ModelPipeline:
         report = EvaluationReport(refs, evaluators, source_data=data, choices=choices)
 
         if not forecast_only:
-            for exporter in self.exporters:
-                exporter.export(report)
+            _export(self.exporters, report)
 
         return report
 
@@ -951,7 +985,7 @@ class ModelPipeline:
         zones = self._check_zones(frames)
         horizon, horizons = resolve_horizons(horizon, horizons, 7)
         weekdays = resolve_issue_days(issue_days)
-        self._check_model_names()
+        self._check_model_names(save_dir)
         preflight(_carded(self.models))  # as in a run of one frame: every model's extra and weights first
         self._check_availability()
         self._check_evaluators_for(freq)
@@ -1394,7 +1428,8 @@ class ModelPipeline:
         horizons: Optional[Sequence[int]] = None,
         issue_days: Optional[Sequence[str]] = None,
     ) -> EvaluationReport:
-        """Build one report from the per-model JSONL files in `save_dir`, then run evaluators and exporters.
+        """Build one report from the per-model JSONL files in `save_dir`, then run evaluators and exporters (a failing exporter
+        is a warning and an entry of `report.export_errors`, as in `run`).
 
         This is the merge step after runs that each wrote some models' results (e.g. a SLURM array with
         `Workflow(model_index=...)`). The test period and horizon (or `horizons`, as in `run`) must be those of the runs;
@@ -1471,7 +1506,7 @@ class ModelPipeline:
         if isinstance(data, Mapping):
             raise ValueError(f"report(data={{zone: frame}}) is for a save_dir of zone folders, and {save_dir} has none")
         told_weekdays = resolve_issue_days(issue_days)
-        self._check_model_names()
+        self._check_model_names(save_dir)
         if not forecast_only:
             self._check_benchmarks()
         self._check_ensembles(save_dir)
@@ -1628,8 +1663,7 @@ class ModelPipeline:
         report = EvaluationReport(refs, [] if forecast_only else self.evaluators, source_data=data, choices=choices)
         warn_about_thin(rows_of_refs(refs), stacklevel=2)  # on the whole file: a report holds one window
         if not forecast_only:
-            for exporter in self.exporters:
-                exporter.export(report)
+            _export(self.exporters, report)
         return report
 
     def _report_zones(self, save_dir: Union[str, Path], zones: List[str], data: Any = None, **told: Any) -> PanelReport:
@@ -1690,7 +1724,7 @@ class ModelPipeline:
                 path = manifest_path(self.results_path(root / zone, model))
                 if path.exists():
                     try:
-                        found += (json.loads(path.read_text()).get("pooled") or {}).get("zones") or []
+                        found += (read_manifest(path).get("pooled") or {}).get("zones") or []
                     except (OSError, ValueError, AttributeError):
                         continue
         return list(dict.fromkeys(found))
@@ -1701,7 +1735,7 @@ class ModelPipeline:
             path = manifest_path(self.results_path(folder, model))
             if path.exists():
                 try:
-                    return json.loads(path.read_text()).get("target")
+                    return read_manifest(path).get("target")
                 except (OSError, ValueError):
                     continue
         return None
@@ -1741,7 +1775,7 @@ class ModelPipeline:
         forecast_only: bool,
     ) -> None:
         """What `run` would refuse about the ensembles, for an array task, which runs some models and leaves them to the report."""
-        self._check_model_names()
+        self._check_model_names(save_dir)
         windows, _, _ = self._resolve_windows(validation, test, test_start, test_end, forecast_only)
         self._check_ensembles(save_dir)
         self._refuse_top_without_validation(self.ensembles, windows)
@@ -1942,7 +1976,7 @@ class ModelPipeline:
                 "folder."
             )
         self._check_ensembles(None)
-        self._check_model_names()  # every base="name" resolved on the whole list, as a run resolves it
+        self._check_model_names(save_dir)  # every base="name" resolved on the whole list, as a run resolves it
         members = {member for ensemble in tops for member in ensemble.members}
         chosen_from = [model for model in self.models if model.name in members]
         manifests = self._refuse_other_models(chosen_from, save_dir)
@@ -1999,7 +2033,7 @@ class ModelPipeline:
             path = manifest_path(self.results_path(save_dir, model))
             if not path.exists():
                 continue
-            manifests[model.name] = json.loads(path.read_text())
+            manifests[model.name] = read_manifest(path)
             compared = model_differences(model, manifests[model.name], self.information_set)
             if compared.differences:
                 differences[model.name] = compared.differences
@@ -2425,7 +2459,7 @@ class ModelPipeline:
         store = LiveStore(save_dir)
         if not store.is_live():
             raise LiveDirectoryError(f"{save_dir} is no live directory (no {LIVE_FILE}): nothing there to monitor")
-        self._check_model_names()
+        self._check_model_names(save_dir)
         found, missing = [], []
         for part in [*self.models, *self.ensembles]:
             stem = part.name.lower().replace(" ", "_")
@@ -2606,7 +2640,7 @@ class ModelPipeline:
         if not isinstance(data, pd.DataFrame):
             raise TypeError(f"refit takes the data as a DataFrame, got {type(data).__name__}")
         selected = self._select_models(models)
-        self._check_model_names()
+        self._check_model_names(save_dir)
         self._check_availability()
         _, horizons = resolve_horizons(horizon, horizons, 7)
         info = self._information_set_for(data)
@@ -2700,7 +2734,11 @@ class ModelPipeline:
         Without `save_format`, the one that exists, JSONL if neither does; both raise `ResultsFormatError`, as a model's
         results are in one format (a convert that stopped midway leaves both, and `epf results convert` again finishes it).
         An ensemble's are always JSONL."""
-        stem = Path(save_dir) / model.name.lower().replace(" ", "_")
+        name = model.name.lower().replace(" ", "_")
+        if not _names_a_file(name):
+            # `_check_model_names` refuses it, except where save_dir is a live call's scratch folder: it must stay inside.
+            name = "%" + name.replace("/", "%2f").replace("\\", "%5c").replace(":", "%3a")
+        stem = Path(save_dir) / name
         if save_format is not None:
             return stem.with_name(stem.name + SAVE_FORMATS[check_save_format(save_format)])
         jsonl, parquet = (
@@ -2745,12 +2783,12 @@ class ModelPipeline:
                     + str([m.name for m in self.models])
                 )
 
-    def _check_residual_models(self, save_format: str) -> None:
+    def _check_residual_models(self, save_format: str, save_dir: Union[str, Path, None] = None) -> None:
         """What a run refuses of its `ResidualModel`s before anything else, the data pipeline of a `Workflow` included: each
         `base="name"` (`_check_model_names`, which resolves them) and results in another format than JSONL, whose schema has no
         column for `base_prediction`. For every model of the list, so a Workflow array task refuses even where its own slice
-        holds the base alone."""
-        self._check_model_names()
+        holds the base alone. The names are checked for the files of `save_dir`, if given."""
+        self._check_model_names(save_dir)
         residual = [m.name for m in self.models if isinstance(m, ResidualModel)]
         if residual and save_format != "jsonl":
             raise ValueError(
@@ -2758,11 +2796,19 @@ class ModelPipeline:
                 "schema has no column for: run with save_format='jsonl' (model_pipeline.save_format in a Workflow)"
             )
 
-    def _check_model_names(self) -> None:
+    def _check_model_names(self, save_dir: Union[str, Path, None] = None) -> None:
         """Every model's and ensemble's name, and the file of each `ResidualModel`'s base, once; and each `base="name"` resolved
-        (`_resolve_bases`)."""
+        (`_resolve_bases`). With a `save_dir` the names also name files of it, so one that is a path (`"../x"`) raises; without
+        one any name goes, and so it does in a live call's scratch folder (`_scratch_save_dir`), which the user never named."""
         named = [*self.models, *self.ensembles]
         names = [m.name for m in named]
+        if save_dir and not getattr(self, "_scratch_save_dir", False):
+            bad = [name for name in names if not _names_a_file(name)]
+            if bad:
+                raise ValueError(
+                    "Model and ensemble names name the results files of save_dir, so they hold no '/' or '\\' and are no '.' or "
+                    f"'..': {bad} would be written outside it or in a folder of their own. Rename them, or run without save_dir."
+                )
         stems = [self.results_path("", m, "jsonl").name for m in named]
         stems += [
             ResidualModel.base_path(self.results_path("", m, "jsonl")).name

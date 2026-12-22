@@ -135,6 +135,7 @@ from ..models._calendar import issue_day_names, mask_members, resolve_issue_days
 from ..models._cards import manifest_fields, version_text, window_starts
 from ..models._nested import nested_models
 from ..logging import get_logger
+from ._manifest_file import read_manifest, write_manifest
 from .availability import LISTING_TIMES, merge_listings
 from .store import MODE_LIVE, RECORD_SCHEMA, LiveDirectoryError, outside_stacklevel
 from .vintages import merge_vintages
@@ -647,8 +648,7 @@ class Manifest:
         return cls(**data)
 
     def write(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.to_dict(), indent=2, default=str, sort_keys=False) + "\n")
+        write_manifest(path, self.to_dict())
 
 
 def hash_columns(data: pd.DataFrame, columns: Sequence[str]) -> str:
@@ -993,7 +993,7 @@ def horizons_of(manifest: Mapping[str, Any]) -> Optional[Tuple[int, ...]]:
 def read_horizons(path: Union[str, Path]) -> Optional[Tuple[int, ...]]:
     """The horizons the run of a manifest file planned (`horizons_of`), or None without a manifest or a horizon in it."""
     path = Path(path)
-    return horizons_of(json.loads(path.read_text())) if path.exists() else None
+    return horizons_of(read_manifest(path)) if path.exists() else None
 
 
 def issue_days_of(manifest: Mapping[str, Any]) -> Optional[Tuple[int, ...]]:
@@ -1004,13 +1004,13 @@ def issue_days_of(manifest: Mapping[str, Any]) -> Optional[Tuple[int, ...]]:
 def read_issue_days(path: Union[str, Path]) -> Optional[Tuple[int, ...]]:
     """`issue_days_of` the manifest at `path`; None (every day) without one."""
     path = Path(path)
-    return issue_days_of(json.loads(path.read_text())) if path.exists() else None
+    return issue_days_of(read_manifest(path)) if path.exists() else None
 
 
 def read_freq(path: Union[str, Path]) -> Optional[str]:
     """The `freq` a manifest's run forecast at, or None without a manifest or a freq in it."""
     path = Path(path)
-    return json.loads(path.read_text()).get("freq") if path.exists() else None
+    return read_manifest(path).get("freq") if path.exists() else None
 
 
 def manifest_path(results_path: Path) -> Path:
@@ -1022,7 +1022,7 @@ def manifest_path(results_path: Path) -> Path:
 def is_ensemble_manifest(path: Union[str, Path]) -> bool:
     """Whether the manifest at `path` exists and is an ensemble's."""
     path = Path(path)
-    return path.exists() and json.loads(path.read_text()).get("kind") == ENSEMBLE_KIND
+    return path.exists() and read_manifest(path).get("kind") == ENSEMBLE_KIND
 
 
 def configuration_digest(manifest: Dict[str, Any]) -> str:
@@ -1044,7 +1044,7 @@ def manifest_digest(manifest: Dict[str, Any]) -> str:
 
 
 def _read_manifest_of_a_model(path: Path, model_name: str) -> Manifest:
-    data = json.loads(path.read_text())
+    data = read_manifest(path)
     if data.get("kind") == ENSEMBLE_KIND:
         raise ManifestMismatchError(
             f"{model_name}: {path.name} is an ensemble's, so a model of this name can't resume there. Rename one of them, "
@@ -1059,7 +1059,7 @@ def read_matching_lists(path: Union[str, Path]) -> Optional[Dict[str, int]]:
     path = Path(path)
     if not path.exists():
         return None
-    entries = json.loads(path.read_text()).get("predictor_lists") or []
+    entries = read_manifest(path).get("predictor_lists") or []
     return {e["hash"]: e["n_predictors"] for e in entries if e.get("train_on") == "matching"} or None
 
 
@@ -1153,7 +1153,7 @@ def read_skipped(
     path = Path(path)
     if not path.exists():
         return {}
-    stored = json.loads(path.read_text())
+    stored = read_manifest(path)
     if period is not None and (stored.get("test_start"), stored.get("test_end")) != tuple(period):
         return {}
     if horizons is not None and horizons_of(stored) != tuple(horizons):
@@ -1167,7 +1167,7 @@ def rows_unverified(path: Union[str, Path]) -> bool:
     """Whether the results of the manifest at `path` may hold records written before training rows were chosen by date: no
     manifest, one older than `training_cut`, or one that says so (see the module docstring)."""
     path = Path(path)
-    return not path.exists() or not _rows_by_date(json.loads(path.read_text()).get("training_cut"))
+    return not path.exists() or not _rows_by_date(read_manifest(path).get("training_cut"))
 
 
 def read_zone(path: Union[str, Path]) -> Optional[str]:
@@ -1179,7 +1179,7 @@ def read_zone(path: Union[str, Path]) -> Optional[str]:
     path = Path(path)
     if not path.exists():
         return None
-    zone = json.loads(path.read_text()).get("data_timezone")
+    zone = read_manifest(path).get("data_timezone")
     if zone in (None, "None"):
         return None
     try:
@@ -1198,7 +1198,7 @@ def read_windows(path: Union[str, Path]) -> Optional[RunWindows]:
     path = path if path.name.endswith(".manifest.json") else manifest_path(path)
     if not path.exists():
         return None
-    windows = json.loads(path.read_text()).get("windows")
+    windows = read_manifest(path).get("windows")
     return None if windows is None else RunWindows.from_dict(windows)
 
 
@@ -1393,7 +1393,7 @@ def check_and_write_live(
 def is_live_manifest(path: Union[str, Path]) -> bool:
     """Whether the manifest at `path` exists and is a live directory's (`mode` "live")."""
     path = Path(path)
-    return path.exists() and json.loads(path.read_text()).get("mode") == MODE_LIVE
+    return path.exists() and read_manifest(path).get("mode") == MODE_LIVE
 
 
 # What a resume compares of each chained column (`information_set.ChainedInput.IDENTITY`).

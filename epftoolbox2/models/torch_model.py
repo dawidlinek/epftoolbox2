@@ -74,7 +74,7 @@ from ._calendar import EXPANDING, unit_seed
 from ._cards import RUN_DATA, ModelCard
 from ._units import DAY, PER_PERIOD, PERIOD
 from ._worker import _POOLS_SPAWN, current_fit, member_mean
-from .base import BaseModel, _block_co_batch_items, _predicts_blocks, _usable_cpu_count
+from .base import BaseModel, _block_co_batch_items, _predicts_blocks, _usable_cpu_count, count_from_env
 
 __all__ = ["TorchModel", "TORCH_CARD", "OUTPUTS", "SESSION", "module_source_hash"]
 
@@ -747,13 +747,12 @@ class TorchModel(BaseModel):
         """One fit at a time per process, at one torch thread (`torch_scope`): torch's thread count and precision flags are
         the process's, so task threads (`THREADS_PER_PROCESS`) would share them. `MAX_PROCESSES` processes, by default every
         usable CPU, or one on a GPU (each process would hold a CUDA context of its own)."""
-        default = max(1, _usable_cpu_count())
-        if "MAX_PROCESSES" not in os.environ:
-            from ._torch.runtime import resolve_device
+        given = count_from_env("MAX_PROCESSES")
+        if given is not None:
+            return 1, given
+        from ._torch.runtime import resolve_device
 
-            if resolve_device(self.device).type == "cuda":
-                default = 1
-        return 1, int(os.environ.get("MAX_PROCESSES", default))
+        return 1, 1 if resolve_device(self.device).type == "cuda" else max(1, _usable_cpu_count())
 
     def _worker_inputs(self, state: Any, threads_per_process: int) -> Tuple[Dict, Dict]:
         """BaseModel's, with torch pinned to one thread in each worker (`_worker._pool_init`), after a check in this process,

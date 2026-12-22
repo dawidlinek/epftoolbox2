@@ -35,6 +35,7 @@ import numpy as np
 from .._clock import current_clock
 from ..logging import get_logger
 from ..models._calendar import IssueCalendar, periods_per_day, skipped_periods
+from ..results._manifest_file import read_manifest, write_manifest
 from ..results.manifest import (
     ENSEMBLE_KIND,
     SCHEMA_VERSION,
@@ -350,7 +351,7 @@ def _read_manifest(ref: ModelResultRef) -> Optional[Dict[str, Any]]:
     if ref.path is None:
         return None
     path = manifest_path(ref.path)
-    return json.loads(path.read_text()) if path.exists() else None
+    return read_manifest(path) if path.exists() else None
 
 
 def _check_members_agree(
@@ -737,7 +738,7 @@ def _write_manifest(
     def on_record(field: str) -> Any:
         return next((manifest[field] for manifest in recorded if manifest.get(field) is not None), None)
 
-    created = json.loads(target.read_text()).get("created_at", now) if is_ensemble_manifest(target) else now
+    created = read_manifest(target).get("created_at", now) if is_ensemble_manifest(target) else now
     unset = getattr(type(ensemble), "_WRITTEN_WHEN_SET", {})
     params = {
         key: value
@@ -769,7 +770,7 @@ def _write_manifest(
         "updated_at": now,
         "schema_version": SCHEMA_VERSION,
     }
-    _write_atomically(target, [json.dumps(manifest, indent=2, default=str, sort_keys=False) + "\n"])
+    write_manifest(target, manifest)
 
 
 def _ref(

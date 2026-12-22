@@ -18,7 +18,6 @@ warning and in `df.attrs["vintages"]`.
 
 from __future__ import annotations
 
-import json
 import warnings
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
@@ -26,6 +25,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 import pandas as pd
 
 from ..information_set import _STEP_MINUTES, REVISED_VINTAGES, UNKNOWN_VINTAGE, InformationSet, vintage_of
+from ._manifest_file import read_manifest
 
 # The columns of `EvaluationReport.vintages()`.
 COLUMNS = ["model", "predictor", "series", "class", "ctx"]
@@ -71,7 +71,7 @@ def read_vintages(path: Union[str, Path]) -> Optional[List[Dict[str, Any]]]:
     path = Path(path)
     if not path.exists():
         return None
-    return json.loads(path.read_text()).get("vintages")
+    return read_manifest(path).get("vintages")
 
 
 def vintage_frame(by_model: Mapping[str, Optional[Sequence[Mapping[str, Any]]]]) -> pd.DataFrame:

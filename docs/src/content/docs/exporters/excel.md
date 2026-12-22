@@ -17,7 +17,7 @@ exporter = ExcelExporter("results.xlsx")
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `path` | str | Required | Output file path. Relative to the working directory, or in YAML (a pipeline file or a `Workflow`'s inline exporter) to that file |
+| `path` | str | Required | Output file path. Relative to the working directory, or in YAML (a pipeline file or a `Workflow`'s inline exporter) to that file. A workbook that is open in Excel can't be written: the run warns, runs the other exporters and returns its report ([Exporters that failed](/epftoolbox2/model-pipeline/results/#exporters-that-failed)) |
 | `sheets` | List[str] | All | Sheets to include |
 
 ### Sheets Options

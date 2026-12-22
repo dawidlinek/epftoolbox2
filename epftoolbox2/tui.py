@@ -3307,7 +3307,7 @@ def build_model_pipeline_interactive() -> None:
     # Run
     console.print("\n[bold]Step 7/7: Run[/bold]")
     if questionary.confirm("  Run now?", default=True).ask():
-        mp.run(
+        report = mp.run(
             data=df,
             test_start=test_start,
             test_end=test_end,
@@ -3318,6 +3318,15 @@ def build_model_pipeline_interactive() -> None:
             # the live call that writes revisions).
             save_dir=None if forecast_only else save_dir,
             forecast_only=forecast_only,
+        )
+        _say_what_was_not_exported(report)
+
+
+def _say_what_was_not_exported(report) -> None:
+    """Name the exporters that failed at the end of a run that finished."""
+    for name, exc in getattr(report, "export_errors", None) or []:
+        console.print(
+            f"  Not exported: {name}: {type(exc).__name__}: {exc}", style="red", markup=False, highlight=False
         )
 
 
@@ -3332,7 +3341,7 @@ def _run_experiment_from_yaml() -> None:
         _abort()
     from .pipelines.workflow import Workflow
 
-    Workflow.load(path.strip()).run()
+    _say_what_was_not_exported(Workflow.load(path.strip()).run())
 
 
 def _run_data_from_yaml() -> None:
@@ -3384,7 +3393,7 @@ def _run_model_from_yaml() -> None:
     freq = _ask_freq()
 
     mp = ModelPipeline.load(path.strip())
-    mp.run(
+    report = mp.run(
         data=df,
         test_start=test_start,
         test_end=test_end,
@@ -3392,6 +3401,7 @@ def _run_model_from_yaml() -> None:
         horizon=int(horizon_raw.strip()),
         freq=freq,
     )
+    _say_what_was_not_exported(report)
 
 
 # ---------------------------------------------------------------------------

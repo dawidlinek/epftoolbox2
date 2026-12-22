@@ -46,6 +46,7 @@ import numpy as np
 import pandas as pd
 
 from .._date_utils import resolve_date, resolve_span
+from ..results._manifest_file import read_manifest
 from ..results.availability import merge_listings
 from ..results.manifest import ManifestMismatchError, _block_params, configuration_digest, manifest_path
 from ..results.store import is_parquet_path, outside_stacklevel
@@ -835,7 +836,7 @@ class ResidualModel(BaseModel):
         path = manifest_path(Path(save_to))
         if not path.exists():
             return
-        existing = json.loads(path.read_text())
+        existing = read_manifest(path)
         if existing.get("kind") is not None or "model_params" not in existing:
             return  # an ensemble's, or no model's: the manifest's own check says so
         mine = json.loads(json.dumps({"scaler": self.scaler, **self._model_kwargs, **_block_params(self)}, default=str))
@@ -925,7 +926,7 @@ class ResidualModel(BaseModel):
         saved = arguments.get("save_to")
         if saved is None:
             return forecasts, {}
-        return forecasts, {"base_manifest": configuration_digest(json.loads(manifest_path(Path(saved)).read_text()))}
+        return forecasts, {"base_manifest": configuration_digest(read_manifest(manifest_path(Path(saved))))}
 
     def _execute(self, state: Any, sink: Any = None) -> None:
         """The learner's tasks, less those whose issue day has no base forecast (`no_base_forecast`, decided before any fit)."""

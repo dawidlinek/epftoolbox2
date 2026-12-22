@@ -13,7 +13,6 @@ late or not, with the newest step known at the issue time and the series' vintag
 
 from __future__ import annotations
 
-import json
 import math
 import warnings
 from pathlib import Path
@@ -31,6 +30,7 @@ from ..information_set import (
     _fmt_minute,
     _ranges,
 )
+from ._manifest_file import read_manifest
 
 LATE = "late"
 NO_RULE = "no rule"
@@ -360,7 +360,7 @@ def read_listing(path: Path, window: Optional[str] = None) -> Optional[List[Dict
     path = Path(path)
     if not path.exists():
         return None
-    availability = json.loads(path.read_text()).get("availability")
+    availability = read_manifest(path).get("availability")
     if availability is None:
         return None
     if availability.get("times") != LISTING_TIMES:
