@@ -305,6 +305,21 @@ def test_forecast_says_which_models_have_no_stored_fit_on_the_first_call(tmp_pat
     assert "note: " not in capsys.readouterr().out
 
 
+def test_forecast_names_the_products_without_a_forecast_on_the_spring_switch_day(tmp_path, capsys):
+    path = experiment_with(tmp_path)
+    market_csv(tmp_path / "market.csv", days=70)
+    argv = ["forecast", str(path), "--issue", "2023-03-26", "--refresh", "never", "--as-of", "2023-03-26T11:30+02:00"]
+    for extra in ([], ["--ensure"]):  # a catch-up call too: it writes the export when the file is missing
+        assert cli.main([*argv, *extra]) == 0
+        notes = [line for line in capsys.readouterr().out.splitlines() if line.startswith("note: ")]
+        assert len(notes) == 1
+        assert notes[0].startswith(
+            "note: no forecast is planned for 2 market product(s): 1 of 24 on 2023-03-27, 1 of 24 on 2023-03-28."
+        )
+    exported = pd.read_csv(tmp_path / "out" / "2023-03-26.csv")
+    assert exported["prediction"].isna().sum() == 2
+
+
 def test_forecast_gives_exit_30_after_the_deadline_and_writes_no_revision(experiment, tmp_path):
     assert forecast(experiment, at=AFTER_DEADLINE) == 30
     store = LiveStore(tmp_path / "live")

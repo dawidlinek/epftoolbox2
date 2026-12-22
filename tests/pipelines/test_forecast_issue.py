@@ -1203,3 +1203,63 @@ def test_a_noop_on_a_spring_day_plans_the_keys_of_its_frame_s_zone(tmp_path):
     products = noop.table("products")
     assert len(products) == 23 and (products["status"] == "ok").all()
     pd.testing.assert_frame_equal(products, first.table("products"))
+
+
+SPRING = "2023-03-26"  # the clock goes from 02:00 to 03:00 in Warsaw
+DELIVERED = {
+    "model": (lambda: [], False, "ok"),
+    "fallback-per-day": (lambda: [FallbackEnsemble(["a", "n"], name="e")], False, "ok"),
+    "fallback-per-key": (lambda: [FallbackEnsemble(["a", "n"], per="key", name="e")], False, "ok"),
+    "fallback-lower-rung": (lambda: [FallbackEnsemble(["a", "n"], name="e")], True, "fallback"),
+    "average": (lambda: [AverageEnsemble(["a", "n"], name="e")], False, "ok"),
+}
+
+
+@pytest.mark.parametrize(
+    "freq, delivered",
+    [("1h", name) for name in DELIVERED] + [("15min", "fallback-per-day"), ("15min", "average")],
+)
+def test_a_call_on_the_spring_switch_day_names_the_products_it_has_no_forecast_for(freq, delivered, tmp_path):
+    """Issued on the switch day, the hour the clock skips is planned for no target day (no row to forecast it from), while those
+    days have it: its products are empty in the export at status ok, for a model, a fallback (whichever rung serves, `per` day or
+    key) and an average alike. The status and the exit code stay; a note and one warning name the delivery days and how many
+    products each lacks, a noop's too, whose export writes the same file."""
+    ensembles, blank, status = DELIVERED[delivered]
+    data = market(days=70, freq=freq)
+    if blank:  # rung 0 lacks one input: the next serves
+        data.loc[data.index.normalize() == pd.Timestamp(SPRING, tz="Europe/Warsaw"), "load_d+2"] = np.nan
+
+    def make():
+        models = [NaiveModel(["wind_d+1"], name="n"), ols("a", PREDICTORS, 14)]
+        return pipeline(*models, ensembles=ensembles())
+
+    slots, products = ([2], 24) if freq == "1h" else ([8, 9, 10, 11], 96)
+    live = tmp_path / "live"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = make().forecast(data, SPRING, live, horizon=2, freq=freq)
+    planned = 2 * (products - len(slots))
+    assert (result.status, result.missing, result.planned) == (status, 0, planned)
+    table = result.table("products")
+    empty = table[table["prediction"].isna()]
+    assert len(table) == 2 * products
+    assert {day: list(rows["slot"]) for day, rows in empty.groupby("target_date")} == {
+        "2023-03-27": slots,
+        "2023-03-28": slots,
+    }
+    assert len(result.notes) == 1 and said(caught, "market product(s)") == result.notes
+    count = f"{len(slots)} of {products} on"
+    assert result.notes[0].startswith(
+        f"no forecast is planned for {len(empty)} market product(s): {count} 2023-03-27, {count} 2023-03-28. "
+    )
+    assert ("02:00, 02:15, 02:30, 02:45" if freq == "15min" else "02:00") in result.notes[0]
+    noop = make().forecast(data, SPRING, live, horizon=2, freq=freq, ensure=True)
+    again = make().forecast(data, SPRING, live, horizon=2, freq=freq)
+    assert noop.noop and again.unchanged and noop.notes == again.notes == result.notes
+
+
+@pytest.mark.parametrize("issue", ["2023-03-25", "2023-03-27"])
+def test_a_call_next_to_the_spring_switch_day_has_nothing_to_name(issue):
+    """The day before aims at the switch day, whose skipped hour is no product; the day after has every hour."""
+    result = pipeline(ols(window=14)).forecast(market(days=70), issue, None, horizon=2)
+    assert result.table("products")["prediction"].notna().all() and result.notes == []

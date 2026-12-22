@@ -23,7 +23,7 @@
    `fits.json`), the live manifests, then the commit line.
 8. The issue status: `skipped` when a planned key of the delivered model has no forecast, else `fallback` when a target day of it
    came from a rung above 0, else `ok` (`results.forecast_result`). What the status doesn't say goes to `notes` and a warning each:
-   models no stored fit serves (`missing_fits_note`).
+   models no stored fit serves (`missing_fits_note`), market products no forecast is planned for (`unplanned_note`).
 
 A dry run does all of it and writes nothing anywhere (decision 6). An exception writes an `error` call line (exit 1) when it can
 and is raised.
@@ -54,6 +54,7 @@ from ..models._calendar import (
     IssueCalendar,
     horizon_arguments,
     issue_day_names,
+    periods_per_day,
     resolve_horizons,
     resolve_issue_days,
 )
@@ -71,6 +72,7 @@ from ..results.forecast_result import (
     SKIPPED,
     ForecastResult,
     exit_code,
+    products,
 )
 from ..results.live import LiveBusyError, LiveLateError, LiveStore, local_instant
 from ..results.manifest import Manifest, check_and_write_live, manifest_path
@@ -628,8 +630,6 @@ def refuse_too_early(
     if rule.rule is None:
         return
     clock = info._issue_clock(pd.DatetimeIndex([pd.Timestamp(day)]), frame.index, freq)
-    from ..models._calendar import periods_per_day
-
     periods = np.arange(periods_per_day(freq), dtype=np.int64)
     # D - 1's targets; with newest_target="published" also D's that the rule puts out by the issue time.
     days = (-1, 0) if getattr(model, "newest_target", "d-1") == "published" else (-1,)
@@ -693,6 +693,36 @@ def planned_keys(
 ) -> List[Tuple[int, int]]:
     """(period, horizon) of every key D plans (`IssueCalendar`)."""
     return [(int(p), int(h)) for p, h, _ in IssueCalendar(freq, zone, horizons, weekdays).tasks(day, [0])]
+
+
+def unplanned_note(
+    day: datetime.date, horizons: Sequence[int], freq: str, zone: Any, planned: Sequence[Tuple[int, int]]
+) -> Optional[str]:
+    """What a call says of the market products of its target days that no key of D forecasts, None where every product has one.
+    A key is planned only where the clock has its period on the issue day too, so on a spring switch day D the skipped time is
+    planned for no target day, while those days have it: whatever the model or ensemble delivered, those products are empty, and
+    neither the status nor `missing` counts them."""
+    keys = set(planned)
+    days: List[str] = []
+    slots: set = set()
+    count = 0
+    for horizon in horizons:
+        date = day + datetime.timedelta(days=int(horizon))
+        listed = [slot for _, slot, _ in products(date, freq, zone)]
+        lacking = [slot for slot in listed if (slot, int(horizon)) not in keys]
+        if lacking:
+            days.append(f"{len(lacking)} of {len(listed)} on {date}")
+            slots.update(lacking)
+            count += len(lacking)
+    if not days:
+        return None
+    minutes = 1440 // periods_per_day(freq)
+    times = ", ".join(f"{slot * minutes // 60:02d}:{slot * minutes % 60:02d}" for slot in sorted(slots))
+    return (
+        f"no forecast is planned for {count} market product(s): {', '.join(days)}. The clock skips {times} on the issue day "
+        f"{day}, so no model has a row to forecast them from. The status and the count of missing keys leave them out, and an "
+        "export gives them no prediction."
+    )
 
 
 def missing_fits_note(made: Mapping[str, Mapping[str, Any]], day: datetime.date) -> Optional[str]:
@@ -1020,13 +1050,15 @@ def _issue(
                     # The zone its keys were planned in, as its commit line records it (a data pipeline's `timezone` may be
                     # None, its frame's zone set by a transformer).
                     data_zone = commit.line.get("data_timezone") or settings.data_zone
+                    planned = planned_keys(day, settings.horizons, settings.freq, data_zone, settings.weekdays)
                     return result(
                         status,
                         revision=number,
                         noop=True,
                         records={name: [_strip(record) for record in rows] for name, rows in held.items()},
-                        planned_keys=planned_keys(day, settings.horizons, settings.freq, data_zone, settings.weekdays),
+                        planned_keys=planned,
                         zone=data_zone,
+                        notes=_say([unplanned_note(day, settings.horizons, settings.freq, data_zone, planned)]),
                     )
         if deadline_at is not None and clock.now() > deadline_at:
             return _late(store, writes, issue, call, started, deadline_at, result)
@@ -1105,7 +1137,12 @@ def _issue(
         every = {**held, **ensembles}
         planned = planned_keys(day, horizons, freq, data_zone, settings.weekdays)
         status, missing, rungs = issue_status(every[settings.delivered], planned)
-        notes = _say([missing_fits_note(made, day) if settings.fit_missing == "previous" else None])
+        notes = _say(
+            [
+                missing_fits_note(made, day) if settings.fit_missing == "previous" else None,
+                unplanned_note(day, horizons, freq, data_zone, planned),
+            ]
+        )
 
         # The issue's records: the snapshot of its inputs, their quality, the fits.
         # The issue day's rows as the models read them: local dates in the frame's zone (the issue zone's may be another day's).

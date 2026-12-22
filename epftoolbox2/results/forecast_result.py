@@ -110,7 +110,8 @@ class ForecastResult:
             each target day of a `FallbackEnsemble` delivered ({target_date: rung}).
         call: The line written to `issues.jsonl` (None when none was written).
         notes: What the call leaves out that `status` and `missing` don't explain, each also given as a warning: the models no
-            stored fit serves under `fit_missing="previous"`.
+            stored fit serves under `fit_missing="previous"`, and the market products no forecast is planned for (issued on a
+            spring switch day, those at the time the clock skips that day).
     """
 
     issue: str
@@ -182,7 +183,9 @@ class ForecastResult:
         `"products"` (one row per market product: `target_date`, `slot`, `occurrence`, `start_utc`, `horizon`, `prediction`,
         `status`, so the repeated autumn hour's forecast is written for both of its occurrences: 100 quarter-hours that day) or
         `"periods"` (one row per period, as the records hold them). A key without a forecast is written with an empty
-        prediction and its status, a planned key without any record with status "missing". Returns the path. Writing is the user's: nothing is delivered (decision 1)."""
+        prediction and its status, a planned key without any record with status "missing". A product no key is planned for (the
+        skipped hour's, issued on a spring switch day: `notes`) is such a "missing" row in `"products"` and no row in
+        `"periods"`. Returns the path. Writing is the user's: nothing is delivered (decision 1)."""
         if format not in FORMATS:
             raise ValueError(f"format must be one of {list(FORMATS)}, got {format!r}")
         if grid not in GRIDS:
