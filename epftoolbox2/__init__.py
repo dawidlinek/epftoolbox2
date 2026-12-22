@@ -5,6 +5,7 @@ and model evaluation.
 """
 
 import sys
+import sysconfig
 import multiprocessing
 from rich.console import Console
 from rich.panel import Panel
@@ -45,21 +46,21 @@ def verify():
 
     table.add_row("Python Version", sys.version)
 
-    gil_status = "🔒 Locked (Standard)"
-    gil_info = ""
+    # Only a free-threaded build can turn its GIL off: a standard one of 3.13+ doesn't start with PYTHON_GIL=0.
+    gil_can_go = bool(sysconfig.get_config_var("Py_GIL_DISABLED")) and sys._is_gil_enabled()
 
-    if hasattr(sys, "_is_gil_enabled"):
-        if not sys._is_gil_enabled():
-            gil_status = "🔓 Unlocked (Free-threading enabled)"
-            gil_info = "Free-threading is active!"
+    if gil_can_go:
+        gil_status = "🔒 Locked (Free-threading build, but GIL enabled)"
+        if sys.platform == "win32":
+            gil_info = "Run Python with: $env:PYTHON_GIL=0; python script.py (PowerShell) or set PYTHON_GIL=0 && python script.py (CMD)"
         else:
-            gil_status = "🔒 Locked (Free-threading build, but GIL enabled)"
-            if sys.platform == "win32":
-                gil_info = "Run Python with: $env:PYTHON_GIL=0; python script.py (PowerShell) or set PYTHON_GIL=0 && python script.py (CMD)"
-            else:
-                gil_info = "Run Python with: PYTHON_GIL=0 python script.py"
-    elif sys.version_info >= (3, 13):
-        gil_info = "This Python build may not have free-threading support"
+            gil_info = "Run Python with: PYTHON_GIL=0 python script.py"
+    elif sysconfig.get_config_var("Py_GIL_DISABLED"):
+        gil_status = "🔓 Unlocked (Free-threading enabled)"
+        gil_info = "Free-threading is active!"
+    else:
+        gil_status = "🔒 Locked (Standard)"
+        gil_info = "A standard Python build, whose GIL can't be turned off; a free-threaded one (3.14t) is optional"
 
     table.add_row("GIL Status", gil_status)
 
@@ -86,7 +87,7 @@ def verify():
         "  • Issues: [link=https://github.com/dawidlinek/epftoolbox2/issues]https://github.com/dawidlinek/epftoolbox2/issues[/link]"
     )
 
-    if hasattr(sys, "_is_gil_enabled") and sys._is_gil_enabled() and cpu_count > 1:
+    if gil_can_go and cpu_count > 1:
         console.print("\n⚡ [bold yellow]Performance Tip:[/bold yellow]")
         console.print(f"  Your system has {cpu_count} cores. For better multithreading performance,")
         if sys.platform == "win32":

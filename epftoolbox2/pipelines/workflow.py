@@ -2,6 +2,7 @@ from datetime import date, datetime
 from typing import Any, Optional, Sequence, Union
 from pathlib import Path
 import os
+import sysconfig
 import warnings
 import numpy as np
 import pandas as pd
@@ -273,7 +274,9 @@ class Workflow:
         os.environ["MKL_NUM_THREADS"] = "1"
         os.environ["OPENBLAS_NUM_THREADS"] = "1"
         os.environ["BLAS_NUM_THREADS"] = "1"
-        os.environ["PYTHON_GIL"] = "0"
+        # A standard build of 3.13+ refuses to start with PYTHON_GIL=0: a spawned worker, and any Python started later, would die.
+        if sysconfig.get_config_var("Py_GIL_DISABLED"):
+            os.environ["PYTHON_GIL"] = "0"
         if self.max_processes is not None:
             os.environ["MAX_PROCESSES"] = str(self.max_processes)
         if self.threads_per_process is not None:
