@@ -49,7 +49,7 @@ from .._extras import MissingExtraError
 from . import _worker
 from ._cards import RUN_DATA, ModelCard
 from ._units import PER_PERIOD, PERIOD, POOLED, check_periods_target_transform
-from .base import BaseModel, _usable_cpu_count
+from .base import BaseModel, _usable_cpu_count, count_from_env
 from .hgb import INVARIANT_TARGET, PERIODS
 
 # `objective`: the library's names and each package's.
@@ -253,9 +253,9 @@ class _BoostedTrees(BaseModel):
         as the usable CPUs hold fits of `threads` threads each, or one where the fits run on a GPU. Refuses `threads > 1` where
         the pool forks (`check_tree_threads`), before the pool starts."""
         check_tree_threads(self)
-        task_threads = int(os.environ.get("THREADS_PER_PROCESS", "1"))
+        task_threads = count_from_env("THREADS_PER_PROCESS") or 1
         default = 1 if self._on_gpu() else max(1, _usable_cpu_count() // (task_threads * self.threads))
-        return task_threads, int(os.environ.get("MAX_PROCESSES", default))
+        return task_threads, count_from_env("MAX_PROCESSES") or default
 
     def _estimator(self) -> Any:  # pragma: no cover - every family defines it
         raise NotImplementedError

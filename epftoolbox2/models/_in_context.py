@@ -62,7 +62,7 @@ from .._extras import MissingExtraError
 from . import _worker
 from ._cards import resolve_model_weights
 from ._weights import ResolvedWeights, offline
-from .base import BaseModel, _usable_cpu_count
+from .base import BaseModel, _usable_cpu_count, count_from_env
 from .hgb import INVARIANT_TARGET
 
 # `device`: "auto" (CUDA when a 1x1 matmul runs on it, else the CPU), "cpu", "cuda" or "cuda:N".
@@ -292,8 +292,9 @@ class InContextModel(BaseModel):
     def _executor_config(self) -> tuple:
         """One fit at a time per process (torch's thread count and precision flags are the process's), in `MAX_PROCESSES`
         processes: by default every usable CPU, or `GPU_PROCESSES` (6, the research's count) per GPU of the run."""
-        if "MAX_PROCESSES" in os.environ:
-            return 1, int(os.environ["MAX_PROCESSES"])
+        given = count_from_env("MAX_PROCESSES")
+        if given is not None:
+            return 1, given
         devices = self._run_devices()
         cpus = max(1, _usable_cpu_count())
         if devices[0].startswith("cuda"):

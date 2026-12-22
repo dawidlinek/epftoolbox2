@@ -316,7 +316,7 @@ def cmd_tune(args: argparse.Namespace) -> None:
     command = [sys.executable, str(script)]
     base = dict(os.environ)
     # The workers' model runs share the CPUs: each pool gets a share, unless MAX_PROCESSES says otherwise.
-    if "MAX_PROCESSES" not in base:
+    if not base.get("MAX_PROCESSES", "").strip():
         base["MAX_PROCESSES"] = str(max(1, _usable_cpu_count() // args.workers))
     workers = [
         subprocess.Popen(command, env={**base, ENV_WORKERS: str(args.workers), ENV_WORKER: str(index)})

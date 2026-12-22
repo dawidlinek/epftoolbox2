@@ -79,7 +79,7 @@ from ._worker import (
     block_units,
     member_mean,
 )
-from .base import BaseModel, _usable_cpu_count
+from .base import BaseModel, _usable_cpu_count, count_from_env
 
 __all__ = [
     "prune_fine_tunes",
@@ -671,8 +671,7 @@ class FoundationModel(BaseModel):
 
     def _threads(self) -> int:
         """Torch threads of this process's calls (decision 19): `THREADS_PER_PROCESS`, else min(8, usable CPUs)."""
-        given = os.environ.get("THREADS_PER_PROCESS")
-        return max(1, int(given)) if given else max(1, min(DEFAULT_THREADS, _usable_cpu_count()))
+        return count_from_env("THREADS_PER_PROCESS") or max(1, min(DEFAULT_THREADS, _usable_cpu_count()))
 
     def _runtime_fields(self) -> Dict[str, Any]:
         """torch's version, the device type, dtype, TF32 (off), the thread count and the device's kernels

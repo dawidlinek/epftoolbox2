@@ -347,6 +347,15 @@ def check_timezone_with_day_lags(data: pd.DataFrame) -> None:
         )
 
 
+def check_has_rows(data: pd.DataFrame) -> None:
+    """Raise if a run's frame is empty: there is nothing to fit or forecast."""
+    if isinstance(data.index, pd.DatetimeIndex) and not len(data.index):  # another index is `check_index`'s to refuse
+        raise ValueError(
+            "The data has no rows: nothing to fit or forecast. Check what the data pipeline, the filter or the file it comes from "
+            "returned."
+        )
+
+
 def check_names(data: pd.DataFrame, target: str, horizon: int) -> None:
     """Raise if the data uses a name the model reserves for its own columns."""
     if target not in data.columns:
