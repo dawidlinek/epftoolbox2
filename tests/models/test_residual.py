@@ -883,6 +883,104 @@ def test_the_provenance_shows_the_base_s_card_judged_from_its_first_issue_day(ma
         )
 
 
+def searched(model, through, name="ols_bayes"):
+    """`model` as `tune.SearchResult.best()` hands it out: `_search` says where it was chosen (validation ending `through`)."""
+    model._search = {
+        "search": name,
+        "file": None,
+        "trial": 3,
+        "rank": 0,
+        "candidates": 8,
+        "rung": 1,
+        "every_nth_day": 1,
+        "seeds": None,
+        "validation": ["2023-02-20", through],
+        "data_through": through,
+        "validation_mae": 4.25,
+        "validation_forecasts": 600,
+        "validation_share": 1.0,
+        "top_rung": 1,
+        "target": "price",
+        "horizons": [1, 2],
+        "freq": "1h",
+        "issue_days": None,
+    }
+    return model
+
+
+def test_a_searched_base_or_learner_is_refused_on_its_validation_days_like_a_searched_model(market, tmp_path):
+    """A model a search chose on data through a day on or after the first test issue day is refused before any fit wherever
+    it is: at the top, a PooledModel's model, a ResidualModel's base (given, or named and bound in an array task's slice) or
+    learner, a ShapeModel's learner. A validation ending before the test runs."""
+    from epftoolbox2.models import ShapeModel
+    from epftoolbox2.pipelines.model_pipeline import refuse_searched_on_test
+
+    on_test = TEST[0]  # the search read the first test issue day
+    cases = {
+        "residual": residual(base_model=searched(base("b"), on_test)),
+        "its learner": residual(learner=searched(PooledLS(), on_test)),
+        "pooled": PooledModel(searched(base("p"), on_test)),
+        "shape": ShapeModel("price_d-1", searched(base("s"), on_test), name="shape"),
+    }
+    for label, model in cases.items():
+        with pytest.raises(ValueError, match="must not be scored on days its settings were chosen on"):
+            refuse_searched_on_test([model], TEST[0])
+        refuse_searched_on_test([model], "2023-03-14")  # the day after the search's data: nothing to refuse
+    with pytest.raises(
+        ValueError, match=r"residual: the search 'ols_bayes' chose its base 'b' on data through 2023-03-13"
+    ):
+        refuse_searched_on_test([cases["residual"]], TEST[0])
+    with pytest.raises(ValueError, match=r"residual: the search 'ols_bayes' chose its learner 'ls' on data through"):
+        refuse_searched_on_test([cases["its learner"]], TEST[0])
+    # through a run, before the base runs: nothing written
+    for model in (cases["residual"], cases["its learner"]):
+        with pytest.raises(ValueError, match="must not be scored"):
+            run(model, market, save_dir=tmp_path)
+    assert not list(tmp_path.iterdir())
+    # base="name", bound in an array task's slice that leaves the named model out: the binding still counts
+    sliced = ModelPipeline().add_model(searched(base(), on_test)).add_model(ResidualModel("ols", PooledLS()))
+    sliced._resolve_bases()
+    sliced.models = sliced.models[1:]
+    sliced._bases_from_the_whole_list = True
+    with pytest.raises(ValueError, match="chose its base 'ols' on data through"):
+        sliced.run(market, *TEST, horizon=2)
+
+
+def test_a_searched_base_and_learner_have_choices_rows_and_survive_yaml(market, tmp_path, registered):
+    """A residual model holding models a search chose (validation through the day before the test) runs, its manifest records
+    where each was chosen (`nested_search`, provenance) and `report.choices()` has a row for each, in the run and from the
+    files: the base's test MAE is that of its own forecasts (`residual.base.jsonl`) over the test period, the learner's is
+    empty (it forecasts residuals, not prices). A residual model holding none has no such key. Saved to YAML and loaded, the
+    nested models keep `_search`, so the loaded pipeline still refuses a test on the search's days."""
+    through = "2023-03-12"
+    model = residual(base_model=searched(base(), through), learner=searched(PooledLS(), through, name="ls_bayes"))
+    pipeline = ModelPipeline().add_model(model).add_model(residual(name="plain"))
+    report = pipeline.run(market, *TEST, horizon=2, save_dir=tmp_path)
+    manifest = json.loads(manifest_path(tmp_path / "residual.jsonl").read_text())
+    assert manifest["nested_search"] == {"base": model.base._search, "learner": model.learner._search}
+    assert "search" not in manifest
+    assert "nested_search" not in json.loads(manifest_path(tmp_path / "plain.jsonl").read_text())
+    base_records = [json.loads(line) for line in lines(tmp_path / "residual.base.jsonl")]
+    in_test = [r for r in base_records if TEST[0] <= r["run_date"] <= TEST[1]]
+    assert in_test and len(in_test) < len(base_records)  # the warm-up's forecasts are not the test's
+    base_mae = math.fsum(abs(r["prediction"] - r["actual"]) for r in in_test) / len(in_test)
+    for shown in (report, pipeline.report(tmp_path, *TEST, horizon=2)):
+        choices = shown.choices().set_index("ensemble")
+        assert choices["chosen"].tolist() == [["residual.base"], ["residual.learner"]], choices
+        assert choices["kind"].eq("search").all() and choices["validation_mae"].eq(4.25).all()
+        assert choices.loc["ols_bayes", "test_mae"] == pytest.approx(base_mae, abs=1e-12)
+        assert choices.loc["ols_bayes", "gap"] == pytest.approx(base_mae - 4.25, abs=1e-12)
+        assert math.isnan(choices.loc["ls_bayes", "test_mae"]) and math.isnan(choices.loc["ls_bayes", "gap"])
+        assert shown.choices().attrs["search"]["residual.learner"]["search"] == "ls_bayes"
+    path = tmp_path / "pipeline.yaml"
+    pipeline.save(path)
+    loaded = ModelPipeline.load(path)
+    assert loaded.models[0].base._search == model.base._search
+    assert loaded.models[0].learner._search == model.learner._search
+    with pytest.raises(ValueError, match="chose its base 'ols' on data through 2023-03-12"):
+        loaded.run(market, "2023-03-12", TEST[1], horizon=2)
+
+
 def test_explain_shows_the_base_s_forecasts_as_such_and_the_base_s_inputs(market):
     pipeline = ModelPipeline().add_model(base()).add_model(ResidualModel("ols", PooledLS(), training_window=28))
     out = pipeline.explain(market, "residual", test=TEST, horizon=1, hour=8, echo=False)

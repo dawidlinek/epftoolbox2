@@ -700,6 +700,9 @@ class ResidualModel(BaseModel):
             shared=shared,
         )
         self._used_predictors = list(dict.fromkeys([*self._used_predictors, *base_used]))
+        if base_check.searched:  # what the base's chained columns read of a search, beside the learner's own
+            of_base = {f"base.{path}": search for path, search in base_check.searched.items()}
+            self._chained_searches = {**of_base, **(self._chained_searches or {})}
         if base_listing:
             self._availability_listing = merge_listings(self._availability_listing, base_listing)
             self._window_listings = {

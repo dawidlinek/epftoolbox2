@@ -128,6 +128,7 @@ from .._clock import current_clock
 from .._date_utils import daily_anchor, fmt_minutes, zone_name
 from ..models._calendar import issue_day_names, mask_members, resolve_issue_days
 from ..models._cards import manifest_fields, window_starts
+from ..models._nested import nested_models
 from ..logging import get_logger
 from .availability import LISTING_TIMES, merge_listings
 from .store import MODE_LIVE, RECORD_SCHEMA, LiveDirectoryError, outside_stacklevel
@@ -190,6 +191,9 @@ _PROVENANCE_FIELDS += ("daily_stamp",)
 # number of candidates, the rung, validation period and validation MAE it was chosen on), for `report.choices()`. The model's
 # settings are the compared fields; where they were chosen says nothing about the forecasts.
 _PROVENANCE_FIELDS += ("search",)
+# `nested_search`: `search` of each model of a search this model holds (a `ResidualModel`'s base or learner) or whose stored
+# forecasts it reads (`ForecastSource`), by its path.
+_PROVENANCE_FIELDS += ("nested_search",)
 # `scikit_learn`: the scikit-learn release a core model that fits with it (OLS, Ridge, LassoCV: `BaseModel._uses_scikit_learn`)
 # ran on, or the releases in the order first used once a resume ran on another (`_scikit_learn_on_file`), which then warns.
 # Provenance, not compared: every manifest written before has none, and the lock holds two releases since `[patchtst-fm]`
@@ -498,6 +502,10 @@ class Manifest:
     daily_stamp: Optional[str] = None
     # A model of `tune.SearchResult.best()`: where it was chosen (`_search`); None (and no key) otherwise. Provenance.
     search: Optional[Dict[str, Any]] = None
+    # The models of `tune.SearchResult.best()` this model holds (`models._nested.nested_models`: a `ResidualModel`'s base or
+    # learner) or whose stored forecasts it reads (`models._chained`: "chained.{column}"): path ("base", "learner") -> where it
+    # was chosen; None (and no key) when there is none. Provenance.
+    nested_search: Optional[Dict[str, Dict[str, Any]]] = None
     # "live" for a model of a live directory (`check_and_write_live`, step 8c); None (and no key) for a backtest's. Not one of
     # the compared fields, so no configuration digest moves: a backtest run refuses a live manifest, and a live call a
     # backtest's, whatever else they hold.
@@ -602,6 +610,8 @@ class Manifest:
             del out["daily_stamp"]
         if out["search"] is None:  # a model no search chose
             del out["search"]
+        if out["nested_search"] is None:  # no model a search chose inside it
+            del out["nested_search"]
         if out["mode"] is None:  # a backtest's
             del out["mode"]
         if out["checks"] is None:  # no checks before export
@@ -783,6 +793,7 @@ def build_manifest(
     kernels: Optional[str] = None,
     fit_path: Optional[str] = None,
     chained_inputs: Optional[Dict[str, Dict[str, Any]]] = None,
+    chained_searches: Optional[Dict[str, Dict[str, Any]]] = None,
     scikit_learn: Optional[str] = None,
 ) -> Manifest:
     """The manifest for one model's run.
@@ -817,7 +828,8 @@ def build_manifest(
     `vintages` are the rows of `results.vintages.vintage_rows`, recorded as they are. `kernels` is the backend of the LEAR
     kernels the model fits with (`BaseModel._kernel_backend`), None for a model without them. `fit_path` is the numeric path of
     the fits ("engine-2" in an engine group whose fits come from shared statistics, None for the model path).
-    `chained_inputs` are the model's chained columns as its input check found them (`models._chained`), None without any.
+    `chained_inputs` are the model's chained columns as its input check found them (`models._chained`), None without any, and
+    `chained_searches` which of their upstreams' models a search chose, for `nested_search`.
     """
     now = current_clock().now().isoformat()
     hashes = FrameHashes(data) if frame_hashes is None else frame_hashes
@@ -881,6 +893,7 @@ def build_manifest(
         chained_inputs=chained_inputs or None,
         daily_stamp=fmt_minutes(daily_anchor(data.index)) if freq == "1D" and len(data.index) else None,
         search=_search_of(model),
+        nested_search={**(nested_search_of(model) or {}), **(chained_searches or {})} or None,
         **carded,
         **units,
     )
@@ -890,6 +903,13 @@ def _search_of(model: Any) -> Optional[Dict[str, Any]]:
     """A copy of where a model of `tune.SearchResult.best()` was chosen, or None."""
     search = getattr(model, "_search", None)
     return dict(search) if isinstance(search, dict) else None
+
+
+def nested_search_of(model: Any) -> Optional[Dict[str, Dict[str, Any]]]:
+    """`_search_of` each model `model` holds (`models._nested.nested_models`), by its path ("base", "learner"), for those a
+    search chose; None when it holds none."""
+    found = {path: _search_of(held) for path, held in nested_models(model)}
+    return {path: search for path, search in found.items() if search is not None} or None
 
 
 def _history_ahead(

@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import Callable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union, Dict, Any
+from typing import Callable, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union, Dict, Any
 from pathlib import Path
 import copy
 import datetime
@@ -36,12 +36,13 @@ from ..models._engine import (
     run_arguments,
     run_group,
 )
+from ..models._nested import nested_models
 from ..models._torch.groups import check_settings as check_stack_settings
 from ..models._torch.groups import run_stack_group, stack_groups
 from ..models.context import PredictorPlan, importable_path, load_function
 from ..models.explain import explain_model, grouped_table, issue_row_table
 from ..models.pooled import PooledModel, check_pooled_model
-from ..models.residual import ResidualModel
+from ..models.residual import BASE_SUFFIX, ResidualModel
 from ..models.shape import ShapeModel
 from ..models._pooled import (
     check_horizon_lists,
@@ -275,20 +276,48 @@ def _home(save_dir: Union[str, Path, None]) -> Union[str, Path, None]:
 def refuse_searched_on_test(models: Sequence[Any], test_start: Optional[str]) -> None:
     """A ValueError, before any fit, for a model a search chose (`tune.SearchResult.best`) on data through a day on or after
     the first test issue day: its test forecasts would be scored on days its settings were chosen on, as `RunWindows.fixed`
-    refuses a validation period that doesn't end before the test starts."""
+    refuses a validation period that doesn't end before the test starts. Every model a model holds counts, however deep
+    (`models._nested.nested_models`: a `PooledModel`'s model, a `ResidualModel`'s base and learner, a `ShapeModel`'s learner):
+    a forecast made with a chosen base or learner is scored on the same days."""
     if not test_start:
         return
     first = str(resolve_date(test_start))[:10]
     for model in models:
-        search = getattr(model.model if isinstance(model, PooledModel) else model, "_search", None)
-        through = search.get("data_through") if isinstance(search, dict) else None  # a model no search chose has none
-        if through is not None and str(through) >= first:
-            raise ValueError(
-                f"{model.name}: the search {search.get('search')!r} chose it on data through {through} (its validation period "
-                f"{tuple(search.get('validation') or ())}), and this run's test period starts on {first}: a test forecast must not "
-                "be scored on days its settings were chosen on. Start the test after the validation end, or search on an "
-                "earlier validation period."
-            )
+        for path, held in [("", model), *nested_models(model)]:
+            search = getattr(held, "_search", None)
+            through = search.get("data_through") if isinstance(search, dict) else None  # None: no search chose it
+            if through is None or str(through) < first:
+                continue
+            what = "it" if not path else f"its {path.replace('.', ' ')} {held.name!r}"
+            raise ValueError(_chosen_on_test(model.name, search, what, first))
+
+
+def refuse_chained_on_test(checks: Iterable[Tuple[str, Any]], test_start: Optional[str]) -> None:
+    """`refuse_searched_on_test` for the models whose stored forecasts a model reads as a column (`ForecastSource`), through any
+    ensemble, nesting or further chain (`_Checked.searched`, what the model's input check read of its upstreams' manifests): a
+    ValueError, before any fit, where a search chose one on data through a day on or after the first test issue day. An
+    upstream run refuses its own test days, but its validation forecasts are on file too, and a test on them would read
+    forecasts whose settings were chosen on the days it scores. `checks`: (model name, its check)."""
+    if not test_start:
+        return
+    first = str(resolve_date(test_start))[:10]
+    for name, check in checks:
+        for path, search in (getattr(check, "searched", None) or {}).items():
+            through = search.get("data_through")
+            if through is not None and str(through) >= first:
+                raise ValueError(
+                    _chosen_on_test(name, search, f"the model behind {path!r}, whose stored forecasts it reads,", first)
+                )
+
+
+def _chosen_on_test(name: str, search: Mapping[str, Any], what: str, first: str) -> str:
+    """The refusal of a test starting on `first` for the model `name`: a search chose `what` on data through a day of it."""
+    return (
+        f"{name}: the search {search.get('search')!r} chose {what} on data through {search.get('data_through')} (its validation "
+        f"period {tuple(search.get('validation') or ())}), and this run's test period starts on {first}: a test forecast must "
+        "not be scored on days its settings were chosen on. Start the test after the validation end, or search on an earlier "
+        "validation period."
+    )
 
 
 def _forecasts_of(ref: ModelResultRef, made: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -307,6 +336,18 @@ def _forecasts_of(ref: ModelResultRef, made: Optional[Mapping[str, Any]]) -> Opt
     return None if made is None else dict(made)
 
 
+def _own_forecasts(ref: ModelResultRef, path: str) -> Optional[ModelResultRef]:
+    """A ref of the forecasts of the model at `path` inside the model of `ref` (`models._nested.nested_models`), where it makes
+    any of its own: a `ResidualModel`'s base, a plain run into `<name>.base.jsonl` (`ResidualModel.base_path`) when the run
+    saved its results. None otherwise: a learner forecasts the base's residuals, not what a search scored it on."""
+    if path != "base" or ref.path is None:
+        return None
+    base = ResidualModel.base_path(ref.path)
+    if not base.exists():
+        return None
+    return replace(ref, name=ref.name + BASE_SUFFIX, path=base, _results=None, windows=None, provenance=None)
+
+
 def search_choices(
     refs: Mapping[str, ModelResultRef], test: Optional[Tuple[str, str]], made: Optional[Mapping[str, Any]] = None
 ) -> Dict[str, List[Dict]]:
@@ -314,57 +355,81 @@ def search_choices(
     `search`), keyed `{search}:{model}`: the search's validation numbers, and the model's MAE on the `test` period of the run,
     from every forecast it has there (every horizon it made), so a report of any part of the run shows the same. A warning
     names a model whose run forecasts another target, horizons, freq or issue days than its search scored (`made`, or its
-    manifest): its gap would compare two kinds of forecast."""
+    manifest): its gap would compare two kinds of forecast.
+
+    A model a search chose inside another (provenance `nested_search`: a `ResidualModel`'s base or learner), or whose stored
+    forecasts it reads (`chained.{column}`), has a row of its own, `{model}.{path}` (`residual.base`, `residual.learner`): a
+    base's test MAE is of its own forecasts (`<name>.base.jsonl`, `_own_forecasts`), compared with what its search scored as a
+    model's are; any other's is empty, as it makes no forecast of its own in this run (and so is a base's of a run that saved
+    nothing)."""
     out: Dict[str, List[Dict]] = {}
     for name, ref in refs.items():
         provenance = getattr(ref, "provenance", None)  # a stand-in ref may have none
-        search = provenance.get("search") if isinstance(provenance, dict) else None
-        if not isinstance(search, dict) or not search:
+        if not isinstance(provenance, dict):
             continue
-        forecasts = _forecasts_of(ref, made)
-        if forecasts is not None and "target" in search:
-            searched = {key: search.get(key) for key in ("target", "horizons", "freq", "issue_days")}
-            differ = [key for key, value in searched.items() if json.dumps(value) != json.dumps(forecasts[key])]
-            if differ:
-                warnings.warn(
-                    f"{name}: the search {search.get('search')!r} scored it on "
-                    f"{', '.join(f'{key} {searched[key]}' for key in differ)}, and this run forecasts "
-                    f"{', '.join(f'{key} {forecasts[key]}' for key in differ)}: its gap in report.choices() compares two kinds of "
-                    "forecast.",
-                    UserWarning,
-                    stacklevel=3,
-                )
+        chosen: List[Tuple[str, Dict[str, Any], Optional[ModelResultRef], Optional[Mapping[str, Any]]]] = []
+        if isinstance(provenance.get("search"), dict) and provenance["search"]:
+            chosen.append((name, provenance["search"], ref, made))
+        for path, search in (provenance.get("nested_search") or {}).items():
+            if isinstance(search, dict) and search:
+                chosen.append((f"{name}.{path}", search, _own_forecasts(ref, path), None))
+        for row_name, search, own, own_made in chosen:
+            out[f"{search.get('search')}:{row_name}"] = [_search_row(row_name, search, own, test, own_made)]
+    return out
+
+
+def _search_row(
+    name: str,
+    search: Dict[str, Any],
+    ref: Optional[ModelResultRef],
+    test: Optional[Tuple[str, str]],
+    made: Optional[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """One row of `search_choices`: of the model `name` a search chose, whose forecasts `ref` reads (None: it makes none of its
+    own, and its row has no test MAE)."""
+    forecasts = None if ref is None else _forecasts_of(ref, made)
+    if forecasts is not None and "target" in search:
+        searched = {key: search.get(key) for key in ("target", "horizons", "freq", "issue_days")}
+        differ = [key for key, value in searched.items() if json.dumps(value) != json.dumps(forecasts[key])]
+        if differ:
+            warnings.warn(
+                f"{name}: the search {search.get('search')!r} scored it on "
+                f"{', '.join(f'{key} {searched[key]}' for key in differ)}, and this run forecasts "
+                f"{', '.join(f'{key} {forecasts[key]}' for key in differ)}: its gap in report.choices() compares two kinds of "
+                "forecast.",
+                UserWarning,
+                stacklevel=4,
+            )
+    test_mae = None
+    if test and ref is not None:
         whole = replace(
             ref,
-            test_start=test[0] if test else "",
-            test_end=test[1] if test else "",
+            test_start=test[0],
+            test_end=test[1],
             window=TEST if ref.windows is not None else None,
             target_before=None,
             by_window=None,
             horizons=None,
             issue_days=None,
         )
-        test_mae = issued_mae(whole.iter_records(cols=["run_date", "prediction", "actual"]), test) if test else None
-        # A model from below the finalists was scored on a cheaper rung: its validation numbers are of another fidelity, and
-        # its row shows none rather than a gap between two kinds of score.
-        finalist = search.get("rung") == search.get("top_rung", search.get("rung"))
-        out[f"{search.get('search')}:{name}"] = [
-            {
-                "chooser": search.get("search"),
-                "segment": 0,
-                "chosen": [name],
-                "k": 1,
-                "validation_mae": search.get("validation_mae") if finalist else None,
-                "validation_forecasts": search.get("validation_forecasts") if finalist else None,
-                "validation_share": search.get("validation_share") if finalist else None,
-                "validation": tuple(search.get("validation") or (None, None)),
-                "test": None if not test else tuple(test),
-                "candidates": search.get("candidates"),
-                "test_mae": test_mae,
-                "search": dict(search),
-            }
-        ]
-    return out
+        test_mae = issued_mae(whole.iter_records(cols=["run_date", "prediction", "actual"]), test)
+    # A model from below the finalists was scored on a cheaper rung: its validation numbers are of another fidelity, and its
+    # row shows none rather than a gap between two kinds of score.
+    finalist = search.get("rung") == search.get("top_rung", search.get("rung"))
+    return {
+        "chooser": search.get("search"),
+        "segment": 0,
+        "chosen": [name],
+        "k": 1,
+        "validation_mae": search.get("validation_mae") if finalist else None,
+        "validation_forecasts": search.get("validation_forecasts") if finalist else None,
+        "validation_share": search.get("validation_share") if finalist else None,
+        "validation": tuple(search.get("validation") or (None, None)),
+        "test": None if not test else tuple(test),
+        "candidates": search.get("candidates"),
+        "test_mae": test_mae,
+        "search": dict(search),
+    }
 
 
 def _carded(models: Sequence[Any]) -> List[Any]:
@@ -726,6 +791,10 @@ class ModelPipeline:
             listings[model.name] = checks[model.name].listing
             if plan is not None:
                 plans[model.name] = plan
+        if not forecast_only:
+            refuse_chained_on_test(
+                checks.items(), windows.test[0] if windows is not None and windows.test else test_start
+            )
         warn_about(listings, stacklevel=3)  # once, for every model, and before the hours a run can take
         shared = None
 
@@ -1024,6 +1093,11 @@ class ModelPipeline:
                 level,
             )
             checks.update({(zone, model.name): check for zone, check in by_zone.items()})
+        if not forecast_only:
+            refuse_chained_on_test(
+                ((f"{name} ({zone})", check) for (zone, name), check in checks.items()),
+                windows.test[0] if windows is not None and windows.test else test_start,
+            )
         # Once for every model and zone, before the hours a run can take.
         warn_about({f"{name} ({zone})": check.listing for (zone, name), check in checks.items()}, stacklevel=4)
 

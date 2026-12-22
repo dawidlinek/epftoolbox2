@@ -16,6 +16,10 @@ through their shifts, profiles and day aggregates (`InformationSet.chained_of`):
   row of the listing at `warn` and a refusal at `raise`: a chain whose first stage read something after its own issue time is
   never an honest chain by accident.
 
+- **Searched upstream.** An upstream model a search chose (`tune.SearchResult.best`) was chosen on data through its search's
+  validation end: what the upstream's manifests say of it is returned as `searched`, which a pipeline's run refuses where it
+  reaches its test period (`pipelines.model_pipeline.refuse_chained_on_test`) and the manifest records in `nested_search`.
+
 The manifest records each chained column the model reads (`ChainedInput.record()` and its coverage), whose identity a resume
 compares (`results.manifest.chained_differences`).
 """
@@ -52,10 +56,13 @@ _STEP = {"1h": 60, "15min": 15}
 
 @dataclass
 class ChainedCheck:
-    """What `check` found: the manifest's `chained_inputs` (None without a chained column) and the `late upstream` rows."""
+    """What `check` found: the manifest's `chained_inputs` (None without a chained column), the `late upstream` rows, and which
+    of the upstreams' models a search chose."""
 
     record: Optional[Dict[str, Dict[str, Any]]] = None
     listing: List[Dict[str, Any]] = field(default_factory=list)
+    # The upstreams' models a search chose (`searches`), as the manifest's `nested_search` names them: `chained.{column}`, `chained.{column}.{path}` -> where it was chosen.
+    searched: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -132,7 +139,20 @@ def check(
         )
     if problems and availability == "raise":
         raise InformationSetError("\n".join(problems))
-    return ChainedCheck(record, listing)
+    return ChainedCheck(record, listing, searches(information_set, uses))
+
+
+def searches(information_set: Optional[InformationSet], names: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """The upstreams' models a search chose behind these names (`ChainedInput.searched`), as the manifest's `nested_search`
+    names them. A model reads more than its lists: a sequence model's series, a per-row target's columns."""
+    if information_set is None or not information_set.chained_inputs():
+        return {}
+    found = {chained.column: chained for chained in map(information_set.chained_of, names) if chained is not None}
+    return {
+        f"chained.{column}" + (f".{path}" if path else ""): dict(search)
+        for column, chained in sorted(found.items())
+        for path, search in chained.searched.items()
+    }
 
 
 def coverage(

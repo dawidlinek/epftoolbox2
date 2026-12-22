@@ -1055,6 +1055,7 @@ def issue_manifest(plan: "IssuePlan", data: pd.DataFrame) -> Any:
         issue_days=state.weekdays,
         fit_path=plan.fit_path,
         chained_inputs=getattr(model, "_chained_record", None),
+        chained_searches=getattr(model, "_chained_searches", None),
     )
 
 

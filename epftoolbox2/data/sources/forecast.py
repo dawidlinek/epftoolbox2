@@ -105,6 +105,19 @@ class Upstream:
                 )
         return tuple(out)
 
+    def searched(self) -> Dict[str, Dict[str, Any]]:
+        """Where a search chose the upstream's models (`tune.SearchResult.best`), as their manifests record it: path -> `search`,
+        "" for the upstream itself, the member's name for an ensemble's leaf model, and after either the path of a model it
+        holds or reads itself (`nested_search`: "base", "chained.{column}"), so a chain of any length is known here."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for name, manifest in self.leaves:
+            prefix = name if self.manifest.get("kind") == _ENSEMBLE_KIND else ""
+            if manifest.get("search"):
+                out[prefix] = dict(manifest["search"])
+            for path, search in (manifest.get("nested_search") or {}).items():
+                out[f"{prefix}.{path}" if prefix else path] = dict(search)
+        return out
+
 
 class ForecastSource(DataSource):
     """The forecasts a `ModelPipeline` stored in `path` (its `save_dir`) for `model`, at one horizon, as the column `column`.
@@ -428,6 +441,7 @@ class ForecastSource(DataSource):
             unchecked=upstream.unchecked(issued),
             freq=upstream.freq,
             agg=self.agg,
+            searched=upstream.searched(),
         )
 
     def content_digest(self) -> Optional[str]:

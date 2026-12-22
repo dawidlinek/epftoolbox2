@@ -20,8 +20,10 @@ from epftoolbox2.data.sources import ForecastSource
 from epftoolbox2.data.transformers import LagTransformer
 from epftoolbox2.ensembles import AverageEnsemble
 from epftoolbox2.information_set import Availability, InformationSet, InformationSetError
-from epftoolbox2.models import OLSModel, _worker
+from epftoolbox2.models import OLSModel, ResidualModel, _worker
+from epftoolbox2.models._history import HistorySpec
 from epftoolbox2.models._worker import _worker_init, member_rows
+from epftoolbox2.models.base import BaseModel
 from epftoolbox2.pipelines import ModelPipeline
 from epftoolbox2.results.manifest import ManifestMismatchError
 from tests.synthetic import PREDICTORS, make_market_data
@@ -477,6 +479,104 @@ def test_an_ensemble_upstream_is_tainted_by_any_of_its_members(df, tmp_path):
 
 
 # -- the issue time and verify ---------------------------------------------------------------------------------------------
+
+
+def searched(model, through):
+    """`model` as `tune.SearchResult.best()` hands it out, chosen on data through `through`."""
+    model._search = {
+        "search": "load_bayes",
+        "validation": ["2023-02-10", through],
+        "data_through": through,
+        "validation_mae": 100.0,
+        "target": "load",
+        "horizons": [1],
+        "freq": "1h",
+        "issue_days": None,
+    }
+    return model
+
+
+class ReadsSeries(BaseModel):
+    """The least a model that reads history is: its `known_ahead` series are inputs, in no predictor list."""
+
+    def __init__(self, predictors, training_window=28, known_ahead=(), name="series"):
+        super().__init__(predictors, training_window, name=name)
+        self.known_ahead = list(known_ahead)
+
+    @property
+    def _model_kwargs(self):
+        return {"known_ahead": self.known_ahead}
+
+    def _fit_predict(self, train_x, train_y, test_x):
+        return float(train_y.mean()), []
+
+    def _history_spec(self, target):
+        return HistorySpec(14, self.known_ahead, (), target)
+
+
+def test_a_searched_upstream_is_refused_on_its_search_s_days_however_it_is_reached(df, tmp_path):
+    """A model a search chose stores validation forecasts on the days its settings were chosen on. A run whose test covers those
+    days and reads them as a column is refused before any fit, like the model itself: read directly, through an ensemble of the
+    upstream, by a ResidualModel's base, in a run over zones, two pipelines down the chain, or beside the predictor lists (a
+    sequence model's series, `normalise_by`). A later test runs, its manifest
+    records where the upstream was chosen (`nested_search`), and `report.choices()` has a row without a test MAE. A chained
+    column no predictor reads counts for nothing."""
+    through = "2023-03-31"
+    up = ModelPipeline(information_set=InformationSet("09:30", ZONE, rules=RULES), availability="warn")
+    up.add_model(searched(OLSModel(UPSTREAM, training_window=30, name="tuned"), through))
+    up.add_model(OLSModel(UPSTREAM, training_window=28, name="plain"))
+    up.add_ensemble(AverageEnsemble(["plain", "tuned"], name="avg"))
+    frame = df.drop(columns=[name for name in df.columns if name.startswith("load_d+")])
+    periods = {"validation": ("2023-02-10", through), "test": ("2023-04-01", "2023-04-20")}
+    up.run(frame, **periods, target="load", horizon=1, save_dir=str(tmp_path / "up"))
+
+    on_search, after = ("2023-03-31", "2023-04-02"), ("2023-04-01", "2023-04-03")
+    predictors = ["load_fc_d+1", "is_weekend_d+1"]
+    for model, path in (("tuned", "chained.load_fc"), ("avg", "chained.load_fc.tuned")):
+        source = ForecastSource(str(tmp_path / "up"), model=model, column="load_fc")
+        data, info = chained(df, source), INFO.with_source_rules([source])
+        save_dir = tmp_path / f"down_{model}"
+        pipeline = downstream(predictors, info, availability="warn")
+        with pytest.raises(
+            ValueError, match=f"'load_bayes' chose the model behind '{path}', whose stored forecasts it reads"
+        ):
+            pipeline.run(data, *on_search, horizon=1, save_dir=str(save_dir))
+        assert not save_dir.exists()  # before any fit: nothing written
+        report = pipeline.run(data, *after, horizon=1, save_dir=str(save_dir))
+        manifest = json.loads((save_dir / "price_m.manifest.json").read_text())
+        assert list(manifest["nested_search"]) == [path]
+        assert manifest["nested_search"][path]["data_through"] == through
+        for shown in (report, pipeline.report(str(save_dir), *after, horizon=1)):
+            row = shown.choices().iloc[0]
+            assert (row["ensemble"], row["chosen"]) == ("load_bayes", [f"price_m.{path}"])
+            assert np.isnan(row["test_mae"]) and np.isnan(row["gap"])
+        # the next pipeline of the chain knows it from this one's manifest
+        assert list(ForecastSource(str(save_dir), "price_m", "price_fc").chained_input().searched) == [path]
+
+    unread = downstream(["is_weekend_d+1", "price_d-1"], info, availability="warn")
+    unread.run(data, *on_search, horizon=1)
+    # what a model reads beside its lists: a sequence model's series, a per-row target's column
+    series = ReadsSeries(["is_weekend_d+1"], known_ahead=["load_fc"], name="price_m")
+    scaled = OLSModel(["is_weekend_d+1"], training_window=20, normalise_by="load_fc_d+1", name="price_m")
+    for reader in (series, scaled):
+        pipeline = ModelPipeline(information_set=info, availability="warn").add_model(reader)
+        with pytest.raises(ValueError, match="chose the model behind 'chained.load_fc.tuned'"):
+            pipeline.run(data, *on_search, horizon=1)
+        pipeline.run(data, *after, horizon=1, save_dir=str(tmp_path / type(reader).__name__))
+        manifest = json.loads((tmp_path / type(reader).__name__ / "price_m.manifest.json").read_text())
+        assert list(manifest["nested_search"]) == ["chained.load_fc.tuned"]
+    plain = ForecastSource(str(tmp_path / "up"), model="plain", column="load_fc")
+    assert plain.chained_input().searched == {}
+
+    residual = ModelPipeline(information_set=info, availability="warn")
+    base = OLSModel(predictors, training_window=20, name="b")
+    learner = OLSModel(["is_weekend_d+1"], name="l")
+    residual.add_model(ResidualModel(base, learner, refit="1D", warmup="2023-03-20", name="res"))
+    with pytest.raises(ValueError, match="res: .* chose the model behind 'base.chained.load_fc.tuned'"):
+        residual.run(data, *on_search, horizon=1)
+    zones = downstream(predictors, info, availability="warn")
+    with pytest.raises(ValueError, match=r"price_m \(PL\): .* chose the model behind 'chained.load_fc.tuned'"):
+        zones.run({"PL": data, "DE": data}, *on_search, horizon=1)
 
 
 @pytest.mark.parametrize("horizon", [1, 2])
