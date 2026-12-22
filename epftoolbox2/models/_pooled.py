@@ -39,6 +39,7 @@ from ..scalers.registry import make_scaler
 from ..scalers.standard import StandardScaler
 from ._calendar import FitUnit, listed_days, refit_anchor
 from ._engine import run_arguments
+from ._parent_watch import end_with_parent
 from ._worker import (
     pool_context,
     pool_start_note,
@@ -326,6 +327,7 @@ def pooled_inputs(
 
 def _pooled_init(zones, settings, model_cls, model_kwargs) -> None:
     """Initialiser of a pooled pool's worker: limit native threads, then load the inputs (`_worker._pool_init`'s rule)."""
+    end_with_parent()
     _limit_native_threads()
     _pooled_worker_init(zones, settings, model_cls, model_kwargs)
 

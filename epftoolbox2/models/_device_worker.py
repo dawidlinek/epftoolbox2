@@ -41,9 +41,10 @@ import threading
 import traceback
 from typing import Any, Callable, Dict, Optional
 
+from ._parent_watch import poll_parent, signal_when_parent_ends
+
 # The objects the child hosts, by key (in the child only).
 _HOSTED: Dict[str, Any] = {}
-_PR_SET_PDEATHSIG = 1  # linux/prctl.h
 
 
 class HostDied(RuntimeError):
@@ -76,41 +77,21 @@ def _await_parent_signal(parent: int) -> None:
             os._exit(0)
 
 
-def _poll_parent(parent: int) -> None:
-    """Where the kernel doesn't tell it: end the child once its parent is gone (its sentinel, else every second)."""
-    from multiprocessing.connection import wait
-
-    started_by = multiprocessing.parent_process()
-    sentinels = [started_by.sentinel] if started_by is not None else []
-    idle = threading.Event()
-    while True:
-        ready = wait(sentinels, timeout=1.0) if sentinels else idle.wait(1.0)
-        if sys.platform == "win32" and ready:  # the parent's handle: signalled when it exits
-            os._exit(0)
-        if os.getppid() != parent:
-            os._exit(0)
-        if ready:  # the parent let the pipe go but runs: watch its pid alone
-            sentinels = []
-
-
 def _watch_parent(parent: int, pdeathsig: bool) -> None:
     """Make the child end with `parent`, even in the middle of a call: on Linux (`pdeathsig`) the kernel signals it
-    (`PR_SET_PDEATHSIG`, SIGUSR1, blocked in every thread but one that waits for it), elsewhere a thread watches the parent."""
+    (`PR_SET_PDEATHSIG`, SIGUSR1, blocked in every thread but one that waits for it), elsewhere a thread watches the parent. Not
+    a pool worker's SIGKILL (`end_with_parent`): the thread that started this child may end while the process, and the child, go
+    on."""
     armed = False
     if pdeathsig and sys.platform.startswith("linux"):
-        try:
-            import ctypes
-
-            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})  # threads started later inherit the mask
-            threading.Thread(
-                target=_await_parent_signal, args=(parent,), daemon=True, name="epftoolbox2-parent-death"
-            ).start()
-            armed = ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, int(signal.SIGUSR1), 0, 0, 0) == 0
-        except (OSError, AttributeError, ValueError):
-            armed = False
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})  # threads started later inherit the mask
+        threading.Thread(
+            target=_await_parent_signal, args=(parent,), daemon=True, name="epftoolbox2-parent-death"
+        ).start()
+        armed = signal_when_parent_ends(signal.SIGUSR1)
     if not armed:
-        threading.Thread(target=_poll_parent, args=(parent,), daemon=True, name="epftoolbox2-parent-watch").start()
-    if os.getppid() != parent:  # it died before the watch was set
+        threading.Thread(target=poll_parent, args=(parent,), daemon=True, name="epftoolbox2-parent-watch").start()
+    if sys.platform != "win32" and os.getppid() != parent:  # it died before the watch was set
         os._exit(0)
 
 

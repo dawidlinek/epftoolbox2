@@ -29,6 +29,7 @@ from ._calendar import (
     rule_name,
     training_span,
 )
+from ._parent_watch import end_with_parent
 from ._row_target import (
     ZERO_WHEN,
     has_offset,
@@ -302,7 +303,9 @@ def _pool_init(hour_arrays, expanded_preds, config, model_cls, model_kwargs):
     set torch's OpenMP to one thread too). A thread count changes a torch fit's numbers, a forked worker inherits the parent's
     count whatever the environment says, and its bundled MKL left at the parent's count hangs on the first product after the
     parent's parallel work. More than one thread is refused where the pool forks (`check_torch_threads`). Without the setting
-    nothing imports torch."""
+    nothing imports torch. First of all, the worker is made to end with the process that started it (`end_with_parent`), as every
+    pool's is."""
+    end_with_parent()
     torch_threads = config.get("torch_threads")
     if torch_threads:
         from ._torch.runtime import pin_torch_threads

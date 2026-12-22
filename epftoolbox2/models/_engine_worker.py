@@ -79,6 +79,7 @@ from ..scalers.vst import AsinhScaler, MirrorLogScaler, NPITScaler, PolyScaler
 from . import _worker as worker
 from ._cv_stats import block_rows, block_stats
 from ._lars import CV_FOLDS
+from ._parent_watch import end_with_parent
 from ._stats import (
     MIN_ROWS,
     RIDGE_ROUNDING_MAX,
@@ -364,6 +365,7 @@ def inputs_of_model(name: str, inputs: TaskInputs) -> ModelInputs:
 
 def _engine_init(hour_arrays: Dict, models: Sequence[tuple]) -> None:
     """Initialiser of an engine pool: native threads limited as `_worker._pool_init` limits them, then every model's inputs."""
+    end_with_parent()
     _limit_native_threads()
     _engine_load(hour_arrays, models)
 
