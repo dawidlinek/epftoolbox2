@@ -189,7 +189,7 @@ For a predictor function it shows [the distinct lists first](/epftoolbox2/model-
 | `price` of an `EntsoeSource("CH", ...)` | published 12:00 Zurich on D-1: the legal bound for the Swiss auction (gate 11:00). Its first-seen time, about 11:05 to 11:30, is unmeasured: measure it before issuing at 11:45 | `snapshot` |
 | `load_actual` (A65/A16) | 1h after the end of the delivery period | `latest_revision` |
 | `load_forecast` (A65/A01) | published 10:00 Brussels on the date before the delivery day: the later of the data's local date and Brussels' (an `EntsoeSource` names its area's zone, see below) | `latest_revision` |
-| `load_forecast_daily_min`/`_max` (A65/A31) | published Friday 10:00 Brussels for the whole following Monday-to-Sunday week of the data's local dates, each market's own (a bound `EntsoeSource` names its market's zone, see below) | `latest_revision` |
+| `load_forecast_daily_min`/`_max` (A65/A31) | published Friday 10:00 Brussels for the whole following Monday-to-Sunday week: the later of the data's week and Brussels', each market's own east of Brussels (a bound `EntsoeSource` names its market's zone, see below) | `latest_revision` |
 | `generation_*_forecast` (A69 wind/solar) | published 18:00 Brussels on the date before the delivery day (legal deadline, Reg. 543/2013 Art. 14(2)(d)), the delivery day read as for `load_forecast` | `latest_revision` |
 | `generation_*` (A75 actual generation) | 1h after the end of the delivery period | `latest_revision` |
 | `installed_capacity_*` (A68 installed capacity per production type; an `EntsoeSource`'s, prefixed or not, through `with_source_rules` in its market's dates and clock) | published 00:00 seven days before the delivery day, both of the data's zone (an `EntsoeSource`'s of its market's zone, so a frame west of the market, UTC or New York, doesn't read 1 January a day early): one value a year, due a week before the year begins (Art. 14(1)(a)), so exact for 1 January and early enough for every other day; a lead of up to 7 days (`_d+7`) is known, a longer one can reach next year's value and is late | `latest_revision` |
@@ -206,17 +206,30 @@ An `EnergyChartsSource`'s columns (prefixed `ec_` by default, so none falls to a
 [EnergyChartsSource](/epftoolbox2/data-sources/energy-charts/#vintages-and-availability).
 
 A31 holds one value per local date of each market's Monday-to-Sunday week, and every TSO publishes the next week on Friday two hours
-before the 12:00 CET gate closure. So the built-in rule is `Availability.weekly("friday", "10:00", week_zone="data")`: the week is
-read in the data's local dates, and the publication instant is 10:00 Brussels in every zone. On an hourly frame in Helsinki the first
-hour of a Monday belongs to the week it starts, though it is Sunday in Brussels, and in Lisbon or Dublin the last hour of a Sunday to
-the week it ends.
+before the 12:00 CET gate closure. A built-in rule can't tell whose week a column holds, and the data's dates are the market's only on
+a frame in the market's zone: with `DataPipeline(timezone=None)` Warsaw's Monday starts at 23:00Z on Sunday, in the week before by
+UTC's dates. So the built-in rule is `Availability.weekly("friday", "10:00", week_zone="later_of_data_and_rule")`: the week is the
+later of the data's (read as `week_zone="data"` reads it) and Brussels', and the publication instant is 10:00 Brussels in every zone.
+That is never earlier than the week of the hour's Brussels date, on any frame and issue clock. On an hourly frame in Helsinki the
+first hour of a Monday belongs to the week it starts, though it is Sunday in Brussels. On Brussels' clock (DE_LU, AT, PL and every
+other CET zone) every instant is the data's week's, to the bit, on a frame in the market's zone and on one left in UTC issued on the
+market's or Brussels' clock.
 
-A frame in another zone than the issue time's (left in UTC, or at a fixed offset) still holds each value of the market's date: with
-`DataPipeline(timezone=None)` Warsaw's Monday starts at 23:00Z on Sunday. There the week is read in the issue zone's dates too, and
-the later of the two weeks counts, so it is never early, except on a UTC frame issued in UTC, where Monday's first hour can still be read early (a strict xfail in `tests/test_known_issues.py`). With the issue in the market's zone (`InformationSet("12:00",
-"Europe/Lisbon")`) that is exact on any frame; with neither zone the market's, a Lisbon frame issued on Brussels time say, the last
-hour of a Sunday is taken as published a week late. A rule from `with_source_rules` (below) or one of your own with `week_zone=` the
-market's zone reads the market's week on any frame.
+`week_zone="data"` alone reads the week in the data's dates, and on a frame in another zone than the issue time's (left in UTC, or at
+a fixed offset) in the issue zone's dates too, the later of the two weeks counting: exact when the issue zone is the market's, a week
+late on the last hour of a Sunday where neither is (a Lisbon frame issued on Brussels time), and early on a market's frame left in UTC
+and issued in UTC, where both weeks are UTC's (15 cells of three January weeks on a Warsaw frame, which the built-in rule's Brussels
+week closes). Where the built-in rule isn't exact:
+
+- West of Brussels (Lisbon, Dublin) it keeps the Brussels week in the hours that are Monday there already: the last hour of a Sunday,
+  and a daily row of a Sunday (read at its last hour), is taken as published a week late, so `load_forecast_daily_*_d+9` is late on
+  Fridays at noon.
+- East of Brussels on a frame in another zone than the market's, issued on such a clock (Helsinki's hours on a UTC frame issued in
+  UTC or on Brussels time, the default issue zone), the first hour of a Monday can still be read a week early, as the Brussels week always read it.
+
+A rule from `with_source_rules` (below), which `Workflow` applies, or one of your own with `week_zone=` the market's zone reads the
+market's week exactly on any frame and issue clock; `week_zone="data"` does on a frame in the market's zone, or with the issue time
+in it.
 
 The day-ahead load forecast `load_forecast` (A65/A01) and wind and solar forecast `generation_*_forecast` (A69) are submitted by
 each TSO per local day of its own area: every period starts at the area's local midnight (checked live for FI, GR, PT and IE, both
@@ -333,7 +346,10 @@ pipeline = ModelPipeline(information_set=info)
     Availability.weekly(weekday="friday", time="10:00")       # published once for the whole next week,
                                                                 # a week of `timezone`'s dates
     Availability.weekly("friday", "10:00", week_zone="data")  # the week of the data's local dates, published
-                                                                # 10:00 Brussels: the built-in A31 rule
+                                                                # 10:00 Brussels
+    Availability.weekly("friday", "10:00", week_zone="later_of_data_and_rule")
+                                                                # the later of that week and Brussels': the
+                                                                # built-in A31 rule
     Availability.weather_run(delay="6h")                      # a rolling forecast run ~ row time + delay
     Availability.as_of("09:00", "Europe/Brussels")             # known at a fixed time on the issue day D;
                                                                 # a leading `_d+k` doesn't change that, a
@@ -502,7 +518,8 @@ info = InformationSet("09:00", "Europe/Brussels", rules={
   read too, and the later counts, as a weekly rule's `week_zone="data"` is: exact when the issue zone is the values' own, never
   earlier than the issue zone's date.
 - **`"later_of_data_and_rule"`**: the later of the date `"data"` reads and `timezone`'s, so never earlier than `timezone`'s day:
-  the built-in A65/A01 and A69 rules', each market's own day east of Brussels and the Brussels day elsewhere.
+  the built-in A65/A01 and A69 rules', each market's own day east of Brussels and the Brussels day elsewhere. A weekly rule's
+  `week_zone` takes it too, for the week: the built-in A31 rule's.
 
 The publication instant stays `time` in `timezone`, on the date `days_before` before the delivery day. A validity period
 (`.during()`) holds for the delivery days of `day_zone`. `daily_close` takes it too; any other kind raises. YAML and manifests write

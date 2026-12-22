@@ -477,10 +477,13 @@ report = pipeline.report("fridays", test=("2023-01-01", "2024-12-31"), horizons=
   `planned` in `forecast_counts()` counts the listed days alone, with the clock's rule above.
 - **The information set sees the listed days alone.** The check before any fit, the `availability="warn"` listing and
   [`verify`](/epftoolbox2/model-pipeline/verification/) look only at them, so a column published weekly is known or late by the
-  weekday. `Availability.weekly("friday", "10:00", week_zone="data")`, the rule of the ENTSO-E week-ahead load forecast, publishes
-  a Monday-to-Sunday week of the data's local dates on the Friday before it, at 10:00 Brussels. For an issue time after 10:00, `load_forecast_daily_max_d+9` is the Sunday of next week on a Friday,
+  weekday. `Availability.weekly("friday", "10:00", week_zone="later_of_data_and_rule")`, the rule of the ENTSO-E week-ahead load
+  forecast, publishes a Monday-to-Sunday week of the data's local dates, never earlier than Brussels' week, on the Friday before it,
+  at 10:00 Brussels. For an issue time after 10:00, `load_forecast_daily_max_d+9` is the Sunday of next week on a Friday,
   published that morning: known. On a Monday it is the Wednesday of next week, published on this week's Friday, still four days away:
-  late. So `availability="raise"` passes it with `issue_days=["friday"]` and refuses it in a run of every day. A predictor function
+  late. So `availability="raise"` passes it with `issue_days=["friday"]` and refuses it in a run of every day. (West of Brussels a
+  daily row of a Sunday is read at its last hour, Monday in Brussels, so D+9 is late on Fridays too by the built-in rule; the rule
+  of an `EntsoeSource` names the market's week, see [Information Set](/epftoolbox2/model-pipeline/information-set/).) A predictor function
   is planned on the listed days alone: what it reads on another weekday is no leak of this run.
 - **The results know the weekdays.** The manifest records `issue_days`, by name and in week order, when they aren't all seven, and
   a resume with other weekdays raises `ManifestMismatchError`. `report()` reads them from the manifests, and raises `ValueError` for
