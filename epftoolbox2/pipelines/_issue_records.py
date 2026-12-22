@@ -5,8 +5,8 @@
   each key's list hash, and its hash (`snapshot_hash`), the `snapshot` every record of the revision carries;
   `write_snapshot` writes it as `inputs.parquet`, `read_snapshot` reads it back and checks the hash.
 - `quality(frame, refresh, rules, issue, zone=)`: `quality.json`, per source the refresh status and the last valid timestamp of each
-  column, and per input column the missing cells on the issue rows, the cells its `{column}_imputed` flag marks, its last valid
-  timestamp and its vintage class.
+  column, and per input column the cells missing from the input on the issue rows, how many of them its `{column}_imputed` flag
+  marks as filled, the timestamp of its last value that isn't a filled one, and its vintage class.
 - `check(records, checks, clock_periods)`: the checks before export over the revision's member records
   (`results.checks.check_records`); `CheckOutcome.to_dict(checks)` is `checks.json`.
 - `refresh_record(refresh)` (`refresh.json`) and `waits_record(polls)` (`waits.json`): a refresh record and the polls of a wait
@@ -24,13 +24,13 @@ import hashlib
 import json
 import math
 import os
-import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
+from .._imputed import filled_cells, imputed_flag, is_imputed_flag
 from ..models.context import list_hash
 from ..results.checks import CheckOutcome, ForecastChecks, check_records
 
@@ -45,8 +45,6 @@ _SNAPSHOT_TAG = b"epftoolbox2 snapshot 1\n"
 _META_HASH = b"epftoolbox2.snapshot"
 _META_ISSUE = b"epftoolbox2.issue"
 _META_LISTS = b"epftoolbox2.lists"
-_IMPUTED = "_imputed"
-_SHIFT = re.compile(r"^(?P<base>.+)(?P<shift>_d[+-]\d+)$")
 
 
 def _day(issue: Any) -> datetime.date:
@@ -269,17 +267,6 @@ def _sources(refresh: Any) -> Optional[Dict[str, Dict[str, Any]]]:
     return out
 
 
-def imputed_flag(frame: pd.DataFrame, column: str) -> Optional[str]:
-    """The column flagging `column`'s imputed cells (`ImputeTransformer(flag=True)`): `{column}_imputed`, or for a shifted column
-    `x_d+1` the flag shifted with it, `x_imputed_d+1`; None if the frame has neither."""
-    if f"{column}{_IMPUTED}" in frame.columns:
-        return f"{column}{_IMPUTED}"
-    shifted = _SHIFT.match(column)
-    if shifted is not None and f"{shifted['base']}{_IMPUTED}{shifted['shift']}" in frame.columns:
-        return f"{shifted['base']}{_IMPUTED}{shifted['shift']}"
-    return None
-
-
 def _step_minutes(index: pd.DatetimeIndex) -> int:
     """The spacing of a frame's rows in minutes, from its UTC instants: 60 for hourly and daily frames, as the rules read them."""
     if len(index) < 2:
@@ -301,14 +288,6 @@ def _row_length(index: pd.DatetimeIndex) -> pd.Timedelta:
         return pd.Timedelta(0)
     spacing = pd.Timedelta(int(np.median(np.diff(instants))), "ns")
     return pd.Timedelta(0) if spacing >= pd.Timedelta(days=1) else spacing
-
-
-def is_imputed_flag(column: str) -> bool:
-    """Whether a column is an `ImputeTransformer(flag=True)` flag, `x_imputed`, or one shifted with its column, `x_imputed_d+1`."""
-    if column.endswith(_IMPUTED):
-        return True
-    shifted = _SHIFT.match(column)
-    return shifted is not None and shifted["base"].endswith(_IMPUTED)
 
 
 def issue_instant(issue: Any, zone: str, rules: Any = None) -> pd.Timestamp:
@@ -349,11 +328,12 @@ def quality(
     - `sources`: per source of `refresh` (8b's `RefreshRecord` or a mapping of its shape; see `_sources` for the two fields read)
       its status and each column's last valid timestamp; None without a refresh record (a frame used as given).
     - `columns`: per input column (`columns`, else every column of the frame but the imputation flags, shifted ones too)
-      `issue_rows` (rows dated D in `zone`), `missing` (of those, cells without a value), `imputed` (of those, cells its flag
-      marks; None without a flag column) and `flag` (that column), `last_valid` (the stamp of the latest row with a value
-      whose period is over by `issued_at`: rows are stamped at their period's start, so the row of 11:00 on an hourly frame is
-      complete at 12:00 and not known at an issue time of 11:45; by instants, whatever the order of the rows; None for none)
-      and `vintage` (its rule's class in `rules`, an `InformationSet`; None without one). A naive index raises.
+      `issue_rows` (rows dated D in `zone`), `missing` (of those, cells without a value of the input's own: empty, or filled by
+      an `ImputeTransformer`), `imputed` (of the missing, cells its flag marks as filled; None without a flag column) and `flag`
+      (that column), `last_valid` (the stamp of the latest row with a value of its own, never a filled one, whose period is over
+      by `issued_at`: rows are stamped at their period's start, so the row of 11:00 on an hourly frame is complete at 12:00 and
+      not known at an issue time of 11:45; by instants, whatever the order of the rows; None for none) and `vintage` (its
+      rule's class in `rules`, an `InformationSet`; None without one). A naive index raises.
 
     A cell the frame holds is never judged: no value is called implausible or turned into a missing one (validators stay
     advisory, step 8's decision 17)."""
@@ -372,18 +352,15 @@ def quality(
     out: Dict[str, Dict[str, Any]] = {}
     for column in columns:
         values = frame[column]
-        present = values.notna().to_numpy()
         flag = imputed_flag(frame, column)
-        flagged = None
-        if flag is not None:
-            marks = frame[flag].to_numpy(dtype=np.float64, na_value=0.0)[rows]
-            flagged = int(np.count_nonzero(marks != 0))
+        filled = filled_cells(frame, column)
+        present = values.notna().to_numpy() & ~filled  # a filled cell holds no value of the input's own
         stamped = index[present & known]
         last = stamped.max() if len(stamped) else None
         out[column] = {
             "issue_rows": int(rows.sum()),
             "missing": int(np.count_nonzero(~present[rows])),
-            "imputed": flagged,
+            "imputed": None if flag is None else int(np.count_nonzero(filled[rows])),
             "flag": flag,
             "last_valid": _iso(last),
             "vintage": _vintage(rules, column, step),

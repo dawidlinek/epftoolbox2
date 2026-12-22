@@ -262,7 +262,7 @@ def test_quality_counts_missing_and_imputed_cells_on_the_issue_rows():
     assert set(columns) == {"price", "load_d+1", "exaa_d+1", "wind_d+1"}  # not the flag
     assert columns["load_d+1"] == {
         "issue_rows": 25,
-        "missing": 0,
+        "missing": 3,  # the input has none of them, whatever fills them
         "imputed": 3,
         "flag": "load_d+1_imputed",
         "last_valid": "2026-10-25T10:00:00+01:00",  # the 11:00 row isn't over at 11:45
@@ -296,6 +296,33 @@ def test_a_shifted_column_finds_its_shifted_flag():
     assert imputed_flag(frame, "wind") == "wind_imputed"
     assert imputed_flag(frame, "load") is None
     assert quality(frame, None, None, ISSUE, zone=ZONE)["columns"]["load_d+1"]["imputed"] == 1
+
+
+def test_a_feed_that_stopped_is_missing_however_long_it_is_filled():
+    """`load_actual` ends on 1 May; filled to the end of the frame, it reads as twenty days of values. The quality record of 21 May
+    says what the input has: no cell of the day, and a last value on 1 May."""
+    index = pd.date_range("2024-04-01", "2024-05-24", freq="1h", tz=ZONE, inclusive="left")
+    raw = pd.DataFrame({"load_actual": np.arange(len(index), dtype=float)}, index=index)
+    raw.loc["2024-05-02":, "load_actual"] = np.nan
+    rules = InformationSet("11:45", ZONE, rules={"load_actual": Availability.realised("1h")})
+    found = {}
+    for name, frame in (("raw", raw), ("filled", ImputeTransformer("load_actual").transform(raw))):
+        found[name] = quality(frame, None, rules, "2024-05-21", zone=ZONE)["columns"]["load_actual"]
+        assert (found[name]["issue_rows"], found[name]["missing"]) == (24, 24), name
+        assert found[name]["last_valid"] == "2024-05-01T23:00:00+02:00", name
+    assert found["raw"]["imputed"] is None and found["filled"]["imputed"] == 24
+
+
+def test_a_filled_series_named_like_a_flag_is_none():
+    """`ImputeTransformer(suffix="_imputed")` writes the filled price to `price_imputed`: values, not flags of `price`."""
+    index = pd.date_range(ISSUE, periods=3, freq="1h", tz=ZONE)
+    raw = pd.DataFrame({"price": [50.0, np.nan, 70.0]}, index=index)
+    frame = ImputeTransformer("price", suffix="_imputed").transform(raw)
+    assert imputed_flag(frame, "price") is None
+    assert imputed_flag(frame, "price_imputed") == "price_imputed_imputed"
+    found = quality(frame, None, None, ISSUE, zone=ZONE, columns=["price", "price_imputed"])["columns"]
+    assert (found["price"]["missing"], found["price"]["imputed"]) == (1, None)
+    assert (found["price_imputed"]["missing"], found["price_imputed"]["imputed"]) == (1, 1)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
