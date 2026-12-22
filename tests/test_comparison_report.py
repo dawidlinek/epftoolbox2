@@ -842,7 +842,9 @@ def test_an_evaluator_editing_its_frame_in_place_does_not_change_the_next_table(
 
         def compute(self, df, **kwargs):
             df["prediction"] -= 1000.0
-            df["prediction"].to_numpy()[:] = 0.0
+            values = df["prediction"].to_numpy()
+            if values.flags.writeable:  # pandas 3 hands out a read-only view
+                values[:] = 0.0
             return 0.0
 
     report = jsonl_report(tmp_path, study(SHORT))

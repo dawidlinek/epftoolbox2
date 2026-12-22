@@ -823,7 +823,7 @@ def test_nmae_of_a_zero_mean_is_nan():
 
 
 def test_a_run_on_a_frame_in_an_unnamed_fixed_offset_joins_its_own_columns(monkeypatch):
-    import pytz
+    pytz = pytest.importorskip("pytz")  # pandas 3 doesn't install it
 
     from epftoolbox2.models import OLSModel
     from epftoolbox2.pipelines import ModelPipeline

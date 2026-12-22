@@ -48,7 +48,7 @@ def test_dm_columns_in_the_summary():
         "DM n_forecasts",
     ]
     assert table.loc["base", "DM ratio"] == 1.0 and np.isnan(table.loc["base", "DM p"])
-    assert table.loc["base", "DM verdict"] is None
+    assert pd.isna(table.loc["base", "DM verdict"])  # None, or NaN in the string columns of pandas 3
     assert table.loc["better", "DM verdict"] == "better"
     assert table.loc["better", "DM n_days"] == 70 and table.loc["better", "DM n_forecasts"] == 70 * 24
     assert (table["DM m"] == 2).all()
@@ -111,7 +111,7 @@ def test_a_small_group_has_no_verdict_and_no_collapsed_interval():
     days = table[(table["year"] == 2024) & (table["model"] == "better")].iloc[0]
 
     assert days["DM n_days"] == 3
-    assert days["DM verdict"] is None
+    assert pd.isna(days["DM verdict"])
     assert np.isnan(days["DM ci_low"]) and np.isnan(days["DM ci_high"])
     assert np.isfinite(days["DM ratio"]) and np.isfinite(days["DM p"])
     whole = table[(table["year"] == 2023) & (table["model"] == "better")].iloc[0]

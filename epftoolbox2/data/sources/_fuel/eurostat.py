@@ -34,7 +34,8 @@ def parse_csv(text: str) -> Dict[str, Dict[str, pd.Series]]:
     for row in reader:
         label = row["TIME_PERIOD"]
         try:
-            period = pd.Timestamp(pd.Period(label, freq="M").start_time)
+            # By format: `pd.Period` reads "July" as July of the year 1, which pandas 3 accepts.
+            period = pd.Timestamp(pd.to_datetime(label, format="%Y-%m"))
             number = float(row["OBS_VALUE"]) if row["OBS_VALUE"] not in ("", None) else np.nan
         except (ValueError, TypeError):
             raise FuelSourceError(

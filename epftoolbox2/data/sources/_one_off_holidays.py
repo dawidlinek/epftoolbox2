@@ -11,7 +11,7 @@ read. The date is the first one the source shows: the act's publication in the o
 announcement where that came first and is documented. Where the day itself could not be established, it is the latest one the
 source allows (a bound, so the holiday counts as known later than it was, never earlier): Germany 2017-10-31 and Bulgaria
 2015. A date of `None` is for a day no bound can be defended for: it counts as known only on the day itself (the
-conservative fallback); no row needs it today. The rule treats a holiday as known from the END of its announcement date (a
+conservative fallback). The rule treats a holiday as known from the END of its announcement date (a
 forecast issued on that day may not have had it).
 
 Rows marked "weaker source" could not be confirmed as well as the others (a newspaper, a compilation, a copy of the document, a
@@ -65,6 +65,8 @@ ANNOUNCED: Dict[Tuple[str, Optional[str], str], Tuple[Optional[str], str]] = {
         "2024-07-20",
         "https://umwelt-online.de/recht/arbeitss/arbeitsrecht/laender/bln/z24_0460.htm",
     ),
+    # Barcelona's local holiday: when it was published could not be established, so it counts as known on the day itself.
+    ("ES", "Barcelona", "2016-02-12"): (None, "no source read"),
     # Spain, regional calendars: Galicia's 2015 day appears in the national compilation (BOE 24 Oct 2014; the Galician
     # decree itself was not found, so this is the latest of what is known: weaker source); the Basque 2016 (a copy of the
     # calendar, weaker source) and 2022 calendars by decree.
@@ -176,6 +178,9 @@ ANNOUNCED: Dict[Tuple[str, Optional[str], str], Tuple[Optional[str], str]] = {
         "2022-11-06",
         "https://www.gov.uk/government/news/bank-holiday-proclaimed-in-honour-of-the-coronation-of-his-majesty-king-charles-iii",
     ),
+    # Scotland only: confirmed by the Scottish Government on 5 Feb 2026 (proposed on 5 Jan; the Royal Proclamation is of 3 Feb,
+    # and when that was first public could not be established, so the later date is kept).
+    ("GB", "SCT", "2026-06-15"): ("2026-02-05", "https://www.gov.scot/news/world-cup-bank-holiday-confirmed/"),
     # Ireland: announced by the government on 19 Jan 2022 (a newspaper, weaker source), S.I. 50/2022 signed 7 Feb 2022.
     ("IE", None, "2022-03-18"): (
         "2022-01-19",

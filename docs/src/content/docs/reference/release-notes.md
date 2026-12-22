@@ -401,6 +401,12 @@ an issue day it didn't sample.
 
 ### Fixed
 
+- **pandas 3.** Its time stamps count in microseconds by default, and three places read them as nanoseconds. `ForecastSource`
+  returned every value at an instant in 1970, so a chained column was empty; `FuelSource` gave an age of 0 days for every value, so
+  none was ever stale; `ShapeModel` counted its native days wrongly, so its fits were skipped. Results made with pandas 2 are
+  not affected.
+- **A component shared by two pipelines of different zones always raises.** The first pipeline was told from the second by its
+  memory address, which Python can reuse once the first is freed, so now and then the second took the component over.
 - **`day_in_test` of a plain run resumed over an earlier `test_start` was stale.** `iter_details()` and the CSV and Excel exporters gave the stored count of the old run for its days. It is now counted from the report's `test_start`, as for a run with validation. Predictions and results files are unchanged.
 - **`summary()` warns when the models hold different forecast keys.** Its `MAE` column is each model's own, so it can compare different samples; the warning names each model's count and the comparisons on common keys. No number changes.
 - **`Workflow.run()` works on a standard Python 3.13+ where workers are spawned.** It set `PYTHON_GIL=0` on every build, and a standard

@@ -200,7 +200,7 @@ def by_hand(utc_frame, spec, day, horizon, freq):
     later = pd.DatetimeIndex([cut + (i + 1) * step for i in range(ahead)])
 
     def values(name, instants):
-        return utc_frame[name].reindex(instants).to_numpy()
+        return utc_frame[name].reindex(instants).to_numpy(copy=True)
 
     past = {}
     for name in spec.past:
@@ -521,7 +521,9 @@ def test_what_the_accessor_refuses(hourly):
     with pytest.raises(ValueError, match="no column"):
         history_batch(HistorySpec(CONTEXT, ("absent",)), hourly, ["2023-06-14"], INFO)
     off = hourly.copy()
-    off.index = off.index + pd.Timedelta(minutes=5) * (off.index == pd.Timestamp("2023-06-10 05:00", tz=ZONE))
+    off.index = off.index + pd.Timedelta(minutes=5) * (off.index == pd.Timestamp("2023-06-10 05:00", tz=ZONE)).astype(
+        int
+    )
     with pytest.raises(ValueError, match="off the 1h steps"):
         history_batch(PRICE, off, ["2023-06-14"], INFO)
     slow = InformationSet(rules={"price": Availability.published("13:00", -40)})

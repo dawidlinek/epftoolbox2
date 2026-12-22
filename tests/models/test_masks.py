@@ -202,7 +202,7 @@ def test_nothing_after_the_issue_day_moves_its_forecasts(late_market, lists, iss
         after = dates > np.datetime64(day)
         changed = late_market.copy()
         columns = [c for c in late_market.columns if late_market[c].dtype.kind == "f"]
-        values = changed[columns].to_numpy()
+        values = changed[columns].to_numpy(copy=True)
         shifted = after[:, None] & np.isfinite(values)
         values[shifted] += np.random.default_rng(1).normal(0, 3, size=int(shifted.sum()))
         changed[columns] = values

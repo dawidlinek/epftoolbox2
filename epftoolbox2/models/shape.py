@@ -49,7 +49,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
-from .._date_utils import shift_calendar_days
+from .._date_utils import epoch_ns, shift_calendar_days
 from ..data.transformers.period_stats import hour_starts
 from ..results.store import outside_stacklevel
 from . import _chained, _contract, _row_target
@@ -508,7 +508,7 @@ class ShapeModel(BaseModel):
         """(the local dates of the frame's rows as ordinals, whether each is native), one entry per distinct date, sorted."""
         index = target.index
         wall = index.tz_localize(None) if index.tz is not None else index
-        ordinals = np.asarray(wall.normalize().asi8 // pd.Timedelta(days=1).value, dtype=np.int64) + _EPOCH_ORDINAL
+        ordinals = np.asarray(epoch_ns(wall.normalize()) // pd.Timedelta(days=1).value, dtype=np.int64) + _EPOCH_ORDINAL
         flags = pd.Series(self._native_rows(target)).groupby(ordinals).any()
         return flags.index.to_numpy(dtype=np.int64), flags.to_numpy(dtype=bool)
 
@@ -834,7 +834,7 @@ class ShapeModel(BaseModel):
         dated from `native - h` on, with `"distinct"` by the frame's own native dates."""
         index = data.index
         wall = index.tz_localize(None) if index.tz is not None else index
-        rows = np.asarray(wall.normalize().asi8 // pd.Timedelta(days=1).value, dtype=np.int64) + _EPOCH_ORDINAL
+        rows = np.asarray(epoch_ns(wall.normalize()) // pd.Timedelta(days=1).value, dtype=np.int64) + _EPOCH_ORDINAL
         if self.native != NATIVE_DISTINCT:
             first = datetime.date.fromisoformat(self.native).toordinal()
             return {hz: rows + hz >= first for hz in horizons}

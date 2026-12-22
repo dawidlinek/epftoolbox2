@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 import yaml
 
+from epftoolbox2._date_utils import epoch_ns
 from epftoolbox2.information_set import (
     Availability,
     InformationSet,
@@ -1097,7 +1098,9 @@ def test_profile_verdicts_match_the_delivery_each_cell_holds(data_zone, rule_zon
     a day lag onto a skipped hour) hold no delivery and are not compared."""
     start = pd.Timestamp(switch) - pd.Timedelta(days=4)
     index = pd.date_range(start, start + pd.Timedelta(days=9), freq="h", tz=data_zone, inclusive="left")
-    raw = pd.DataFrame({"px": (index.asi8 // 60_000_000_000).astype(float)}, index=index)  # minutes since the epoch
+    raw = pd.DataFrame(
+        {"px": (epoch_ns(index) // 60_000_000_000).astype(float)}, index=index
+    )  # minutes since the epoch
     columns = ["px", "px_d-1", "px_d+1"]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # the 23- and 25-hour days of a DST index
@@ -1358,7 +1361,9 @@ def test_day_aggregate_verdicts_match_the_latest_delivery_each_cell_holds(data_z
     benchmark source's index only labels a wall clock, see its rules below). Days the transformer leaves NaN (a day lag onto a skipped hour makes a day incomplete) are not compared."""
     start = pd.Timestamp(switch) - pd.Timedelta(days=4)
     index = pd.date_range(start, start + pd.Timedelta(days=9), freq="h", tz=data_zone, inclusive="left")
-    raw = pd.DataFrame({"px": (index.asi8 // 60_000_000_000).astype(float)}, index=index)  # minutes since the epoch
+    raw = pd.DataFrame(
+        {"px": (epoch_ns(index) // 60_000_000_000).astype(float)}, index=index
+    )  # minutes since the epoch
     columns = ["px", "px_d-1", "px_d+1"]
     data = LagTransformer(columns="px", lags=[1, -1], freq="day").transform(raw)
     data = DailyStatsTransformer(columns=columns, stats=["max", "last"]).transform(data)
@@ -1445,7 +1450,7 @@ def test_hour_lag_verdicts_match_the_delivery_each_cell_holds(data_zone, switch,
     day's on some rows of the day and another's on the rest, around both switches."""
     start = pd.Timestamp(switch) - pd.Timedelta(days=5)
     index = pd.date_range(start, start + pd.Timedelta(days=10), freq=freq, tz=data_zone, inclusive="left")
-    raw = pd.DataFrame({"px": (index.asi8 // 60_000_000_000).astype(float)}, index=index)
+    raw = pd.DataFrame({"px": (epoch_ns(index) // 60_000_000_000).astype(float)}, index=index)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # the 23- and 25-hour days of a DST index
         data = DailyStatsTransformer(columns="px", stats=["max"], freq=freq).transform(raw)

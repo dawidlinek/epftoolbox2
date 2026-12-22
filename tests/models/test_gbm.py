@@ -981,6 +981,8 @@ def test_gbm_metrics_match_golden(name):
 def test_the_gbm_golden_is_of_the_lock_s_versions():
     """Each family's release in the golden file is the one `uv.lock` pins for Python 3.12 and later (the `gbm-extra` job's),
     so the locked cells compare it. Moving the lock's package means writing the file again."""
+    if os.environ.get("EPF_NEWEST_DEPENDENCIES"):
+        pytest.skip("uv.lock is upgraded in place in this CI job; the golden file is of the committed one")
     lock = (ROOT / "uv.lock").read_text()
     for name, values in json.loads(GOLDEN_FILE.read_text()).items():
         found = re.findall(rf'\[\[package\]\]\nname = "{values["package"]}"\nversion = "([^"]+)"', lock)

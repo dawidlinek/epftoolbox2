@@ -54,7 +54,7 @@ def day_records(target, ids, actual, prediction, horizon=1, freq=None):
         row = {
             "run_date": run.date().isoformat(),
             "target_date": pd.Timestamp(target).date().isoformat(),
-            "run_weekday": int(run.dayofweek),
+            "run_weekday": int(run.weekday()),
             "hour": int(period),
             "horizon": horizon,
             "day_in_test": 0,

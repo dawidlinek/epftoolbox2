@@ -253,7 +253,7 @@ class TestDefaultOutputUnchanged:
         ]
         expected = pd.DataFrame(
             {"price": [float(h) for h in range(24)]},
-            index=pd.date_range("2024-07-01 22:00", periods=24, freq="h", tz="UTC"),
+            index=pd.date_range("2024-07-01 22:00", periods=24, freq="h", tz="UTC").as_unit("ns"),
         )
         pd.testing.assert_frame_equal(df, expected, check_exact=True, check_freq=False)
         assert list(df.columns) == ["price"] and df["price"].dtype == "float64" and df.index.tz is not None

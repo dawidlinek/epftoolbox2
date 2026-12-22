@@ -9,6 +9,7 @@ are hashed once per process and compared on resume with its runtime; its card is
 
 import dataclasses
 import hashlib
+import importlib.metadata
 import json
 import os
 import pickle
@@ -270,10 +271,13 @@ def test_the_pins_agree_with_packaging_on_a_grid():
     (installed with pytest, not with the core) has them, with pre-releases allowed."""
     specifiers = pytest.importorskip("packaging.specifiers")
     version = pytest.importorskip("packaging.version")
+    older = version.Version(importlib.metadata.version("packaging")).major < 26
     wrong = []
     for spec in SPECIFIERS:
         reference = specifiers.SpecifierSet(spec, prereleases=True)
         parsed = parse_pin("pkg" + spec)[1]
+        if older and spec.startswith(">") and spec[1] != "=" and version.Version(spec[1:]).is_prerelease:
+            continue  # `packaging` 25 leaves 1.0.post1 and 1.0+local out of >1.0a1, which PEP 440 doesn't
         for candidate in VERSIONS:
             if version_matches(candidate, parsed) != reference.contains(version.Version(candidate), prereleases=True):
                 wrong.append((spec, candidate))

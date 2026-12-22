@@ -146,7 +146,7 @@ def clock(tmp_path, monkeypatch):
 
 
 def expected_prices(start, end) -> pd.Series:
-    hours = pd.date_range(start, end, freq="1h", inclusive="left")
+    hours = pd.date_range(start, end, freq="1h", inclusive="left").as_unit("ns")
     return pd.Series([price_of(stamp) for stamp in hours], index=hours, name="price")
 
 
