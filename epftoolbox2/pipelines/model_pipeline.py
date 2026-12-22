@@ -11,7 +11,6 @@ import os
 import re
 import warnings
 import pandas as pd
-import yaml
 
 from .._clock import current_clock, one_now
 from .._date_utils import resolve_date, resolve_span
@@ -106,7 +105,7 @@ from ..results.vintages import read_vintages
 from ..verification import VerifyReport, sample_issue_days, verify_model
 from ..logging import get_logger
 from ._frozen import model_differences
-from ._yaml import class_path, dump_yaml, to_yaml_value
+from ._yaml import check_keys, class_path, dump_yaml, read_mapping, to_yaml_value
 
 logger = get_logger(__name__)
 
@@ -253,6 +252,19 @@ COMPONENT_REGISTRY = {
         "TerminalExporter": "epftoolbox2.exporters.terminal",
     },
 }
+
+
+# The keys of a pipeline file, which a workflow's `model_pipeline` section takes inline too.
+PIPELINE_KEYS = (
+    "models",
+    "ensembles",
+    "evaluators",
+    "exporters",
+    "information_set",
+    "availability",
+    "engine",
+    "checks",
+)
 
 
 def _home(save_dir: Union[str, Path, None]) -> Union[str, Path, None]:
@@ -2848,9 +2860,10 @@ class ModelPipeline:
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> "ModelPipeline":
+        """The pipeline a YAML file describes. A null section is an empty one, and an unknown key raises `ValueError`."""
         path = Path(path)
-        with open(path, "r") as f:
-            config = yaml.safe_load(f)
+        config = read_mapping(path, "ModelPipeline")
+        check_keys(config, PIPELINE_KEYS, "ModelPipeline")
         info = config.get("information_set")
         pipeline = cls(
             information_set=InformationSet.from_dict(info) if info else None,
@@ -2858,13 +2871,13 @@ class ModelPipeline:
             engine=engine_from_yaml(config.get("engine")),  # `engine: on` unquoted reads as True; none: the default
             checks=cls._load_component("checks", config["checks"]) if config.get("checks") else None,
         )
-        for c in config.get("models", []):
+        for c in config.get("models") or []:
             pipeline.add_model(cls._load_component("models", c))
-        for c in config.get("ensembles", []):
+        for c in config.get("ensembles") or []:
             pipeline.add_ensemble(cls._load_component("ensembles", c))
-        for c in config.get("evaluators", []):
+        for c in config.get("evaluators") or []:
             pipeline.add_evaluator(cls._load_component("evaluators", c))
-        for c in config.get("exporters", []):
+        for c in config.get("exporters") or []:
             pipeline.add_exporter(cls._load_component("exporters", c))
         logger.info(f"Pipeline: Loaded configuration from {path}")
         return pipeline

@@ -10,7 +10,6 @@ import warnings
 import numpy as np
 import pandas as pd
 from pathlib import Path
-import yaml
 import importlib
 
 from epftoolbox2.data._market_timezone import bind as _bind_timezone
@@ -40,7 +39,7 @@ from epftoolbox2.logging import get_logger
 from epftoolbox2._clock import current_clock, wall_time
 from epftoolbox2._date_utils import _DATE_PATTERN, epoch_ns
 from epftoolbox2._frame_csv import EXACT_FLOATS
-from ._yaml import dump_yaml, to_yaml_value
+from ._yaml import check_keys, dump_yaml, is_path_param, portable_path, read_mapping, to_yaml_value
 
 logger = get_logger(__name__)
 
@@ -743,8 +742,8 @@ class DataPipeline:
                 params[key] = ref["raw"]  # written back as ${VAR}, as it was in the loaded YAML
             elif key in _SECRET_ATTRIBUTES and value and not include_secrets:
                 params[key] = "${" + _secret_env_var(component, key) + "}"
-            elif _is_path_param(key) and isinstance(plain, str) and plain:
-                params[key] = _portable_path(plain, base_dir, was_relative=unchanged and ref["relative"])
+            elif is_path_param(key) and isinstance(plain, str) and plain:
+                params[key] = portable_path(plain, base_dir, was_relative=unchanged and ref["relative"])
             else:
                 params[key] = plain
         return {"class": class_name, "params": params}
@@ -794,7 +793,7 @@ class DataPipeline:
         for key, raw in raw_params.items():
             value = _expand_env(raw, f"{class_name}.{key}")
             relative = False
-            if base_dir is not None and _is_path_param(key) and isinstance(value, str) and value:
+            if base_dir is not None and is_path_param(key) and isinstance(value, str) and value:
                 local = os.path.expanduser(value)
                 if not os.path.isabs(local):
                     value = os.path.normpath(os.path.join(os.path.abspath(base_dir), local))
@@ -816,9 +815,7 @@ class DataPipeline:
         """Build a pipeline from a configuration dict as written by ``to_dict``; relative file paths are resolved
         against ``base_dir`` (``load`` passes the YAML file's directory)."""
         config = config or {}
-        unknown = set(config) - set(_PIPELINE_KEYS)
-        if unknown:
-            raise ValueError(f"Unknown DataPipeline setting(s) {sorted(unknown)}; expected {list(_PIPELINE_KEYS)}")
+        check_keys(config, PIPELINE_KEYS, "DataPipeline")
 
         def build(section: str, registry_section: str) -> list:
             return [cls._load_component(registry_section, c, base_dir) for c in config.get(section) or []]
@@ -835,15 +832,13 @@ class DataPipeline:
     @classmethod
     def load(cls, path: Union[str, Path]) -> "DataPipeline":
         path = Path(path)
-        with open(path, "r") as f:
-            config = yaml.safe_load(f)
-
-        pipeline = cls.from_dict(config, base_dir=path.parent)
+        pipeline = cls.from_dict(read_mapping(path, "DataPipeline"), base_dir=path.parent)
         logger.info(f"Pipeline: Loaded configuration from {path}")
         return pipeline
 
 
-_PIPELINE_KEYS = ("timezone", "on_invalid", "sources", "source_validators", "transformers", "validators")
+# The keys of a pipeline file, which a workflow's `data_pipeline` section takes inline too.
+PIPELINE_KEYS = ("timezone", "on_invalid", "sources", "source_validators", "transformers", "validators")
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -934,22 +929,6 @@ def _expand_env(value: Any, where: str) -> Any:
     if isinstance(value, dict):
         return {k: _expand_env(v, f"{where}.{k}") for k, v in value.items()}
     return value
-
-
-def _is_path_param(name: str) -> bool:
-    return name == "path" or name.endswith(("_path", "_file", "_dir"))
-
-
-def _portable_path(value: str, base_dir: Optional[Path], was_relative: bool) -> str:
-    """Absolute paths stay absolute; relative ones (to the working directory, or to the YAML they were loaded from)
-    are written relative to the directory of the YAML being saved."""
-    local = os.path.expanduser(value)
-    if base_dir is None or (os.path.isabs(local) and not was_relative):
-        return value
-    try:
-        return Path(os.path.relpath(os.path.abspath(local), os.path.abspath(base_dir))).as_posix()
-    except ValueError:  # e.g. different drives on Windows
-        return os.path.abspath(local)
 
 
 def _secret_env_var(component: Any, key: str) -> str:

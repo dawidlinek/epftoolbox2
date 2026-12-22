@@ -1,9 +1,12 @@
-"""YAML conversion and writing shared by the pipelines' ``save()`` methods."""
+"""YAML reading, conversion and writing shared by the pipelines' and the workflow's ``load()`` and ``save()`` methods."""
 
+import difflib
 import importlib
 import inspect
+import os
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, Optional, Sequence, Union
 
 import numpy as np
 import yaml
@@ -25,6 +28,58 @@ def dump_yaml(data: Any) -> str:
     opens (and truncates) the file it was going to replace.
     """
     return yaml.dump(data, Dumper=NoAliasSafeDumper, default_flow_style=False, sort_keys=False)
+
+
+def read_mapping(path: Union[str, Path], what: str) -> Dict[str, Any]:
+    """The mapping the YAML file ``path`` holds; a ``ValueError`` naming the file for an empty one or anything else."""
+    with open(path, "r") as f:
+        config = yaml.safe_load(f)
+    if not isinstance(config, dict):
+        found = "is empty" if config is None else f"holds a {type(config).__name__}, not a mapping of keys to values"
+        raise ValueError(f"the {what} file {path} {found}")
+    return config
+
+
+def check_keys(config: Mapping, known: Sequence[str], where: str) -> None:
+    """Raise ``ValueError`` for a key of the section ``where`` that isn't in ``known``: nothing reads it, so a misspelled
+    setting would be left out without a word. The message names each such key and the known one closest to it."""
+    unknown = [key for key in config if key not in known]
+    if not unknown:
+        return
+    shown = []
+    for key in unknown:
+        close = difflib.get_close_matches(str(key), known, n=1)
+        shown.append(f"{key!r}" + (f" (did you mean {close[0]!r}?)" if close else ""))
+    raise ValueError(f"{where}: unknown key(s) {', '.join(shown)}; the keys are {list(known)}")
+
+
+def read_section(config: Mapping, name: str, known: Sequence[str]) -> Dict[str, Any]:
+    """The section ``name`` of a workflow's ``config``, its keys checked (``check_keys``). A null one (``name:`` with nothing
+    under it) is empty."""
+    section = config[name]
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
+        raise ValueError(f"{name}: is a mapping of keys to values, got {section!r}")
+    check_keys(section, known, name)
+    return section
+
+
+def is_path_param(name: str) -> bool:
+    """Whether a component's parameter ``name`` is a file or directory path, read from the YAML's directory."""
+    return name == "path" or name.endswith(("_path", "_file", "_dir"))
+
+
+def portable_path(value: str, base_dir: Optional[Path], was_relative: bool) -> str:
+    """Absolute paths stay absolute; relative ones (to the working directory, or to the YAML they were loaded from)
+    are written relative to the directory of the YAML being saved."""
+    local = os.path.expanduser(value)
+    if base_dir is None or (os.path.isabs(local) and not was_relative):
+        return value
+    try:
+        return Path(os.path.relpath(os.path.abspath(local), os.path.abspath(base_dir))).as_posix()
+    except ValueError:  # e.g. different drives on Windows
+        return os.path.abspath(local)
 
 
 def class_path(cls: type, where: str) -> str:
