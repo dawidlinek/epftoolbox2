@@ -1,0 +1,72 @@
+"""What a report says about its own sample."""
+
+import warnings
+
+import pandas as pd
+import pytest
+
+from epftoolbox2.evaluators import MAEEvaluator
+from epftoolbox2.exporters import CsvExporter
+from epftoolbox2.models import NaiveModel
+from epftoolbox2.pipelines import ModelPipeline
+from epftoolbox2.results.report import EvaluationReport
+from tests.forecast_records import forecast_records
+from tests.synthetic import make_market_data
+
+FIRST, LATER, END = "2023-02-01", "2023-02-05", "2023-02-10"
+
+
+def pipeline():
+    return ModelPipeline().add_model(NaiveModel(predictors=["price_d-1"], name="naive")).add_evaluator(MAEEvaluator())
+
+
+def days_in_test(report):
+    ((_, frame),) = report.iter_details()
+    return {(r.run_date, r.day_in_test) for r in frame.itertuples()}
+
+
+def expected(first, start):
+    return {(day.date().isoformat(), (day - pd.Timestamp(first)).days) for day in pd.date_range(start, END)}
+
+
+def stored_bytes(folder):
+    return {p.relative_to(folder): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+@pytest.mark.parametrize("save_format", ["jsonl", "parquet"])
+def test_a_plain_run_resumed_over_an_earlier_start_counts_day_in_test_from_it(tmp_path, save_format):
+    data = make_market_data("2023-01-01", days=45)
+    store = tmp_path / "store"
+    run = dict(horizon=1, save_dir=str(store), save_format=save_format)
+    pipeline().run(data, test_start=LATER, test_end=END, **run)
+    resumed = pipeline().run(data, test_start=FIRST, test_end=END, **run)
+    before = stored_bytes(store)
+
+    assert days_in_test(resumed) == expected(FIRST, FIRST)
+    reported = pipeline().report(save_dir=str(store), test_start=FIRST, test_end=END)
+    assert days_in_test(reported) == expected(FIRST, FIRST)
+    # a report of a later part counts from its own first day
+    part = pipeline().report(save_dir=str(store), test_start=LATER, test_end=END)
+    assert days_in_test(part) == expected(LATER, LATER)
+
+    CsvExporter(tmp_path / "out.csv").export(resumed)
+    exported = pd.read_csv(tmp_path / "out.csv")
+    assert set(zip(exported["run_date"], exported["day_in_test"])) == expected(FIRST, FIRST)
+
+    ref = resumed.refs["naive"]
+    frame = ref.frame(["day_in_test"])
+    if frame is not None:  # Parquet reads a frame without a dict per record
+        assert sorted(frame["day_in_test"]) == sorted(r["day_in_test"] for r in ref.iter_records(cols=["day_in_test"]))
+    assert stored_bytes(store) == before
+
+
+def test_an_aggregated_report_counts_day_in_test_as_its_report_does():
+    records = forecast_records(1, pd.date_range("2023-01-03", periods=3, freq="D"))
+    ref = EvaluationReport({"a": records}, [MAEEvaluator()]).refs["a"]
+    ref.test_start, ref.test_end = "2023-01-01", "2023-01-05"  # the first two days gave nothing
+    report = EvaluationReport({"a": ref}, [MAEEvaluator()])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        daily = report.aggregate("1D", "mean")
+    ((_, frame),) = daily.iter_details()
+    assert frame["day_in_test"].tolist() == [2, 3, 4]

@@ -130,7 +130,7 @@ Results resume as usual, and interrupted then resumed equals fresh. On top of th
   file, and `report.validation` is cut at a test period on file. If a window on file can't stay next to what the run names (a
   validation period after the test period on file, say), `ManifestMismatchError` asks for both `validation=` and `test=`.
 - **`day_in_test`** in the file keeps the count it was written with if a window's start moves with the mask unchanged. A report reads
-  it from the window as it is now.
+  it from the window as it is now, and a plain run or report from its `test_start` as it is now.
 
 See [Incremental Training](/epftoolbox2/model-pipeline/caching/#the-manifest) for the manifest.
 

@@ -427,7 +427,9 @@ class EvaluationReport:
                     rows, seen, missing = block_aggregate(frame, agg, per_hour, peak_hours, on_the_day)
                 else:
                     rows, seen, missing = daily_aggregate(frame, agg, per_hour, periods, clock)
-            records = _period_records(rows, start, ref.window, freq)
+            # A plain ref counts `day_in_test` from its first issue day, as it is read; any other from the earliest run date.
+            first = pd.Timestamp(ref.test_start) if ref.window is None and ref.test_start else start
+            records = _period_records(rows, first, ref.window, freq)
             results[name] = ModelResultRef(
                 name=name,
                 path=None,
@@ -1715,8 +1717,8 @@ def _period_of(ref: ModelResultRef) -> Optional[Tuple[str, str, Optional[str]]]:
 def _period_records(
     rows: pd.DataFrame, start: pd.Timestamp, window: Optional[str] = None, freq: str = DAILY
 ) -> List[Dict[str, Any]]:
-    """Result records for the daily or hourly forecasts of `aggregate()`; `day_in_test` counts days from the earliest run
-    date, and `hour` is the period of the new frequency (0 for a day)."""
+    """Result records for the daily or hourly forecasts of `aggregate()`; `day_in_test` counts days from `start`,
+    and `hour` is the period of the new frequency (0 for a day)."""
     if rows.empty:
         return []
     run, target = pd.to_datetime(rows["run_date"]), pd.to_datetime(rows["target_date"])
