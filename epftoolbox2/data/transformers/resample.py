@@ -34,6 +34,7 @@ class _Observations:
     times: np.ndarray  # int64 ns (UTC for tz-aware indexes)
     values: np.ndarray  # float64 for numeric columns, object otherwise
     ends: np.ndarray  # int64 ns: end of the period each value covers (exclusive)
+    own_ends: np.ndarray  # int64 ns: end of the period it is the value of, no gap after it included (`_observe`)
     numeric: bool
 
 
@@ -155,8 +156,8 @@ class ResampleTransformer(Transformer):
                 continue
             # A value whose period reaches past the bin it starts in holds a coarser period than an output slot.
             first_bin = np.searchsorted(label_ns, obs.times, side="right") - 1
-            last_bin = np.searchsorted(label_ns, obs.ends - 1, side="right") - 1
-            native[col] = NativePeriods.from_observations(obs.times, obs.ends, last_bin > first_bin, df.index.tz)
+            last_bin = np.searchsorted(label_ns, obs.own_ends - 1, side="right") - 1
+            native[col] = NativePeriods.from_observations(obs.times, obs.own_ends, last_bin > first_bin, df.index.tz)
             agg = self._column_agg(df[col], obs.numeric)
             fine = _spread(obs, grid_ns, split=agg == "sum")
             if one_to_one:
@@ -210,12 +211,25 @@ def _observe(series: pd.Series, fallback: int) -> _Observations | None:
     index = series.index[present]
     times = index.asi8
     periods = _periods(times, fallback)
-    ends = times + periods
+    ends = _ends(index, periods)
+    # The period a value covers by itself: never past the next observation, and one spacing alone at the end of the data that is
+    # longer than those before it is a gap (a feed that skipped an hour), not a coarser value.
+    own = periods.copy()
+    if len(times) > 2:
+        own[-2] = min(own[-2], np.diff(times)[:-1][-_PERIOD_WINDOW:].min())
+    own_ends = _ends(index, own)
+    own_ends[:-1] = np.minimum(own_ends[:-1], times[1:])
+    return _Observations(times=times, values=values[present], ends=ends, own_ends=own_ends, numeric=numeric)
+
+
+def _ends(index: pd.DatetimeIndex, periods: np.ndarray) -> np.ndarray:
+    """When the period of each observation ends (int64 ns); one of a day or more is counted in local calendar days."""
+    ends = index.asi8 + periods
     calendar = periods >= CALENDAR_DAY_NS
     if calendar.any():
         days = np.rint(periods[calendar] / _DAY_NS).astype(np.int64)
         ends[calendar] = _add_local_days(index[calendar], days)
-    return _Observations(times=times, values=values[present], ends=ends, numeric=numeric)
+    return ends
 
 
 def _periods(times: np.ndarray, fallback: int) -> np.ndarray:
