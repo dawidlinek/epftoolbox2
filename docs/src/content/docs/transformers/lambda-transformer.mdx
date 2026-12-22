@@ -57,7 +57,8 @@ LambdaTransformer(columns={"spread": "`price (EUR)` - load"})
 LambdaTransformer(func=lambda df: df.assign(spread=df["price"] - df["price_d-1"]))
 ```
 
-`func` receives the whole frame and returns the whole frame. Use it for anything `columns` can't express, such
+`func` receives a copy of the whole frame and returns the whole frame; an edit in place
+(`df["x"] = ...; return df`) doesn't reach the frame you passed in. Use it for anything `columns` can't express, such
 as dropping a column or building several columns with a shared intermediate.
 
 ## Index guard
@@ -73,8 +74,24 @@ The result must have exactly the same index as the input: the same rows, in the 
   **You are responsible for look-ahead.** `LambdaTransformer` doesn't know which columns are forecasts and
   which are realised, or what a forecast issued on a row's day could actually have known.
 
-  Same-row arithmetic is safe: it only combines values already sitting on that row, e.g.
-  `"load_forecast - wind_forecast - solar_forecast"`.
+  Same-row arithmetic adds no look-ahead of its own: it only combines values already sitting on that row, e.g.
+  `"load_forecast - wind_forecast - solar_forecast"`. What the [information set](/epftoolbox2/model-pipeline/information-set/)
+  then thinks the result's availability is depends on its **name**. A new column (`"residual_load"`) has no rule, so a
+  model that reads it is refused until you give it one (`InformationSet(rules={"residual_load": ...})`, the later of its
+  inputs'). A column you **overwrite** keeps its old rule: `{"load_forecast": "load_forecast - solar_forecast"}` is still
+  judged as the day-ahead load forecast (published 10:00 on D-1), although it now holds the solar forecast (18:00 on D-1), so
+  `load_forecast_d+1` would pass at 11:45 on D. The information set can't tell: `with_source_rules` sees the transformers, but
+  neither what a `func` overwrites nor whether a `columns` entry replaces a column or adds one. So the transformer
+  **warns**, when it runs, about an existing column overwritten by an expression that reads another one. Write the result to a new column and give it a rule.
+
+  The warning goes by the names in the expression (the identifiers of a string, the column names in a lambda's code), so **no warning
+  is no proof**. It doesn't see a column read
+  - by a function the expression calls (`lambda df: net_load(df)`), a `functools.partial` or a callable object;
+  - by a name kept in a variable, a closure or a default argument (`df[other]`);
+  - by position or pattern (`df.iloc[:, 1]`, `df.filter(like="solar")`), or through a statistic over all columns.
+
+  Nor does it warn about a `func` with several outputs where the overwritten column is its old self times a number plus a number:
+  the other columns it reads are taken to be for the other outputs, also if the number came from one of them.
 
   These leak, because they pull in values a forecast issued on the row's own day would not yet have:
   - `df["price"].shift(-1)` or any negative shift: tomorrow's value, today.
