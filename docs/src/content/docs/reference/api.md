@@ -646,6 +646,19 @@ class EnergyChartsSource(DataSource):
                  prefix: str = "ec", cache_dir: Optional[str] = None, use_cache: bool = True): ...
     def fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...  # [start, end), UTC, no key
 
+class EcmwfForecastSource(DataSource):
+    def __init__(self, latitude: float, longitude: float,
+                 horizon: int = 7,  # d+1..d+horizon, up to 43; leads from extended_from on are S2S daily means
+                 columns: Optional[List[str]] = None,
+                 run: str = "00",  # "00" | "12": UTC run of D for the hourly leads
+                 extended_from: int = 15,
+                 backend: str = "auto",  # "auto" | "tigge" | "opendata"
+                 neighbourhood: int = 1,  # 0.25 deg points averaged on each side (1 = 3x3)
+                 timezone: Optional[str] = None,  # inherits DataPipeline.timezone
+                 prefix: str = "", api_key: Optional[str] = None,  # None: ECMWF_DATASTORES_KEY
+                 store_dir: str = ".cache/ecmwf", strict: bool = False): ...
+    def fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...  # [start, end)
+
 class EpftoolboxBenchmarkSource(DataSource):
     def __init__(self, dataset: str, cache_dir: Optional[str] = None, prefix: str = ""): ...
     index_timezone: str   # property: fixed-offset zone of the index
@@ -662,6 +675,23 @@ class PseSource(DataSource):
     ): ...
     def output_columns(self) -> List[str]: ...
     def fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...  # [start, end), 15-minute grid
+
+class FuelSource(DataSource):
+    def __init__(
+        self,
+        series: Union[str, List[str]],  # ids of series_catalogue()
+        issue_time: str = "11:45",  # "HH:MM" in the market zone
+        timezone: Optional[str] = None,  # None = DataPipeline.timezone
+        freq: str = "1h",
+        prefix: str = "fuel",
+        age: bool = True,  # also {prefix}_{series}_age
+        max_age: Union[None, int, Dict[str, int]] = None,  # None = each series' default
+        release: Optional[Dict[str, Dict[str, Any]]] = None,  # per-series override of the release model
+    ): ...
+    def output_columns(self) -> List[str]: ...
+    def fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...  # [start, end), as known at issue_time on D
+
+def series_catalogue() -> pd.DataFrame: ...  # from epftoolbox2.data.sources.fuel
 
 class ForecastSource(DataSource):
     def __init__(self, path: Any, model: str, column: str,
@@ -766,6 +796,26 @@ class DSTNormalizeTransformer(Transformer):
 
 class DailyProfileTransformer(Transformer):
     def __init__(self, columns: Union[str, List[str]], freq: str = "1h"): ...  # {column}_h00 .. _h23
+    def transform(self, df: pd.DataFrame) -> pd.DataFrame: ...
+
+class FuelCostTransformer(Transformer):
+    def __init__(
+        self,
+        gas: Optional[str] = None,  # gas price column
+        gas_unit: str = "EUR/MWh",  # "EUR/MWh" | "USD/MMBtu"
+        coal: Optional[str] = None,  # coal price column
+        coal_unit: str = "USD/t",  # "USD/t" | "EUR/t"
+        carbon: Optional[str] = None,  # EUR/tCO2 column
+        usd_rate: Optional[str] = None,  # US dollars per euro; required for a USD price
+        gas_efficiency: float = 0.50,
+        coal_efficiency: float = 0.38,
+        gas_emission_factor: float = 0.202,  # tCO2 per MWh of heat
+        coal_emission_factor: float = 0.341,
+        coal_energy: float = 6.978,  # MWh of heat per tonne
+        prefix: str = "fuel",
+    ): ...
+    def derived_columns(self) -> Dict[str, List[str]]: ...  # output column -> its input columns
+    def output_columns(self) -> List[str]: ...
     def transform(self, df: pd.DataFrame) -> pd.DataFrame: ...
 
 class DailyStatsTransformer(Transformer):

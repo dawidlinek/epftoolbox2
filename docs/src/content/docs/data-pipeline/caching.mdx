@@ -258,6 +258,8 @@ A hit of the single-file cache asks no source: each is `ok`, with `rows` and `la
 | `CsvSource` | ❌ No (reads from file) |
 | `EpftoolboxBenchmarkSource` | ❌ No (keeps its own verified copy of the file instead) |
 | `PseSource` | ✅ Yes |
+| `EcmwfForecastSource` | ✅ Yes (rows from Open Data are fetched again until TIGGE has their run; decoded runs are also kept in its [store](/epftoolbox2/data-sources/ecmwf/#downloads-and-the-store)) |
+| `FuelSource` | ✅ Yes (recent rows are fetched again, see [Revisions and caching](/epftoolbox2/data-sources/fuel/#revisions-and-caching)) |
 
 `CalendarSource.get_cache_config()` includes every constructor parameter that affects its output, plus the
 resolved market time zone, the installed `holidays` package version (its holiday data changes between releases)

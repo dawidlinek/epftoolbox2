@@ -192,13 +192,15 @@ class TestDataPipelineSerializationFidelity:
 
     def test_every_registered_component_round_trips(self, tmp_path):
         from epftoolbox2.data.sources import (
+            EcmwfForecastSource,
             EnergyChartsSource,
             EntsoeSource,
             ForecastSource,
+            FuelSource,
             OpenMeteoSource,
             PseSource,
         )
-        from epftoolbox2.data.transformers import TimezoneTransformer
+        from epftoolbox2.data.transformers import FuelCostTransformer, TimezoneTransformer
         from epftoolbox2.data.validators import EdaValidator
         from epftoolbox2.pipelines.data_pipeline import COMPONENT_REGISTRY
 
@@ -239,6 +241,34 @@ class TestDataPipelineSerializationFidelity:
             "PseSource": PseSource(datasets=["kse-load", "his-wlk-cal"], columns=["load_fcst", "pv"], prefix="pse"),
             "ForecastSource": ForecastSource(
                 str(tmp_path / "runs"), "solar_ridge", "solar_fc", horizon=2, available="10:00"
+            ),
+            "FuelSource": FuelSource(
+                ["the_gas", "ecb_usd"],
+                issue_time="09:30",
+                timezone="Europe/Madrid",
+                freq="15min",
+                prefix="f",
+                age=False,
+                max_age={"the_gas": 5},
+                release={"the_gas": {"days_after": 3}},
+            ),
+            "FuelCostTransformer": FuelCostTransformer(
+                gas="g", gas_unit="USD/MMBtu", coal="c", carbon="e", usd_rate="u", gas_efficiency=0.55, prefix="p"
+            ),
+            "EcmwfForecastSource": EcmwfForecastSource(
+                54.35,
+                18.65,
+                horizon=20,
+                columns=["temperature_2m", "wind_direction_10m"],
+                run="12",
+                extended_from=10,
+                backend="tigge",
+                neighbourhood=0,
+                timezone="Europe/Warsaw",
+                prefix="gdn",
+                api_key="dummy",
+                store_dir=str(tmp_path / "ecmwf_store"),
+                strict=True,
             ),
             "TimezoneTransformer": TimezoneTransformer("Europe/Berlin", daily_columns=["a"]),
             "ResampleTransformer": ResampleTransformer("15min", agg={"a": "sum"}, fill=None),

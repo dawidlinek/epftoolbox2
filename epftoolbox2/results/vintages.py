@@ -35,7 +35,8 @@ def vintage_rows(
     information_set: Optional[InformationSet], freq: str, used: Iterable[str], queried: Iterable[str] = ()
 ) -> Optional[List[Dict[str, Any]]]:
     """One row per input of a model, `used` (its predictors) and `queried` (what a predictor function read through `ctx`):
-    the name, the series its rule is for (`price` for `price_d-1`), its class and whether it was read through `ctx`. None
+    the name, the series its rule is for (`price` for `price_d-1`; a transformer's row-wise output, `fuel_gas_cost`, is its own
+    series, its class being that of all its inputs), its class and whether it was read through `ctx`. None
     without an information set, and when no input has a class: such a run records nothing."""
     if information_set is None:
         return None
@@ -44,7 +45,8 @@ def vintage_rows(
     rows = []
     for name in sorted({*used, *queried}):
         col = information_set._resolve_for(name, step)
-        rows.append({"predictor": name, "series": col.series, "class": vintage_of(col.rule), "ctx": name in queried})
+        series = information_set._derived_column(name) or col.series
+        rows.append({"predictor": name, "series": series, "class": vintage_of(col.rule), "ctx": name in queried})
     return rows if any(row["class"] != UNKNOWN_VINTAGE for row in rows) else None
 
 

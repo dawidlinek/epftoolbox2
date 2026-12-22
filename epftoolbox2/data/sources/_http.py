@@ -36,6 +36,7 @@ __all__ = [
     "is_unavailable",
     "unavailable",
     "limits",
+    "pause",
     "request",
     "retry_after_seconds",
     "time_left",
@@ -123,6 +124,18 @@ def time_left() -> Optional[float]:
     if active is None or active.deadline is None:
         return None
     return max(0.0, (active.deadline - current_clock().now()).total_seconds())
+
+
+def pause(seconds: float, what: str, label: str = "", sleep: Optional[Callable[[float], None]] = None) -> None:
+    """Wait `seconds` for something a server does in its own time (a queued job) with `sleep` (the current clock's by default).
+    Inside a refresh with a deadline a wait that would end at or after it is never started: `SourceTimeout`, naming `what`."""
+    left = time_left()
+    if left is not None and seconds >= left:
+        deadline = _LIMITS.get().deadline
+        raise SourceTimeout(
+            f"{label}: no time is left for {what} before the refresh's deadline {deadline.isoformat()}", deadline
+        )
+    (current_clock().sleep if sleep is None else sleep)(seconds)
 
 
 # Set on the error `request` raises when a source's retries ran out on answers worth asking again (network errors, 429,

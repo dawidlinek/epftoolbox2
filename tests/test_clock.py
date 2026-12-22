@@ -397,7 +397,7 @@ def test_only_real_time_code_uses_the_system_clock_itself():
     thread and aged in another) and its wait for another process's moment on a lock file, the tuner's waits for its
     workers' processes, a server's Retry-After given as an HTTP date (an instant of real time, `data/sources/_http.py`), and
     Energy-Charts' rate limit (the server counts a client's requests in real seconds, so a replay on a fake clock against
-    the real API must not send them faster)."""
+    the real API must not send them faster) and the wait for a request queued at ECMWF, whose queue moves in real time."""
     users = set()
     for path in package_files():
         if path.name in ("_clock.py", "clock.py"):
@@ -411,6 +411,7 @@ def test_only_real_time_code_uses_the_system_clock_itself():
         "tune/bayes.py",
         "data/sources/_http.py",
         "data/sources/energy_charts.py",
+        "data/sources/ecmwf.py",
     }
 
 

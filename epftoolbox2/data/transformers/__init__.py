@@ -12,6 +12,7 @@ from .lambda_transformer import LambdaTransformer
 from .impute import ImputeTransformer
 from .solar_geometry import SolarGeometryTransformer
 from .rolling_stats import RollingStatsTransformer
+from .fuel_cost import FuelCostTransformer
 
 __all__ = [
     "Transformer",
@@ -26,4 +27,5 @@ __all__ = [
     "ImputeTransformer",
     "SolarGeometryTransformer",
     "RollingStatsTransformer",
+    "FuelCostTransformer",
 ]

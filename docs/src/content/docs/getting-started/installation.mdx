@@ -29,6 +29,8 @@ import { Steps, Tabs, TabItem, Aside, Badge, Code } from '@astrojs/starlight/com
      </TabItem>
    </Tabs>
 
+   For `EcmwfForecastSource` (TIGGE, S2S and ECMWF Open Data), install the `ecmwf` extra: `pip install 'epftoolbox2[ecmwf]'` (see [EcmwfForecastSource](/epftoolbox2/data-sources/ecmwf/#setup)).
+
 2. **Verify installation**
 
    ```python
@@ -95,11 +97,12 @@ pip install 'epftoolbox2[all]'
 ```
 
 installs `[fast]`, `[torch]`, the tree extras, `[tune]` and the model families whose licences are permissive and which resolve
-together: `[t0]`, `[chronos]`, `[tabpfn]`, `[tabicl]`. It leaves out `[timesfm]` and `[timestral]`, whose weights carry
+together: `[t0]`, `[chronos]`, `[tabpfn]`, `[tabicl]`. It also installs `[ecmwf]`, for `EcmwfForecastSource`. It leaves out `[timesfm]` and `[timestral]`, whose weights carry
 flagged licences (non-commercial; a revenue cap), and `[patchtst-fm]`, whose granite-tsfm pins an older torch and
 scikit-learn and so lives in its own environment ([Foundation Models](/epftoolbox2/models/foundation-models/)): install those
 by name. A plain `pip install epftoolbox2` imports none of these packages. `[all]` needs a build with the GIL (Python 3.11 to
-3.14): TabPFN and CatBoost have no free-threaded wheels.
+3.14): TabPFN, CatBoost and the ecCodes library have no free-threaded wheels. That library's wheels are for Linux with
+glibc 2.28 or newer and macOS 15 or newer; on an older system install the extras you need by name.
 
 ---
 

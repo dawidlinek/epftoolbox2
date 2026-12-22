@@ -64,7 +64,7 @@ jobs:
         uv sync --extra dev
 
     - name: Check that no extra is installed (this is the core-only job)
-      run: uv run python -c "import importlib.util, sys; sys.exit(any(importlib.util.find_spec(m) is not None for m in ('numba', 'torch', 'lightgbm', 'xgboost', 'catboost', 'optuna', 'tabpfn', 'tabicl')))"
+      run: uv run python -c "import importlib.util, sys; sys.exit(any(importlib.util.find_spec(m) is not None for m in ('numba', 'torch', 'lightgbm', 'xgboost', 'catboost', 'optuna', 'tabpfn', 'tabicl', 'eccodes')))"
 
     - name: Run tests
       env:
@@ -136,6 +136,30 @@ jobs:
 
     - name: Run tests
       run: uv run pytest -m "not integration" -n auto --dist worksteal -q
+
+  ecmwf-extra:
+    # The [ecmwf] extra (eccodes with its library, ecmwf-datastores-client): GRIB decoding and the ECDS client over a fake
+    # transport (tests/data/sources/test_ecmwf.py), which skip in the test job above. No free-threaded cell: eccodeslib has
+    # no wheels for it.
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up uv with Python 3.12
+      uses: astral-sh/setup-uv@v6
+      with:
+        python-version: '3.12'
+
+    - name: Install dependencies with the ecmwf extra
+      run: uv sync --locked --extra dev --extra ecmwf
+
+    - name: Check that the packages import (their tests would skip without them)
+      run: uv run python -c "import eccodes, ecmwf.datastores; print('ecCodes', eccodes.codes_get_api_version())"
+
+    - name: Run the source's tests
+      run: uv run pytest tests/data/sources/test_ecmwf.py -m "not integration" -q
 
   gbm-extra:
     # The tree extras [lightgbm], [xgboost] and [catboost]: the tree families' tests with the real packages

@@ -12,7 +12,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from epftoolbox2.data.sources import CalendarSource, CsvSource, EntsoeSource, EpftoolboxBenchmarkSource, OpenMeteoSource
+from epftoolbox2.data.sources import (
+    CalendarSource,
+    CsvSource,
+    EcmwfForecastSource,
+    EntsoeSource,
+    EpftoolboxBenchmarkSource,
+    FuelSource,
+    OpenMeteoSource,
+)
 from epftoolbox2.data.transformers import (
     DailyProfileTransformer,
     DailyStatsTransformer,
@@ -285,9 +293,22 @@ def test_the_transformers_outweigh_the_source_s_market():
         lambda: [_source("ES"), _source("PT")],
         lambda: [OpenMeteoSource(latitude=38.7, longitude=-9.1, columns=["temperature_2m"], timezone=LISBON)],
         lambda: [CalendarSource("PT", timezone=LISBON)],
+        lambda: [EcmwfForecastSource(latitude=38.7, longitude=-9.1, timezone=LISBON)],
+        lambda: [FuelSource("the_gas", timezone=LISBON)],
         lambda: DataPipeline(sources=[_source("ES")], timezone=LISBON).sources,
     ],
-    ids=["tz", "chain", "zone alone", "transformers first", "neighbours", "weather", "calendar", "bound"],
+    ids=[
+        "tz",
+        "chain",
+        "zone alone",
+        "transformers first",
+        "neighbours",
+        "weather",
+        "calendar",
+        "ecmwf",
+        "fuel",
+        "bound",
+    ],
 )
 def test_transformers_and_sources_that_put_a_frame_in_lisbon(told):
     index = pd.date_range("2024-01-01", "2024-12-31", freq="1h")

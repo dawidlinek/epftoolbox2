@@ -171,6 +171,8 @@ def function_fingerprint(fn: Any, information_set: Optional[InformationSet]) -> 
         # Without the rules' classes, which change no answer of `ctx`.
         sources = {name: rule_dict(rule, ("vintage",)) for name, rule in information_set._source_rules.items()}
         rules = {**information_set.to_dict(), "source_rules": sources}
+        if information_set._derived:  # a transformer's outputs are judged by their inputs' rules
+            rules["derived"] = {name: list(inputs) for name, inputs in information_set._derived.items()}
         if information_set.rules:
             rules["rules"] = {name: rule_dict(rule, ("vintage",)) for name, rule in information_set.rules.items()}
     payload = json.dumps([source, rules], sort_keys=True, default=str)

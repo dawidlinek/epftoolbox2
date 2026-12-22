@@ -30,6 +30,8 @@ from epftoolbox2.clock import FakeClock, use_clock
 from epftoolbox2.data import cache_manager
 from epftoolbox2.data.refresh import RefreshError, RefreshRecord, SourceRefresh, SourceTimeout
 from epftoolbox2.data.sources import EnergyChartsSource, OpenMeteoSource, PseSource, _http, _openholidays
+from epftoolbox2.data.sources._ecmwf import EcdsSession, OpenDataClient
+from epftoolbox2.data.sources._fuel._http import Http as FuelHttp
 from epftoolbox2.data.sources import energy_charts as ec
 from epftoolbox2.data.sources.base import DataSource
 from epftoolbox2.data.sources.entsoe import EntsoeApiError, EntsoeSource
@@ -325,6 +327,7 @@ class Broken:
 class Reply:
     def __init__(self, status, body=None):
         self.status_code, self.reason, self.text, self.headers, self._body = status, "boom", "boom", {}, body
+        self.content = b"boom"
 
     def json(self):
         return self._body
@@ -364,12 +367,37 @@ def _openholidays_request(session):
     return lambda: _openholidays.get(session, "SchoolHolidays", {"countryIsoCode": "PL"})
 
 
+def _fuel_request(session):
+    return lambda: FuelHttp(session, logging.getLogger("fuel")).get("https://example.invalid/x", "THE")
+
+
+def _opendata_request(session):
+    client = OpenDataClient(session, logging.getLogger("ecmwf"), now=lambda: utc("2026-10-02"))
+    return lambda: client._get("20261001/00z/x", client.MIRRORS)
+
+
+def _ecds_request(session):
+    class Adapter(requests.adapters.BaseAdapter):
+        def send(self, request, timeout=None, **kwargs):
+            return session.get(request.url, timeout=timeout)
+
+        def close(self):
+            pass
+
+    ecds = EcdsSession()
+    ecds.mount("https://", Adapter())
+    return lambda: ecds.post("https://example.invalid/execution", json={})
+
+
 LOOPS = {
     "entsoe": (_entsoe_request, Reply(503)),
     "pse": (_pse_request, Reply(500, {"error": {"message": "boom"}})),
     "energy_charts": (_energy_charts_request, Reply(503)),
     "open_meteo": (_open_meteo_request, requests.ConnectionError("reset")),
     "openholidays": (_openholidays_request, Reply(503)),
+    "fuel": (_fuel_request, Reply(503)),
+    "ecmwf_opendata": (_opendata_request, Reply(503)),
+    "ecds": (_ecds_request, requests.ConnectionError("reset")),
 }
 
 

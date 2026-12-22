@@ -422,8 +422,9 @@ class Workflow:
             mp.ensembles, mp.evaluators, mp.exporters = [], [], []
         dp = self._build_data_pipeline()
         if mp.information_set is not None:
-            # Knows the columns of the configured sources, e.g. a CalendarSource prefix or Open-Meteo variables, and a prefixed
-            # SolarGeometryTransformer's.
+            # Knows the columns of the configured sources, e.g. a CalendarSource prefix or Open-Meteo variables, a prefixed
+            # SolarGeometryTransformer's, and the outputs a transformer derives row by row from other columns
+            # (FuelCostTransformer's `derived_columns()`).
             mp.information_set = mp.information_set.with_source_rules([*dp.sources, *dp.transformers])
 
         data = self._run_data(dp)
