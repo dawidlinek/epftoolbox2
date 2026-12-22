@@ -1078,8 +1078,9 @@ class ModelCard:                            # frozen dataclass
                  local_builds: Tuple[str, ...] = ()): ...  # runtime distributions a local build records by its files
 ```
 
-The pre-flight raises `MissingWeightsError` (`epftoolbox2.models._weights`) when weights are among its problems, else
-`MissingExtraError` (`epftoolbox2._extras`); both are `ImportError`s. `ModelResultRef.provenance` holds a carded model's `card`,
+The pre-flight raises `MissingExtraError` (`epftoolbox2._extras`) when an extra is missing, else `MissingWeightsError`
+(`epftoolbox2.models._weights`) when weights are among its problems, else `MissingExtraError`; both are `ImportError`s.
+`BaseModel.run()` raises it too, before it reads the data, when the model's extra is missing. `ModelResultRef.provenance` holds a carded model's `card`,
 `runtime` and `weights`, which `report.provenance()` shows.
 
 `BaseModel.run()` takes `availability` too, and without a pipeline it defaults to `"raise"`. It also takes `windows`, a `RunWindows`, which is what `ModelPipeline.run(validation=..., test=...)` passes; the returned ref then has a ref per window in `by_window`. And `frame_hashes`, what one `ModelPipeline.run` call shares between its models so that it hashes each column once. And `cut_rules`, an information set a model with `newest_target="published"` reads its newest targets from when `information_set` isn't given, without checking anything with it: the leakage probe runs models so. And `horizons`, `issue_days` and `save_coefficients`, as in `ModelPipeline.run`; its `horizon` defaults to 7 too, and its `save_to` names the format, `<name>.jsonl` or `<name>.parquet`. And `checked`, what `ModelPipeline` found when it checked the model's inputs before any model ran: a run it was found for uses it instead of checking again, and any other run checks its inputs itself. `leakage_probe` and `positive_control` take `horizon` (default 1) or `horizons` the same way. Their `freq`, and `BaseModel.run()`'s, takes `"1D"` as `ModelPipeline.run()`'s does, see [Daily frames](/epftoolbox2/model-pipeline/time-and-calendars/#daily-frames).

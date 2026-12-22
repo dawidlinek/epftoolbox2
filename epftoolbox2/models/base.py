@@ -30,8 +30,8 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from rich.progress import Progress
 
+from .._progress import run_progress
 from ..scalers.standard import StandardScaler
 from ..scalers.registry import ScalerSpec, scaler_spec
 from ..results.store import ResultStore, StoreWriter, open_store
@@ -126,7 +126,7 @@ from ..information_set import (
     parse_predictor,
     rule_dict,
 )
-from ._cards import ModelCard, Problem, card_problems, run_provenance
+from ._cards import ModelCard, Problem, card_problems, run_provenance, require_extras
 from ._history import history_batches, history_spec_of, reads_history
 from . import _chained, _row_target
 from ._units import (
@@ -1123,6 +1123,9 @@ class BaseModel(ABC):
                 weekdays=weekdays,
                 stacklevel=5,
             )
+        # A direct `run` has had no pre-flight. After the settings and inputs are checked, which need no package, and before
+        # anything that does: the manifest's weights and versions, and the pool.
+        require_extras(self)
         listing = self._availability_listing
         window_listings = self._window_listings
         if warn_listing:
@@ -1738,7 +1741,7 @@ class BaseModel(ABC):
             run_job = _run_day if self.refit is None else _run_block
             try:
                 futures = {pool.submit(run_job, day_tasks): day for day, day_tasks in jobs.items()}
-                with Progress() as progress:
+                with run_progress() as progress:
                     task_id = progress.add_task(
                         f"[cyan]{self.name}",
                         total=state.n_days,

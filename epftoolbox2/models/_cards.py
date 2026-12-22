@@ -7,7 +7,8 @@ component; core models have none, and nothing of theirs changes). From it:
   check every model before the first one runs: the extra's modules found (`has_extra`), the card's runtime distributions installed
   within their pins (`importlib.metadata`, a commit pin read from PEP 610's `direct_url.json`), and the weights resolved
   (`_weights.resolve`: the cache or the model's `weights=` path, sha256). Every problem of every model goes into one error,
-  `MissingWeightsError` when weights are among them, else `MissingExtraError`, so a long run never dies halfway.
+  `MissingWeightsError` when weights are among them and no extra is missing, else `MissingExtraError`, so a long run
+  never dies halfway.
 - **The manifest** (`manifest_fields`, read by `results.manifest.build_manifest`): `card` (provenance, never compared), `runtime`
   (the version, and VCS commit, of each runtime distribution, plus the model's `_runtime_fields()`: device type, dtype, ...)
   and `weights` (each file's sha256), both compared on resume. A core model has none of the three keys.
@@ -712,10 +713,21 @@ def card_problems(model: Any, seen: Optional[Dict] = None) -> List[Problem]:
     return problems
 
 
+def require_extras(model: Any) -> None:
+    """`preflight` of `model` where a package of its extra, or of its learner's or base's, can't be found, so that a `run`
+    called directly fails in this process, naming that extra, rather than in a worker or on the missing weights. Nothing
+    otherwise: no version is read and no weights are hashed."""
+    parts = [model, *(getattr(model, name, None) for name in ("learner", "base", "_named_base"))]
+    cards = [getattr(part, "_card", None) for part in parts]
+    if any(card is not None and card.extra is not None and not has_extra(card.extra) for card in cards):
+        preflight([model])
+
+
 def preflight(models: Sequence[Any]) -> None:
     """Check every model before any of them runs (`BaseModel._preflight`) and raise one error naming every problem:
-    `MissingWeightsError` when any weights are missing, else `MissingExtraError` with every extra to install. Models without a
-    card cost a dict lookup each."""
+    `MissingExtraError` when an extra is missing (its weights, if also missing, are listed after it: fetching them needs the
+    extra), else `MissingWeightsError` when any weights are missing, else `MissingExtraError` with every extra to install.
+    Models without a card cost a dict lookup each."""
     seen: Dict = {}
     problems: List[Problem] = []
     for model in models:
@@ -726,7 +738,7 @@ def preflight(models: Sequence[Any]) -> None:
     for problem in problems:
         grouped.setdefault((problem.kind, problem.message), []).append(problem.model)
     lines = []
-    for (kind, message), names in grouped.items():
+    for (kind, message), names in sorted(grouped.items(), key=lambda item: item[0][0] != "extra"):
         shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
         lines.append(f"{shown}: {message}")
     header = (
@@ -734,7 +746,8 @@ def preflight(models: Sequence[Any]) -> None:
         "checks every model's extra, runtime packages and weights first):"
     )
     message = header + "\n" + "\n".join(f"  - {line}" for line in lines)
-    if any(problem.kind == "weights" for problem in problems):
+    kinds = {problem.kind for problem in problems}
+    if "weights" in kinds and "extra" not in kinds:
         raise MissingWeightsError(message, lines)
     extras = sorted({problem.extra for problem in problems if problem.extra})
     who = ", ".join(dict.fromkeys(problem.model for problem in problems))

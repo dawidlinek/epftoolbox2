@@ -29,8 +29,8 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
-from rich.progress import Progress
 
+from .._progress import run_progress, step
 from ..information_set import InformationSet, InformationSetError, frame_first_day, over_time
 from ..results.availability import listing_rows, merge_listings
 from ..results.manifest import manifest_path
@@ -665,7 +665,7 @@ def _execute(pooled: PooledModel, states: List[Tuple[str, BaseModel, _RunState]]
         ) as pool:
             try:
                 futures = {pool.submit(run_pooled_job, job): key for key, job in jobs.items()}
-                with Progress() as progress:
+                with run_progress() as progress:
                     bar = progress.add_task(
                         f"[cyan]{pooled.name} ({len(states)} zones)", total=sum(len(s.tasks) for _, _, s in states)
                     )
@@ -835,4 +835,5 @@ def verify_pooled(
                     horizons=None if planned is None else tuple(planned),
                 )
             )
+            step()  # of the bar `ModelPipeline.verify` shows: a zone's issue day
     return checks

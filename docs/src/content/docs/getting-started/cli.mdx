@@ -14,9 +14,19 @@ epf --help
 
 ---
 
+`epf --version` prints the installed version.
+
+## Errors
+
+A YAML file that is missing, isn't valid YAML or can't be built into its pipeline prints one line saying why, and a missing
+[extra](/epftoolbox2/getting-started/installation/) or missing model weights print what to install or fetch; both exit with 1,
+without a traceback.
+
+---
+
 ## Interactive Mode
 
-Running `epf` with no arguments launches a wizard-style interactive terminal where you can build and run pipelines without writing any YAML.
+Running `epf` with no arguments launches a wizard-style interactive terminal where you can build and run pipelines without writing any YAML. It needs a terminal: with its input or output redirected, `epf` alone prints one line and exits with 2.
 
 ```bash
 epf
@@ -366,9 +376,21 @@ The file type is auto-detected from its top-level keys. Exits with code 1 if val
 
 ## `epf init`: Scaffold template files
 
-Create `experiment.yaml`, `data_pipeline.yaml`, and `model_pipeline.yaml` with placeholder values in the current directory.
+Create `experiment.yaml`, `data_pipeline.yaml`, and `model_pipeline.yaml` in the current directory: a one-model experiment
+(OLS on yesterday's price) over your own prices. They expect `data/prices.csv`, hourly, with a `datetime` column (with a UTC
+offset; times without one are read as UTC) and a `price` column, from 2022-01-01 to 2024-01-01.
 
 ```bash
 epf init
 epf init --force   # overwrite existing files
+
+# with data/prices.csv in place
+epf validate experiment.yaml
+epf run experiment.yaml
+# or step by step
+epf data data_pipeline.yaml --start 2022-01-01 --end 2024-01-01 --output data.csv
+epf model model_pipeline.yaml --data data.csv --test-start 2023-01-01 --test-end 2023-12-31
+epf verify model_pipeline.yaml --data data.csv --test-start 2023-01-01 --test-end 2023-12-31 --issue-time 11:45 --issue-timezone Europe/Warsaw
 ```
+
+Until that file exists, `epf validate` says which file the YAML reads and exits with 1.
