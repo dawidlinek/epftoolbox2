@@ -26,6 +26,7 @@ from epftoolbox2.models._worker import _pool_init, _worker_init
 from epftoolbox2.models.pooled import PooledModel
 from epftoolbox2.models.residual import ResidualModel
 from epftoolbox2.pipelines import ModelPipeline
+from tests.models.test_history import FakeFoundation
 from tests.synthetic import PREDICTORS, calendar_shift, make_market_data
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -293,6 +294,28 @@ def test_a_live_forecast_reads_no_filled_price(tmp_path, stored):
     assert len(results["raw"].records["published"]) == 48
 
 
+def test_what_a_live_call_stores_is_of_the_frame_it_read(tmp_path):
+    """The inputs a revision keeps and the training days a stored fit says it lacked: the filled price is in neither."""
+    names, day, stored, inputs = ("ols", "published"), "2023-03-10", {}, {}
+    with use_clock(FakeClock(pd.Timestamp(f"{day} 13:30", tz=ZONE))):
+        for name, fitted, data in (
+            ("raw", RAW, RAW),
+            ("filled", FILLED["ffill"], FILLED["ffill"]),
+            ("source", FILLED["ffill"], Source("price")),
+        ):
+            live = tmp_path / name
+            pipeline(*names).refit(fitted, live, issue=day, horizon=1)
+            pipeline(*names).forecast(data, day, live, horizon=1)
+            stored[name] = [json.loads(path.read_text()) for path in sorted(live.rglob("fit.json"))]
+            (snapshot,) = live.rglob("inputs.parquet")
+            inputs[name] = pd.read_parquet(snapshot)
+    assert inputs["raw"]["price"].isna().all()
+    assert [fit["incomplete"] for fit in stored["raw"]] == [["2023-03-09"], ["2023-03-10"]]  # "d-1" and "published"
+    for name in ("filled", "source"):
+        pd.testing.assert_frame_equal(inputs[name], inputs["raw"])
+        assert stored[name] == stored["raw"]
+
+
 def test_wait_for_is_not_satisfied_by_a_filled_value(tmp_path):
     """`load_d+1` isn't out yet and the imputer has filled it: the call goes on polling until the value itself is in."""
     source = Source("load_d+1", arrives=pd.Timestamp("2023-03-08 10:12", tz=ZONE))
@@ -388,6 +411,36 @@ def test_a_probe_perturbs_the_frame_its_runs_read(name):
         expected = check(MODELS[name], raw, ISSUE, INFO, **how)
         assert vars(check(MODELS[name], filled, ISSUE, INFO, **how)) == vars(expected)
     assert "price" in leakage_probe(MODELS[name], raw, ISSUE, INFO, **how).perturbed
+
+
+class Peeks(OLSModel):
+    """Adds the price two days ahead, where there is one, to its load: a look-ahead."""
+
+    def run(self, data, *args, target="price", **kwargs):
+        ahead = calendar_shift(data[target], 2).fillna(0.0)
+        return super().run(data.assign(load=data["load"] + ahead), *args, target=target, **kwargs)
+
+
+def test_a_probe_finds_a_look_ahead_into_the_filled_rows():
+    """The noise is on rows whose price was filled. Taken out after it, not before, the noise would go too, and the leak with it."""
+    how = dict(horizon=1, columns=list(RAW.columns))
+    model = Peeks(PREDICTORS + ["load"], training_window=21, name="m")
+    raw, filled = (leakage_probe(model, frame, ISSUE, INFO, **how) for frame in (RAW, FILLED["ffill"]))
+    assert len(raw.changed) == 24
+    assert vars(filled) == vars(raw)
+
+
+def test_the_control_of_a_history_model_perturbs_no_filled_price():
+    """A model that reads the target's past has it perturbed as an input. Noise on filled prices alone, which no run reads, would
+    move nothing and call the series one the probe can't reach."""
+    raw = market("2023-03-07")  # the freshest prices, those of the issue day and the day before, are out of reach
+    model = FakeFoundation(known_ahead=("load",), name="FM", newest_target="published")
+    how = dict(horizon=1, columns=["price", "load"])
+    expected = positive_control(model, raw, ISSUE, INFO, **how)
+    assert vars(positive_control(model, ImputeTransformer("price").transform(raw), ISSUE, INFO, **how)) == vars(
+        expected
+    )
+    assert expected.moved and expected.blind == []
 
 
 def test_a_probe_with_an_imputer_to_rebuild_plans_on_the_frame_it_runs():
