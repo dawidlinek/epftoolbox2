@@ -68,7 +68,7 @@ Every record ends with four keys, after the ones before them, which keep their o
 
 - `status`: `"ok"` for a forecast, the [skip reason](/epftoolbox2/model-pipeline/results/#forecast-counts) for a key without one
   (`missing_test_predictors`, `missing_test_row`, `not_published`, `too_few_rows`, `no_finite_training_rows`, `no_matching_days`,
-  `fit_error`, and with [checks before export](/epftoolbox2/model-pipeline/checks/) `check_failed`).
+  `fit_error`, `non_finite_forecast`, and with [checks before export](/epftoolbox2/model-pipeline/checks/) `check_failed`).
 - `list_hash`: a hash of the forecast's predictor list and its training rule, for a fixed list the one a
   [predictor function](/epftoolbox2/model-pipeline/predictor-functions/#results) returning that list gets.
 - `refit_anchor`: the date of the fit the forecast came from, its own `run_date` without `refit`.
@@ -88,7 +88,9 @@ had it.
 
 **What is read.** Every table, count, ensemble and exporter reads the forecasts alone: records with `status` `"ok"`, or without
 `status` (written before it). **Code that reads the lines of a results file itself must do the same**: keep the records whose
-`status` is `"ok"`, and take a record without `status` as one, or skip records come in with `prediction` null. Per key
+`status` is `"ok"`, and take a record without `status` as one, or skip records come in with `prediction` null. A forecast whose
+`prediction` is NaN or infinite, which only files written before runs skipped those hold, is read as the `non_finite_forecast` skip record
+it would be now: it is in no table or count of forecasts, and the next run into the file tries its key again. Per key
 `(hour, horizon, run_date)` the highest `revision` counts, and within it a forecast counts over skip records. A forecast repeated with
 the same numbers (equal but for the four keys, so an old line and a new one of one forecast are one) is read once, with a warning; a
 key with two different forecasts raises `ValueError` naming the file and a key, since they are two configurations' forecasts and no

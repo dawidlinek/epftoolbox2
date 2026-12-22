@@ -103,7 +103,8 @@ A task (period × horizon × run day) that cannot give a forecast is skipped and
 | `too_few_rows` | The training window has [no row dated inside it](/epftoolbox2/model-pipeline/time-and-calendars/#which-rows-a-forecast-reads) |
 | `no_matching_days` | A [`train_on="matching"` list](/epftoolbox2/model-pipeline/predictor-functions/#training-only-on-the-days-with-the-same-list): no past day in the window got this list |
 | `no_finite_training_rows` | Every training row has a NaN predictor or target |
-| `fit_error` | The model raised `ValueError` (scikit-learn does this on degenerate input) |
+| `fit_error` | The model raised `ValueError` (scikit-learn does this on degenerate input, and a neural or foundation model whose own output isn't finite) |
+| `non_finite_forecast` | The forecast is NaN or infinite: a diverged fit, an overflow mapping it back to the target's units, a mean of members +inf and -inf, an ensemble's mean that overflows. `detail` holds the value |
 | `check_failed` | With [checks before export](/epftoolbox2/model-pipeline/checks/): a forecast of a target day that failed one; `detail` says which |
 
 A shortfall is logged as a warning when the model runs, and a model that produces nothing raises. Any other exception inside a task stops the run (results already written to `save_dir` are kept, so a rerun resumes).
@@ -116,8 +117,9 @@ Models are only comparable on the forecasts they all produced: check that `produ
 `by_target_weekday_horizon`, `by_quarter`, `by_day`, `by_price_level`) have a `forecasts` column: the model's own number of forecasts
 in that group, `model, <group columns>, forecasts, <metrics>`. A model with no forecast in a group has no row there, and the counts of a
 model add up to its `summary()` count (`by_price_level` leaves out the forecasts without a finite actual price, which `df.attrs["no_level"]`
-counts). It counts the model's rows in the group, finite or not, as `summary()` does: a forecast whose prediction or actual is NaN is counted, and MAE
-and RMSE skip it. A relative metric (`rMAE`) or a test rests on the keys the model shares with its benchmark inside the group, with a finite
+counts). A NaN or infinite prediction is no forecast, so it is in no count here: it is `missing` in `forecast_counts()`, as
+`non_finite_forecast`, also in results written before runs skipped it and in records you pass in yourself. A forecast whose actual is NaN
+(a target not published yet) is counted, as in `summary()`, and MAE and RMSE skip it. A relative metric (`rMAE`) or a test rests on the keys the model shares with its benchmark inside the group, with a finite
 prediction and actual on both sides.
 
 Models do not always have the same forecasts. A model that skips keys, or a `NaiveModel(known_only=True)` whose source is not published yet on
