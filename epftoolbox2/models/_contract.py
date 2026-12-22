@@ -9,13 +9,14 @@ collide with the model's own target or id columns, predictors that don't exist, 
 import datetime
 import re
 import warnings
+import weakref
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
 from .._date_utils import daily_anchor, fmt_minutes, is_utc_index
-from ..information_set import parse_predictor, rule_elements
+from ..information_set import _parse_delay, _parse_time, parse_predictor, rule_elements
 from ._calendar import DAILY, FREQ_STEPS, clock_periods
 
 DayRange = Tuple[pd.Timestamp, pd.Timestamp]
@@ -254,6 +255,130 @@ def warn_about_a_midnight_stamp(
         UserWarning,
         stacklevel=stacklevel,
     )
+
+
+# A realised column looks spread from a coarser period when every whole period of this length (minutes) holds one value on at
+# least `_STEP_FILLED_DAYS` days in a row, with at least `_STEP_FILLED_CHANGES` changes from one period to the next in them:
+# solar output changes 8 times on a December day, an outage or an installed capacity hardly ever.
+_STEP_FILLED_PERIODS = (60, 30)
+_STEP_FILLED_DAYS = 7
+_STEP_FILLED_CHANGES = 48
+# Per frame (kept while it lives) and column: the period it looks spread from, or None.
+_STEP_FILLED_SEEN: Dict[int, Tuple[Any, Dict[str, Optional[int]]]] = {}
+
+
+def warn_about_step_filled_realised(
+    data: pd.DataFrame,
+    freq: str,
+    names: Iterable[str],
+    information_set: Any = None,
+    model_name: str = "Model",
+    stacklevel: int = 4,
+) -> None:
+    """A `UserWarning` for each column read through a `realised` rule whose values on this sub-hourly frame repeat over whole
+    hours (or half-hours), changing only between them, on a week of days in a row, where neither the frame nor a transformer
+    told to the information set says that they were spread (`InformationSet.with_periods_of`). A slot of an hourly value spread
+    over quarter-hours holds the whole hour, known after the hour ends, but then the check reads it as known after its
+    quarter-hour: 10:15 of hourly load at 11:30 instead of 12:00. Real quarter-hourly data never repeats so, so this warns, and
+    refuses nothing. `names` are the predictors (and a target that `newest_target="published"` reads)."""
+    step = _FREQ_STEPS.get(freq)
+    if information_set is None or freq == DAILY or step is None or not len(data):
+        return
+    minutes = int(step / pd.Timedelta(minutes=1))
+    periods = [length for length in _STEP_FILLED_PERIODS if length > minutes and length % minutes == 0]
+    if not periods:
+        return
+    issue = _parse_time(information_set.issue_time)
+    bases: Dict[str, Any] = {}
+    for name in names:
+        if not isinstance(name, str):
+            continue
+        col = information_set._resolve_for(name, minutes)
+        shifts = list(col.shifts)
+        while col.built_from is not None:
+            col = col.built_from
+            shifts += col.shifts
+        if col.rule is None or col.native or col.base not in data.columns or col.base in bases:
+            continue
+        realised = [one for one in rule_elements(col.rule) if one.kind == "realised"]
+        if realised and not _known_whatever_the_period(shifts, realised, issue):
+            bases[col.base] = col.rule
+    for base, rule in bases.items():
+        length = _step_filled_period(data, base, periods, minutes)
+        if length is None:
+            continue
+        warnings.warn(
+            f"{model_name}: '{base}' is read through a realised rule ({rule.describe()}), and on this {freq} frame its values "
+            f"hold one value over every whole {length}-minute period for at least {_STEP_FILLED_DAYS} days in a row: it looks "
+            f"like a {length}-minute series spread over the {freq} grid. Such a slot holds the whole period's value, known only "
+            f"after the period ends, but it is read as one {freq} slot here, so the check can accept a value that isn't known "
+            "yet. ResampleTransformer records the periods in df.attrs, which this frame doesn't have for the column: keep them "
+            "(Parquet and most pandas operations do, a CSV file and pd.concat don't), or tell the information set the transformer "
+            "that built the frame, information_set.with_source_rules([*data_pipeline.sources, *data_pipeline.transformers]), or "
+            f"give '{base}' a rule of its own with {length - minutes} minutes more delay.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+
+
+def _known_whatever_the_period(shifts: Sequence[Any], rules: Sequence[Any], issue: float) -> bool:
+    """Whether a name reads only whole days k >= 1 before its row (`x_d-1`, `x_day_max_d-2`) whose every value is known by the
+    issue time on D whatever its period within the day: its last period ends by midnight of D-k+1, and the longest delay of its
+    realised rules ends before the issue time, with three hours to spare for the zones. Then spreading changes no verdict."""
+    if not shifts or any(shift.unit != "d" for shift in shifts):
+        return False
+    back = -sum(shift.offset for shift in shifts)
+    delay = max(_parse_delay(one.delay) for one in rules)
+    return back >= 1 and (back - 1) * 1440.0 + issue - 180.0 >= delay
+
+
+def _step_filled_period(data: pd.DataFrame, column: str, periods: Sequence[int], step: int) -> Optional[int]:
+    """The longest of `periods` (minutes) whose every whole period of `column` holds one value on `_STEP_FILLED_DAYS` days in a
+    row, changing between periods at least `_STEP_FILLED_CHANGES` times in them; None if none does. Kept per frame and column."""
+    seen = _STEP_FILLED_SEEN.get(id(data))
+    if seen is None or seen[0]() is not data:
+        try:
+            ref = weakref.ref(data)
+        except TypeError:
+            return _step_filled(data, column, periods, step)
+        while len(_STEP_FILLED_SEEN) > 64:
+            _STEP_FILLED_SEEN.pop(next(iter(_STEP_FILLED_SEEN)), None)
+        seen = _STEP_FILLED_SEEN[id(data)] = (ref, {})
+    if column not in seen[1]:
+        seen[1][column] = _step_filled(data, column, periods, step)
+    return seen[1][column]
+
+
+def _step_filled(data: pd.DataFrame, column: str, periods: Sequence[int], step: int) -> Optional[int]:
+    series = data[column]
+    if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+        return None
+    values = series.to_numpy(dtype=float, na_value=np.nan)
+    if not isinstance(data.index, pd.DatetimeIndex):
+        return None
+    index = data.index.as_unit("ns")
+    ns = index.asi8
+    day = wall_clock(index).normalize().asi8 // (86_400 * 10**9)
+    for length in sorted(periods, reverse=True):
+        block = ns // (length * 60 * 10**9)
+        frame = pd.DataFrame({"block": block, "value": values, "day": day})
+        grouped = frame.groupby("block", sort=True)
+        stats = grouped["value"].agg(["count", "size", "min", "max"])
+        days = grouped["day"].first()
+        # Every slot filled with the period's value, or its first alone (`fill=None`).
+        first = frame["value"].notna() & (ns % (length * 60 * 10**9) == 0)
+        alone = (stats["count"] == 1) & first.groupby(block).any()
+        whole = (stats["size"] == length // step) & ((stats["count"] == length // step) | alone)
+        constant = whole & (stats["min"] == stats["max"])
+        value = stats["min"].where(constant)
+        changed = constant & constant.shift(1, fill_value=False) & (value != value.shift(1))
+        per_day = pd.DataFrame({"day": days, "varying": whole & ~constant, "held": constant, "changed": changed})
+        per_day = per_day.groupby("day").sum()
+        filled = per_day.index[(per_day["varying"] == 0) & (per_day["held"] > 0)].to_numpy()
+        for run in np.split(filled, np.flatnonzero(np.diff(filled) != 1) + 1):
+            if len(run) >= _STEP_FILLED_DAYS and per_day.loc[run, "changed"].sum() >= _STEP_FILLED_CHANGES:
+                return length
+    return None
 
 
 def _counts_hours(name: Any) -> bool:

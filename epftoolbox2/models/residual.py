@@ -661,6 +661,7 @@ class ResidualModel(BaseModel):
         self._check_base_names(data, freq, planned)
         span = self._issue_span(test_start, test_end, windows)
         base = self._base_model()
+        information_set, cut_rules = self._rules_for(data, information_set, cut_rules)
         rules = self._cut_rules(information_set, cut_rules)
         start = end = None
         if span is not None:
@@ -750,6 +751,7 @@ class ResidualModel(BaseModel):
             raise ValueError("test_start and test_end are required unless forecast_only=True")
         largest, planned = resolve_horizons(horizon, horizons, 7)
         self._set_freq(freq)
+        information_set, cut_rules = self._rules_for(data, information_set, cut_rules)
         rules = self._cut_rules(information_set, cut_rules)
         base, base_check = self._base_model(), None
         if self._base_check is not None and self._base_check[0]._check_settings() == base._check_settings():
