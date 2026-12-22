@@ -360,12 +360,14 @@ def native_days_of(issue, horizon, window):
     return sum(day >= switch for day in targets)
 
 
-@pytest.mark.parametrize("native", ["distinct", SWITCH])
-def test_a_fit_short_of_native_days_is_skipped_by_default_and_warned_about(frame, native):
+@pytest.mark.parametrize("native, unit", [("distinct", "ns"), (SWITCH, "ns"), ("distinct", "us")])
+def test_a_fit_short_of_native_days_is_skipped_by_default_and_warned_about(frame, native, unit):
     """Issue days within a window of the switch: by default (`min_native_days=None`, each window's length) every fit whose
     window reaches before the first native date is skipped as `too_few_native_days` before any fit, and one warning names the
     issue days. Before, they trained on 1 to 13 rows of their 14 and some forecast prices far off. The window of 2023-03-24
-    (targets 2023-03-10 to 03-23) is the first that is native throughout."""
+    (targets 2023-03-10 to 03-23) is the first that is native throughout. In microseconds, pandas 3's unit and a Parquet file's,
+    every date was taken as native."""
+    frame = frame.set_axis(frame.index.as_unit(unit))
     learner = OLSModel(REGRESSORS, training_window=14, fit_intercept=True)
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=f".*{NOT_CHAINED}", category=UserWarning)

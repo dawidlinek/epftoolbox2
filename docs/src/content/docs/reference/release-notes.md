@@ -403,8 +403,13 @@ an issue day it didn't sample.
 
 - **pandas 3.** Its time stamps count in microseconds by default, and three places read them as nanoseconds. `ForecastSource`
   returned every value at an instant in 1970, so a chained column was empty; `FuelSource` gave an age of 0 days for every value, so
-  none was ever stale; `ShapeModel` counted its native days wrongly, so its fits were skipped. Results made with pandas 2 are
-  not affected.
+  none was ever stale; `ShapeModel` with `native="distinct"` (the default) took every date as native, so it made forecasts from
+  fits with too few native days instead of skipping them, without its warning. The `ShapeModel` error follows the frame's unit, not
+  the pandas version: a Parquet file with microsecond stamps gives it under pandas 2 too (`frame.index.unit` tells), so run such
+  results again if their windows reach before the first native day.
+- **The data hashes of a manifest don't depend on the time stamps' unit.** pandas 3 reads a cached CSV in microseconds and a
+  fresh download in nanoseconds, so resuming on the same data raised `ManifestMismatchError`. Hashes of nanosecond frames are
+  as before; an unfinished run started on a microsecond frame refuses to resume, so start it again.
 - **A component shared by two pipelines of different zones always raises.** The first pipeline was told from the second by its
   memory address, which Python can reuse once the first is freed, so now and then the second took the component over.
 - **`day_in_test` of a plain run resumed over an earlier `test_start` was stale.** `iter_details()` and the CSV and Excel exporters gave the stored count of the old run for its days. It is now counted from the report's `test_start`, as for a run with validation. Predictions and results files are unchanged.
