@@ -2,12 +2,14 @@ from datetime import date, datetime
 from typing import Any, Optional, Sequence, Union
 from pathlib import Path
 import os
+import sysconfig
 import warnings
 import numpy as np
 import pandas as pd
-import yaml
 
+from .data_pipeline import PIPELINE_KEYS as DATA_PIPELINE_KEYS
 from .data_pipeline import DataPipeline
+from .model_pipeline import PIPELINE_KEYS as MODEL_PIPELINE_KEYS
 from .model_pipeline import ModelPipeline
 from ..information_set import InformationSet
 from ..models._calendar import every_horizon, issue_day_names, resolve_horizons, resolve_issue_days
@@ -17,13 +19,41 @@ from ..results.report import EvaluationReport
 from ..results.store import DEFAULT_SAVE_FORMAT, check_save_format
 from ..logging import get_logger
 from ._live_settings import FORECAST_KEYS, LiveSettings
-from ._yaml import dump_yaml
+from ._yaml import check_keys, dump_yaml, read_mapping, read_section
 
 logger = get_logger(__name__)
 
-_DP_SECTIONS = ("sources", "transformers", "validators")
+_DP_SECTIONS = ("sources", "source_validators", "transformers", "validators")
+_DP_INLINE_KEYS = DATA_PIPELINE_KEYS
 _MP_SECTIONS = ("models", "ensembles", "evaluators", "exporters")
-_MP_INLINE_KEYS = (*_MP_SECTIONS, "information_set", "availability", "engine", "checks")
+_MP_INLINE_KEYS = MODEL_PIPELINE_KEYS
+
+# Every key of a workflow YAML, by section (`live:` checks its own, `LiveSettings`): what `load` reads and `save` writes. `load`
+# refuses any other, so a new key goes here too.
+_TOP_LEVEL_KEYS = ("environment", "data_pipeline", "model_pipeline", "live")
+_SECTION_KEYS = {
+    "environment": ("max_processes", "threads_per_process", "cache_path", "model_index", "models_per_task"),
+    "data_pipeline": ("path", "start", "end", "cache", *_DP_INLINE_KEYS),
+    "model_pipeline": (
+        "path",
+        "target",
+        "horizon",
+        "horizons",
+        "issue_days",
+        "freq",
+        "forecast_only",
+        "test_start",
+        "test_end",
+        "validation",
+        "test",
+        "save_dir",
+        "save_format",
+        "save_coefficients",
+        "allow_manifest_mismatch",
+        "require_manifest",
+        *_MP_INLINE_KEYS,
+    ),
+}
 
 
 def _plain(value: Any) -> Any:
@@ -97,7 +127,14 @@ class Workflow:
 
     Pipeline components can be specified via a path to a pipeline YAML, inline
     in the workflow YAML, or both — inline sections override the corresponding
-    section loaded from path.
+    section loaded from path. Every key of a pipeline YAML can be given inline,
+    `timezone`, `on_invalid` and `source_validators` of a data pipeline too. A
+    null section is an empty one, and a key no section has raises `ValueError`.
+
+    Every relative path in the YAML (the pipeline files, `save_dir`, an inline
+    source's or exporter's, a cache path) is relative to the YAML's directory,
+    and one in a pipeline file to that file's. `cache: true` is no path: its
+    `.cache/sources` is in the working directory.
 
     `model_index` selects a single model by index from the model list, enabling
     SLURM array jobs where each task runs one model. With `models_per_task: k`, task i runs the block of models
@@ -220,8 +257,8 @@ class Workflow:
             )
         refuse_forecast_only_into_save_dir(self.model_forecast_only, self.model_save_dir)
         self._yaml_dir: Optional[Path] = None  # set by load(), used for relative path resolution
-        self._dp_inline: dict = {}  # inline sources/transformers/validators overrides
-        self._mp_inline: dict = {}  # inline models/evaluators/exporters overrides
+        self._dp_inline: dict = {}  # the data pipeline file's keys given inline (`_DP_INLINE_KEYS`), as written
+        self._mp_inline: dict = {}  # the model pipeline file's (`_MP_INLINE_KEYS`)
 
     @property
     def models_per_task(self) -> Optional[int]:
@@ -261,11 +298,19 @@ class Workflow:
         return models[first : first + k]
 
     def _resolve(self, relative_path: str) -> Path:
-        """Resolve a path relative to the workflow YAML's directory."""
-        p = Path(os.path.expandvars(relative_path))
+        """Resolve a path relative to the workflow YAML's directory, `$VAR` and `~` expanded."""
+        p = Path(os.path.expanduser(os.path.expandvars(relative_path)))
         if not p.is_absolute() and self._yaml_dir is not None:
             return self._yaml_dir / p
         return p
+
+    def _cache(self) -> Any:
+        """The cache of a data run: `cache_path`, else `data_cache`; a relative path is the YAML's, as `_resolve` reads it. It
+        stays text, whose trailing slash says that it is a directory; an unset `$VAR` is left for the data pipeline to refuse."""
+        cache = self.cache_path if self.cache_path else self.data_cache
+        if not cache or not isinstance(cache, (str, os.PathLike)) or self._yaml_dir is None:
+            return cache
+        return os.path.join(self._yaml_dir, os.path.expanduser(os.path.expandvars(cache)))
 
     def _apply_environment(self) -> None:
         """Set env vars before any numpy/sklearn imports in worker processes."""
@@ -273,7 +318,9 @@ class Workflow:
         os.environ["MKL_NUM_THREADS"] = "1"
         os.environ["OPENBLAS_NUM_THREADS"] = "1"
         os.environ["BLAS_NUM_THREADS"] = "1"
-        os.environ["PYTHON_GIL"] = "0"
+        # A standard build of 3.13+ refuses to start with PYTHON_GIL=0: a spawned worker, and any Python started later, would die.
+        if sysconfig.get_config_var("Py_GIL_DISABLED"):
+            os.environ["PYTHON_GIL"] = "0"
         if self.max_processes is not None:
             os.environ["MAX_PROCESSES"] = str(self.max_processes)
         if self.threads_per_process is not None:
@@ -284,13 +331,14 @@ class Workflow:
             dp = DataPipeline.load(self._resolve(self.data_pipeline))
         else:
             dp = DataPipeline()
-        for section in _DP_SECTIONS:
-            if section in self._dp_inline:
+        for key, value in self._dp_inline.items():
+            if key in _DP_SECTIONS:
+                registry = "validators" if key == "source_validators" else key
                 # A relative file path of an inline component is the YAML's, as `save_dir` and a pipeline file's are.
-                components = [
-                    DataPipeline._load_component(section, c, base_dir=self._yaml_dir) for c in self._dp_inline[section]
-                ]
-                setattr(dp, section, components)
+                value = [DataPipeline._load_component(registry, c, base_dir=self._yaml_dir) for c in value or []]
+            setattr(dp, key, value)
+        if self._dp_inline:
+            dp._validate_settings()  # together, as `DataPipeline(...)` checks a file's: the zone given here binds every component
         return dp
 
     def _build_model_pipeline(self, all_models: bool = False) -> ModelPipeline:
@@ -300,7 +348,10 @@ class Workflow:
             mp = ModelPipeline()
         for section in _MP_SECTIONS:
             if section in self._mp_inline:
-                components = [ModelPipeline._load_component(section, c) for c in self._mp_inline[section]]
+                components = [
+                    ModelPipeline._load_component(section, c, base_dir=self._yaml_dir)
+                    for c in self._mp_inline[section] or []
+                ]
                 setattr(mp, section, components)
         if "information_set" in self._mp_inline:
             info = self._mp_inline["information_set"]
@@ -324,9 +375,8 @@ class Workflow:
     def _run_data(self, dp: Optional[DataPipeline] = None):  # noqa: ANN202
         if self.data_start is None or self.data_end is None:
             raise ValueError("data_pipeline.start and end are not set: this workflow is live-only (epf forecast)")
-        cache = self.cache_path if self.cache_path else self.data_cache
         dp = dp if dp is not None else self._build_data_pipeline()
-        return dp.run(start=self.data_start, end=self.data_end, cache=cache)
+        return dp.run(start=self.data_start, end=self.data_end, cache=self._cache())
 
     def run(self) -> EvaluationReport:
         refuse_forecast_only_into_save_dir(self.model_forecast_only, self.model_save_dir)  # set after load, too
@@ -467,7 +517,7 @@ class Workflow:
     def _live_cache(self) -> Any:
         """The cache of a live refresh: the workflow's cache path or setting, and the per-source caches when it sets none (the
         fallback to the cache, `on_failure="cache"`, needs them)."""
-        return (self.cache_path or self.data_cache) or True
+        return self._cache() or True
 
     def _live_data_options(self) -> dict:
         """What a refresh of the data pipeline takes besides its range (`refit` and `monitor`): the live section's limits and
@@ -704,12 +754,11 @@ class Workflow:
     @classmethod
     def load(cls, path: Union[str, Path]) -> "Workflow":
         path = Path(path)
-        with open(path, "r") as f:
-            config = yaml.safe_load(f)
-
-        env = config.get("environment", {})
-        dp = config["data_pipeline"]
-        mp = config["model_pipeline"]
+        config = read_mapping(path, "Workflow")
+        check_keys(config, _TOP_LEVEL_KEYS, "Workflow")
+        env = read_section({"environment": None, **config}, "environment", _SECTION_KEYS["environment"])
+        dp = read_section(config, "data_pipeline", _SECTION_KEYS["data_pipeline"])
+        mp = read_section(config, "model_pipeline", _SECTION_KEYS["model_pipeline"])
 
         if "live" in config and config["live"] is None:
             raise ValueError("live: needs save_dir, the live directory")
@@ -742,7 +791,7 @@ class Workflow:
             live=config.get("live"),
         )
         workflow._yaml_dir = path.parent
-        workflow._dp_inline = {k: dp[k] for k in _DP_SECTIONS if k in dp}
+        workflow._dp_inline = {k: dp[k] for k in _DP_INLINE_KEYS if k in dp}
         workflow._mp_inline = {k: mp[k] for k in _MP_INLINE_KEYS if k in mp}
         if "engine" in workflow._mp_inline:  # as written: "on" or "off", so that a save writes the word back
             workflow._mp_inline["engine"] = engine_from_yaml(workflow._mp_inline["engine"])

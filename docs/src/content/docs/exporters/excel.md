@@ -17,7 +17,7 @@ exporter = ExcelExporter("results.xlsx")
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `path` | str | Required | Output file path |
+| `path` | str | Required | Output file path. Relative to the working directory, or in YAML (a pipeline file or a `Workflow`'s inline exporter) to that file |
 | `sheets` | List[str] | All | Sheets to include |
 
 ### Sheets Options

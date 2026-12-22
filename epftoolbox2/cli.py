@@ -88,9 +88,6 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     # Built here so that a mistake in either pipeline's YAML is reported as one line, before anything runs.
     with _loading(args.yaml):
-        for reference in (wf.data_pipeline, wf.model_pipeline):
-            if reference is not None:
-                _check_yaml(wf._resolve(reference))
         wf._build_data_pipeline()
         wf._build_model_pipeline()
     if args.dry_run:

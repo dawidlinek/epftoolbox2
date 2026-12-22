@@ -85,8 +85,14 @@ model_pipeline:
 ```
 
 <Aside type="tip">
-  All paths in the YAML are resolved relative to the workflow YAML's own directory. Move the whole experiment folder and nothing breaks.
+  All paths in the YAML are resolved relative to the workflow YAML's own directory: `path`, `save_dir`, a cache path (`cache`,
+  `cache_path`) and the files of inline sources and exporters. Those of a pipeline file are relative to that file's directory. Move the
+  whole experiment folder and nothing breaks. `$VAR` and `~` are expanded. `cache: true` is no path: its `.cache/sources` is in the
+  working directory.
 </Aside>
+
+A key that no section reads, such as `evaluator:` for `evaluators:`, raises `ValueError` when the file is loaded (so in `epf validate`
+too), naming the section, the key and the closest key there is. A section with nothing under it (`environment:`) is an empty one.
 
 ---
 
@@ -100,7 +106,7 @@ model_pipeline:
 | `model_test_end` | str | `None` | Test period end; or `model_test` |
 | `data_pipeline` | str \| Path | `None` | Path to `data_pipeline.yaml` |
 | `model_pipeline` | str \| Path | `None` | Path to `model_pipeline.yaml` |
-| `data_cache` | bool \| str | `False` | Data caching (True, False, or path) |
+| `data_cache` | bool \| str | `False` | Data caching (True, False, or path, resolved from the YAML's directory) |
 | `model_target` | str | `"price"` | Target column name |
 | `model_horizon` | int | `None` | Every horizon from 1 to it (days); 7 if neither it nor `model_horizons` is given (YAML: `model_pipeline.horizon`) |
 | `model_horizons` | list | `None` | Only these horizons, e.g. `[1, 3, 7]`, in place of `model_horizon`; giving both raises (YAML: `model_pipeline.horizons`). Every horizon from 1 to H is saved as `horizon: H`. See [Some horizons only](/epftoolbox2/model-pipeline/time-and-calendars/#some-horizons-only) |
@@ -108,7 +114,7 @@ model_pipeline:
 | `model_freq` | str | `"1h"` | Forecasting frequency: `"1h"`, `"15min"` or `"1D"` (YAML: `model_pipeline.freq`). `"1D"` needs a data file with one row per local date at one time of day. See [Daily frames](/epftoolbox2/model-pipeline/time-and-calendars/#daily-frames) |
 | `max_processes` | int | `None` | Worker process count (unset: usable CPUs `// threads_per_process`) |
 | `threads_per_process` | int | `None` | Tasks each worker process runs at once, on threads (unset: 1) |
-| `cache_path` | str | `None` | Cache directory (overrides `data_cache` if set) |
+| `cache_path` | str | `None` | Cache directory or file (overrides `data_cache` if set), resolved from the YAML's directory |
 | `model_index` | int \| str | `None` | Run only this array task: `models[model_index]`, or its block with `models_per_task`. All models run if omitted. Requires `model_save_dir`. `$VAR` reads the variable |
 | `models_per_task` | int | `None` | Models per array task: task `i` runs models `[i*k, (i+1)*k)` (YAML: `environment.models_per_task`). See [SLURM arrays](#slurm-arrays-one-model-or-a-block-per-task) |
 | `model_forecast_only` | bool | `False` | Skip evaluators/exporters. `test_start`/`test_end` default to `"today"` if omitted: the issue zone's date with an information set, else the host's. With a `save_dir` it raises: a rerun into the directory would resume the earlier forecast and return it as today's |
@@ -125,7 +131,7 @@ model_pipeline:
 
 ## Environment Variables
 
-`Workflow.run()` always sets these before spawning any worker processes:
+`Workflow.run()` sets these before spawning any worker processes:
 
 | Variable | Value | Why |
 |----------|-------|-----|
@@ -133,19 +139,19 @@ model_pipeline:
 | `MKL_NUM_THREADS` | `1` | Pins Intel MKL threads |
 | `OPENBLAS_NUM_THREADS` | `1` | Pins OpenBLAS threads |
 | `BLAS_NUM_THREADS` | `1` | Generic BLAS thread pin |
-| `PYTHON_GIL` | `0` | Turns the GIL off in workers that start as new interpreters (Windows); see below |
+| `PYTHON_GIL` | `0` | On a free-threaded build only: turns the GIL off in workers that start as new interpreters (Windows); see below |
 | `MAX_PROCESSES` | from config | Applied if `max_processes` is set |
 | `THREADS_PER_PROCESS` | from config | Applied if `threads_per_process` is set |
 
 <Aside type="caution">
-  An interpreter reads `PYTHON_GIL` as it starts, so setting it later changes nothing for the process that sets it. Workers on Linux and macOS are forks of the main process and keep its GIL state; only workers that start as new interpreters (Windows, which spawns them) read the `PYTHON_GIL=0` that `Workflow.run()` sets. On Python 3.13t+, start the script with `PYTHON_GIL=0 python script.py` or `python -X gil=0 script.py`.
+  An interpreter reads `PYTHON_GIL` as it starts, so setting it later changes nothing for the process that sets it. Workers on Linux and macOS are forks of the main process and keep its GIL state; only workers that start as new interpreters (Windows, which spawns them) read the `PYTHON_GIL=0` that `Workflow.run()` sets. On a free-threaded build (3.13t+), start the script with `PYTHON_GIL=0 python script.py` or `python -X gil=0 script.py`. Never set it for a standard build: from 3.13 on that interpreter refuses to start with it.
 </Aside>
 
 ---
 
 ## Inline Component Overrides
 
-Pipeline sections can be specified directly in the workflow YAML, overriding the corresponding section from the referenced `path`. If no `path` is given, the pipeline is built entirely from inline sections. `model_pipeline` also takes `information_set` and `availability` this way ([Information Set](/epftoolbox2/model-pipeline/information-set/#three-levels)), and `checks` (`{class: ForecastChecks, params: {...}}`, or `null` for none: [Checks Before Export](/epftoolbox2/model-pipeline/checks/)).
+Pipeline sections can be specified directly in the workflow YAML, overriding the corresponding section from the referenced `path`. If no `path` is given, the pipeline is built entirely from inline sections. Every key of a pipeline file can be given inline and means there what it means in the file: `data_pipeline` takes `timezone`, `on_invalid`, `sources`, `source_validators`, `transformers` and `validators` ([keys](/epftoolbox2/data-pipeline/serialization/)), so set `timezone` for a pipeline written inline, or its `start` and `end` are days in UTC. `model_pipeline` also takes `information_set` and `availability` this way ([Information Set](/epftoolbox2/model-pipeline/information-set/#three-levels)), and `checks` (`{class: ForecastChecks, params: {...}}`, or `null` for none: [Checks Before Export](/epftoolbox2/model-pipeline/checks/)).
 
 <Tabs>
   <TabItem label="Override transformers">
@@ -183,6 +189,7 @@ Pipeline sections can be specified directly in the workflow YAML, overriding the
       start: "2023-05-01"
       end: "2024-08-01"
       cache: true
+      timezone: Europe/Warsaw          # start and end are local days, as in a data pipeline file
       sources:
         - class: EntsoeSource
           params:
@@ -190,6 +197,7 @@ Pipeline sections can be specified directly in the workflow YAML, overriding the
             api_key: YOUR_KEY
             type: [load, price]
       transformers:
+        - class: TimezoneTransformer   # to the timezone above
         - class: ResampleTransformer
           params: {freq: 1h}
       validators:
@@ -201,7 +209,7 @@ Pipeline sections can be specified directly in the workflow YAML, overriding the
   </TabItem>
 </Tabs>
 
-**Override semantics:** inline sections **replace** the entire corresponding section from the loaded file, not merge. Sources + validators from `path` are kept unless also overridden.
+**Override semantics:** inline sections **replace** the entire corresponding section from the loaded file, not merge; a null one (`exporters:` with nothing under it) replaces it with nothing. Sources + validators from `path` are kept unless also overridden, and so are its `timezone` and `on_invalid`. An inline `timezone` also reaches the components of the file that name no zone of their own.
 
 ---
 

@@ -134,7 +134,7 @@ The defaults, one process per usable CPU and one task thread per process, are th
   </TabItem>
 </Tabs>
 
-To keep the GIL off, set it when the interpreter starts: `PYTHON_GIL=0 python script.py` or `python -X gil=0 script.py`. Setting `os.environ["PYTHON_GIL"]` inside the script comes too late.
+To keep the GIL off, set it when the interpreter starts: `PYTHON_GIL=0 python script.py` or `python -X gil=0 script.py`. Setting `os.environ["PYTHON_GIL"]` inside the script comes too late. This is for a free-threaded build alone: a standard Python 3.13+ refuses to start with `PYTHON_GIL=0`.
 
 ### Script Setup
 

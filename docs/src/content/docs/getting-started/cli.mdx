@@ -370,7 +370,8 @@ epf validate model_pipeline.yaml
 epf validate experiment.yaml
 ```
 
-The file type is auto-detected from its top-level keys. Exits with code 1 if validation fails.
+The file type is auto-detected from its top-level keys. Exits with code 1 if validation fails: a key nothing reads is an error too, with
+the closest one named (``model_pipeline: unknown key(s) 'evaluator' (did you mean 'evaluators'?)``).
 
 ---
 

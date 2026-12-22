@@ -512,7 +512,8 @@ class TestModelPipelineSerialization:
         assert isinstance(e, TerminalExporter)
         assert e.show == ["summary", "hour"]
 
-    def test_round_trip_excel_exporter_path_as_string(self, tmp_path):
+    def test_round_trip_excel_exporter_path_as_string(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         original = ModelPipeline().add_exporter(ExcelExporter(path="results/out.xlsx"))
         path = tmp_path / "mp.yaml"
         original.save(path)
@@ -521,7 +522,7 @@ class TestModelPipelineSerialization:
         assert isinstance(config["exporters"][0]["params"]["path"], str)
 
         loaded = ModelPipeline.load(path)
-        assert loaded.exporters[0].path == Path("results/out.xlsx")
+        assert loaded.exporters[0].path == tmp_path / "results" / "out.xlsx"  # from the file's directory
 
     def test_callable_predictor_in_list_raises_on_save(self, tmp_path):
         pipeline = ModelPipeline().add_model(OLSModel(predictors=[lambda h: f"col_d+{h}"], name="Bad"))
@@ -662,10 +663,11 @@ class TestModelPipelineParameterFidelity:
         assert loaded.models[0].training_window == 180 and type(loaded.models[0].training_window) is int
         assert loaded.exporters[0].show == ["summary"]
 
-    def test_path_parameter_is_saved_as_a_string(self, tmp_path):
+    def test_path_parameter_is_saved_as_a_string(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         path = tmp_path / "mp.yaml"
         ModelPipeline().add_exporter(ExcelExporter(path=Path("results") / "out.xlsx")).save(path)
-        assert yaml.safe_load(path.read_text())["exporters"][0]["params"]["path"] == str(Path("results") / "out.xlsx")
+        assert yaml.safe_load(path.read_text())["exporters"][0]["params"]["path"] == "results/out.xlsx"
 
     def test_unsupported_model_parameter_raises_naming_model_and_parameter(self, tmp_path, tuple_param_model):
         model = tuple_param_model(["price_d-1"], hidden={64, 32}, name="WithSet")  # a set cannot be written to YAML

@@ -48,6 +48,30 @@ Full details follow.
 
 ### Breaking changes
 
+- **Exporter files and cache paths of a YAML go to the YAML's directory.** The docs said that every path in a Workflow YAML is relative
+  to the YAML, but an exporter's `path` and `summary_path`, `cache: <path>` and `environment.cache_path` were read from the working
+  directory. They now follow the YAML, as `save_dir` and the sources' files do; an exporter in a model pipeline file follows that file,
+  also through `ModelPipeline.load()` and `epf model`. `$VAR` and `~` in an exporter's path are expanded.
+  - **What moves.** Only files of a run started from another directory than the YAML's: `path: results.xlsx` is written next to
+    the YAML, and a relative cache is built anew there, so move the old file (with its `.meta.json`) or delete it. Write an absolute path
+    to keep the old place. `cache: true` keeps `.cache/sources` in the working directory, and exporters and caches given in Python don't move.
+  - `ModelPipeline.save()` writes an exporter's relative path relative to the YAML it saves, so the loaded pipeline writes to the same
+    file. A YAML saved before into another directory than the working one now names a file next to itself.
+
+- **An unknown key in a YAML raises.** `evaluator:`, `savedir:`, `max_process:` or `enviroment:` in a Workflow YAML, and an unknown
+  top-level key of a model pipeline file, were ignored without a word, and `epf validate` called the file valid: the run had no such
+  evaluator, or saved nothing. Loading now raises `ValueError` with the section, the key and the closest known one, as `live:` and data
+  pipeline files did for theirs. Every key a release has written still loads. A top-level key of your own that only holds a YAML anchor
+  is unknown too: define the anchor where it is first used.
+
+- **A Workflow YAML's inline `timezone`, `on_invalid` and `source_validators` are applied.** `data_pipeline:` took `sources`,
+  `transformers` and `validators` inline and dropped the other three keys of a data pipeline file without a word: without its
+  `timezone` the pipeline read `start` and `end` as days in UTC, so the frame began and ended an hour or two off, source validators
+  didn't run, and `on_invalid: raise` only warned. They now act as in a file, override the file's when `path` is given too, and are saved.
+  - **What moves.** The data of a workflow with one of these keys inline: its first and last hours, whatever a component took from the
+    zone, and the forecasts that read them. A failed validator now stops a run at `on_invalid: raise`. Results saved before may
+    refuse to resume; use a new `save_dir`. A workflow with none of the three keys inline doesn't move.
+
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E
   for the EXAA auction (A44, classificationSequence position 2) of `DE_AT_LU` on 2018-01-15 and 2018-07-15 and got "No matching data
   found", while `AT` and `DE_LU` return it. Drop `price_exaa` for Germany before 2018-10-01.
@@ -286,6 +310,15 @@ an issue day it didn't sample.
 
 - **`day_in_test` of a plain run resumed over an earlier `test_start` was stale.** `iter_details()` and the CSV and Excel exporters gave the stored count of the old run for its days. It is now counted from the report's `test_start`, as for a run with validation. Predictions and results files are unchanged.
 - **`summary()` warns when the models hold different forecast keys.** Its `MAE` column is each model's own, so it can compare different samples; the warning names each model's count and the comparisons on common keys. No number changes.
+- **`Workflow.run()` works on a standard Python 3.13+ where workers are spawned.** It set `PYTHON_GIL=0` on every build, and a standard
+  CPython from 3.13 on refuses to start with it: on Windows the worker pool died with `BrokenPipeError`, and on Linux any Python
+  the process started later. It is now set on a free-threaded build alone, and `epftoolbox2.verify()` advises it only there.
+- **`~` in a `save_dir` is the home directory.** `run(save_dir="~/runs")`, `report()`, `frozen()`, a workflow's `save_dir` and its
+  pipeline paths made or looked for a folder named `~`; the live calls already read it so. `parquet_store`'s `convert`, `compact` and
+  `verify`, and `prune_fine_tunes`, follow. Results in a folder named `~` are not found any more: move them, or give their absolute path.
+- **A null section of a YAML is an empty one, and an empty file says so.** `environment:`, `models:` or `evaluators:` with nothing under
+  it, and an empty workflow or model pipeline file, raised `'NoneType' object ...`. An empty data pipeline file, which gave a
+  pipeline with no source, raises too.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the

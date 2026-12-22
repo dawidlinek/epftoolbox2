@@ -93,6 +93,16 @@ exporters:
     path: results.xlsx
 ```
 
+`ModelPipeline.load()` raises `ValueError` on an unknown top-level key (`exporter:` for `exporters:`), naming the closest one, on an
+unregistered `class` name and on an empty file. A null section (`evaluators:` with nothing under it) is an empty one.
+
+## Relative Paths
+
+An exporter's relative path (`path`, `*_path`, `*_file`, `*_dir`) in a YAML file is resolved from that file's directory, not the
+process's working directory, as a source's is in a data pipeline file; `$VAR` and `~` are expanded. So `path: results.xlsx` above is
+written next to the YAML, wherever the run is started. An exporter built in Python writes from the working directory;
+`save()` writes its path relative to the YAML's directory, so the reloaded pipeline writes to the same file.
+
 ## Serialization Rules
 
 | Type | Behavior |
@@ -130,7 +140,8 @@ lambda h: f"warsaw_temperature_2m_d+{h}"
 If the same predictor list object is passed to several models (as `predictors` is above), each model gets the full list
 in the YAML. `save()` never writes YAML anchors and aliases (`&id001` / `*id001`) for `ModelPipeline`,
 `DataPipeline` or `Workflow`, so a list can be edited in one model without touching the others. YAML you write
-yourself may use anchors; they are read as usual, and a saved copy has the lists written out in full.
+yourself may use anchors; they are read as usual, and a saved copy has the lists written out in full. Define an anchor where it is first
+used: a top-level key of its own (`predictors: &shared [...]`) is an unknown key, which `load()` refuses.
 
 ## Registering Custom Models/Evaluators/Exporters
 
