@@ -218,15 +218,6 @@ an issue day it didn't sample.
 
 ### Fixed
 
-- **A frame normalised on another clock than the issue zone's is refused.** `DSTNormalizeTransformer` leaves a naive index, which the
-  information set reads on the clock of `issue_timezone` (`"Europe/Brussels"` by default). A frame normalised in Lisbon's time was
-  read an hour early: `load_forecast_d+2` of 00:00 passed an 11:45 Brussels issue and `price_d+1` of 23:00 a 13:30 one, on every day of
-  the year. It now raises `InformationSetError`, whose message has the two ways out: normalise in the issue zone, or issue on the
-  data's clock. The zone comes from the frame (`df.attrs`), the transformers or the sources told to `with_source_rules`. See
-  [Normalise on the issue zone's clock](/epftoolbox2/transformers/dst-normalize/#normalise-on-the-issue-zones-clock).
-  - **What moves.** No number: markets on Brussels' clock, the benchmark files and every index with a zone are judged as before. A run
-    whose frame is on another clock (London, Lisbon, Helsinki, Athens, New York) and whose issue zone was left at Brussels raises;
-    east of Brussels its verdicts were too strict rather than too lenient.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the
@@ -240,6 +231,16 @@ an issue day it didn't sample.
     verdict that flips was a look-ahead accepted before. An `availability="raise"` run that passed can now raise, a listing can
     show more, and a predictor function that asks `ctx.known` can pick other lists. Hourly profiles (`_hNN`) and 15-minute
     profiles on 15-minute frames don't move.
+- **A frame normalised on another clock than the issue zone's is refused.** `DSTNormalizeTransformer` leaves a naive index, which the
+  information set reads on the clock of `issue_timezone` (`"Europe/Brussels"` by default). A frame normalised in Lisbon's time was
+  read an hour early: `load_forecast_d+2` of 00:00 passed an 11:45 Brussels issue and `price_d+1` of 23:00 a 13:30 one, on every day of
+  the year. It now raises `InformationSetError`, whose message has the two ways out: normalise in the issue zone, or issue on the
+  data's clock. The zone comes from the frame (`df.attrs`), the transformers or the sources told to `with_source_rules`. See
+  [Normalise on the issue zone's clock](/epftoolbox2/transformers/dst-normalize/#normalise-on-the-issue-zones-clock).
+  - **What moves.** No number: markets on Brussels' clock, the benchmark files and every index with a zone are judged as before. A run
+    whose frame is on another clock (London, Lisbon, Helsinki, Athens, New York) and whose issue zone was left at Brussels raises;
+    east of Brussels its verdicts were too strict rather than too lenient. An information set told the sources alone, one of
+    them for a market on another clock, raises for a naive frame too: tell it the transformers as well.
 - **A report reads each member's records once.** An ensemble read the records of each of its members from the file, so a member
   that many ensembles average (the zoo leaderboard's 12 best are in every top-k) was read once per ensemble. A report now reads each
   once and hands it to every ensemble that has it. The ensembles' files, manifests and every table are bit for bit as before
