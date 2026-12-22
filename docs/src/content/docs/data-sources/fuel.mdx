@@ -176,7 +176,21 @@ Descriptions are in `series_catalogue()["description"]`. `FuelSource(["ecb_usd"]
 
 A series with the vintage `latest_revision` may be restated by its provider. Its recent rows are marked **not settled** (`df.attrs["settled_until"]`), so the [per-source cache](/epftoolbox2/data-pipeline/caching/) fetches them again instead of keeping them. The window is 7 days for a daily series (3 for `the_gas`, 21 for the Oil Bulletin) and 120 days for a monthly one (400 for the Eurostat unit values). Rows older than that are cached as recorded, and a restatement after it is not seen until the cache is cleared.
 
+A `snapshot` series is not restated, but its provider can publish late (a mirror that is some days behind). The rows then hold the older value, with a growing `_age`, although the release model counts the missing one as known. So the last 7 days of a `snapshot` series are not settled either, and a run after the provider has caught up reads the same values as an uncached one.
+
 `get_cache_config()` holds the series, `issue_time`, the market zone, `freq`, `prefix`, `age`, the resolved `max_age` and the resolved release models, and a schema version, so a change of any of them is a new cache entry. A fetch of a sub-range reads back far enough (the longest `max_age` plus 40 days) to find the same value as a fetch of a larger range.
+
+### Your own archive
+
+The only record of what a provider really showed on a day is one you make yourself. A [snapshot archive](/epftoolbox2/operations/snapshots/) records the source's columns as fetched, and [ArchiveSource](/epftoolbox2/data-sources/archive/) replays them. A fuel column on day D already is the value as known on D, so replay it with **`days_before=0`** and a `known_at` no earlier than your recording: the row of D then holds what D's own recording showed. With the default `days_before=1` it holds what the recording of D-1 showed for D, which is one day older.
+
+```python
+from epftoolbox2.data.sources import ArchiveSource
+
+fuel = ArchiveSource(
+    "archive", source="FuelSource", known_at="11:45", days_before=0, timezone="Europe/Warsaw"
+)   # archive_fuel_the_gas, ...: known 11:45 Warsaw on D, for a model issued at 11:45 or later
+```
 
 ## Availability rule
 

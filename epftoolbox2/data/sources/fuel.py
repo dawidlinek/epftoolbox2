@@ -31,6 +31,9 @@ SCHEMA_VERSION = 1
 LOOKBACK_MARGIN_DAYS = 40
 # How long rows stay unsettled for a revisable series (vintage "latest_revision"), by period.
 _REVISION_DEFAULT_DAYS = {"day": 7, "month": 120}
+# How long rows stay unsettled for a series that is published once ("snapshot"): its value can still be late on the provider's
+# side (a mirror behind its exchange), and a row read before it came holds the previous one.
+_LATE_DAYS = 7
 
 __all__ = ["FuelSource", "FuelSourceError", "Release", "series_catalogue"]
 
@@ -82,8 +85,8 @@ class FuelSource(DataSource):
     **Units.** Native units, never converted (see the `unit` column of `series_catalogue()`). Convert with the
     `ecb_*` series, e.g. in `FuelCostTransformer`.
 
-    **Revisions.** Providers marked `latest_revision` may restate history; their recent rows are reported as not
-    settled (`df.attrs["settled_until"]`), so the cache refetches them.
+    **Revisions.** Providers marked `latest_revision` may restate history, and any provider can be late; the recent rows
+    are reported as not settled (`df.attrs["settled_until"]`), so the cache refetches them.
 
     Args:
         series: Series ids from `series_catalogue()`, e.g. `["the_gas", "eua_auction", "ecb_usd"]`.
@@ -264,12 +267,13 @@ class FuelSource(DataSource):
     def _unsettled_from(
         self, spec: FuelSeries, dates: pd.DatetimeIndex, ages: np.ndarray, zone: str
     ) -> Optional[pd.Timestamp]:
-        """The first instant from which this series' rows may still change: a revisable series' rows whose
-        observation is recent enough to be restated. Read on `settled_now`, so a clock ahead of the machine's settles nothing
-        early."""
-        if spec.vintage != "latest_revision":
-            return None
-        window = spec.revision_days or _REVISION_DEFAULT_DAYS[spec.period]
+        """The first instant from which this series' rows may still change: a revisable series' rows whose observation is
+        recent enough to be restated, any other's recent enough for a late observation to come in. Read on `settled_now`, so a
+        clock ahead of the machine's settles nothing early."""
+        if spec.vintage == "latest_revision":
+            window = spec.revision_days or _REVISION_DEFAULT_DAYS[spec.period]
+        else:
+            window = _LATE_DAYS
         cutoff = settled_now().tz_convert(zone).tz_localize(None).normalize() - pd.Timedelta(days=window)
         recent = dates >= cutoff
         if not recent.any():
