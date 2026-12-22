@@ -77,7 +77,8 @@ its cell reads as missing.
 ### `published(columns)`
 
 True if **every** column (one name or several, `{horizon}` expanded) exists, its value at the forecast's row is known by
-the issue time according to the information set, and that value is not NaN.
+the issue time according to the information set, and that value is not NaN, nor one an
+[`ImputeTransformer`](/epftoolbox2/transformers/impute/#a-filled-target-is-no-actual) filled after the column's last real value.
 
 - A column that isn't in the frame raises `KeyError`, whichever column comes first in the list. A misspelt name would
   otherwise disable an input without a word.

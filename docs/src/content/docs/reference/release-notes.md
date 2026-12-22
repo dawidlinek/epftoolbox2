@@ -16,7 +16,20 @@ Notes for changes that need something from you. The full list of changes of a re
   follows, for `ffill`, `previous_day` and `previous_week` alike, and a frame cut at any row agrees with the whole frame on every
   row up to it. The only cells that change are those after a column's last real value: with the default `limit=None` they are now
   filled to the end of the frame (flagged in `{column}_imputed`), with a `limit` up to it. Give a `limit` where a live frame has
-  rows that have not happened yet. See [ImputeTransformer](/epftoolbox2/transformers/impute/).
+  rows that have not happened yet.
+  - **What moves:** a model with an input made from an imputed column forecasts on rows after that column's last real value, where it
+    was skipped (`missing_test_predictors`), so its `planned` stays and its `missing` falls. Where those forecasts have an actual (a
+    load that ended before the price did) they are scored, and the MAE is over more keys.
+  - **What doesn't:** a run reads the *target's* cells filled after its last real value as missing, as before: no actual, no
+    training target, no value under the target's own name. So a price imputed past its end leaves the forecasts' values, the
+    keys scored and the MAE as they were, in backtests, zones, live forecasts, stored fits, `verify` and `monitor`. The flag column
+    `{target}_imputed` tells the run which cells those are; `flag=False` leaves it blind, and the transformer then warns.
+  - **Live:** `wait_for` and `ctx.published()` don't take such a filled value for one that is in. In `quality.json` a filled cell
+    counts in `missing` as well as in `imputed`, and `last_valid` is the last value that wasn't filled.
+  - `previous_day` and `previous_week` on a frame without some days' rows looked back as many steps as the frame has days, so rows
+    after a cell could decide whether it was filled. They look back to the frame's first day.
+
+  See [ImputeTransformer](/epftoolbox2/transformers/impute/).
 
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E
   for the EXAA auction (A44, classificationSequence position 2) of `DE_AT_LU` on 2018-01-15 and 2018-07-15 and got "No matching data

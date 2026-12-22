@@ -120,7 +120,8 @@ rung above 0 served, so a late input shows as days on a lower rung with a worse 
 
 `monitored.quality()` has one row per issue day with a committed revision, from the `quality.json` of the revision the policy reads:
 `record` (whether it has one), `missing_cells`, `imputed_cells`, the columns with either, the sources that didn't refresh, and
-`problem`. `quality_days` in the table counts the problem days of the window. A problem is a missing or imputed cell or a
+`problem`. A cell an `ImputeTransformer` filled counts in both: the input lacks it, whatever stands in for it. `quality_days` in the
+table counts the problem days of the window. A problem is a missing or imputed cell or a
 source whose refresh failed or timed out, nothing else: an implausible value (a load forecast of 1e6) is a value, which the
 [checks before export](/epftoolbox2/model-pipeline/checks/) judge, so it shows in `checks.json` and in `check_failed` and
 `check_failed_days`, not here.
