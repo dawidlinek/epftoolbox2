@@ -1,8 +1,10 @@
 from typing import Optional
 import math
+import warnings
 import numpy as np
 import pandas as pd
 
+from epftoolbox2._imputed import FLAG_SUFFIX
 from epftoolbox2.logging import get_logger
 
 from .base import Transformer
@@ -36,6 +38,10 @@ class ImputeTransformer(Transformer):
     that have not happened yet in a live frame; give a `limit` for a column whose rows may run ahead of
     its data (the default fills every gap, however long).
 
+    A run reads the target's cells filled after its last real value as missing: a filled value is an input,
+    never an actual to train on or to score against. It finds them by the flag column, so keep `flag=True`
+    for a target; without it `transform` warns about every column it fills up to its last row.
+
     Args:
         columns: Column name(s) to impute. Required.
         method: ``"ffill"`` (default), ``"previous_day"`` or ``"previous_week"``.
@@ -45,7 +51,8 @@ class ImputeTransformer(Transformer):
             however long).
         flag: Add a ``{column}_imputed`` column (0/1) marking which values were filled. If that column
             already exists (e.g. this is a second `ImputeTransformer` over the same data), the new flags
-            are added to it rather than replacing it. Default ``True``.
+            are added to it rather than replacing it. A run of a model finds the target's filled cells by
+            this name. Default ``True``.
         suffix: If non-empty, write the filled series to a new column ``{column}{suffix}`` and leave the
             original column untouched; the flag column is then ``{column}{suffix}_imputed``. Default
             ``""`` (overwrite the column in place).
@@ -90,17 +97,31 @@ class ImputeTransformer(Transformer):
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
         self._check_frame(df)
         result = df.copy()
+        unmarked = {}
         for col in self.columns:
             filled, mask = self._impute_column(df[col])
             out_name = f"{col}{self.suffix}"
             result[out_name] = filled
             logger.info("%s: %d value(s) imputed, %d still missing", col, int(mask.sum()), int(filled.isna().sum()))
             if self.flag:
-                flag_name = f"{out_name}_imputed"
+                flag_name = f"{out_name}{FLAG_SUFFIX}"
                 new_flag = mask
                 if flag_name in df.columns:
                     new_flag = df[flag_name].astype(bool) | mask
                 result[flag_name] = new_flag.astype(int)
+            else:
+                after_the_last = int((mask & (df.index > df[col].last_valid_index())).sum()) if mask.any() else 0
+                if after_the_last:
+                    unmarked[out_name] = after_the_last
+        if unmarked:
+            warnings.warn(
+                "ImputeTransformer(flag=False) filled "
+                + ", ".join(f"{count} value(s) of {name!r}" for name, count in unmarked.items())
+                + " after the column's last real value, and nothing marks them: a run with such a column as its target trains on "
+                "them and scores forecasts against them. Use flag=True, or fill a copy (suffix=...) and keep the target as it is.",
+                UserWarning,
+                stacklevel=2,
+            )
         return result
 
     def _check_frame(self, df: pd.DataFrame) -> None:
@@ -200,7 +221,10 @@ def _seasonal_fill(s: pd.Series, step_days: int) -> pd.Series:
     day_arr, tod_arr = local_day[missing], time_of_day[missing]
     unresolved = np.ones(len(missing), dtype=bool)
     found = np.full(len(missing), np.nan)
-    max_steps = len(local_day.unique())
+    # As far back as the frame's days reach, in calendar days: a frame without some days' rows has fewer days than that, and a
+    # limit counted from them would let later rows decide how far back a cell looks.
+    days = local_day.tz_localize(None)
+    max_steps = (days[-1] - days[0]).days // step_days
     for n in range(1, max_steps + 1):
         if not unresolved.any():
             break
