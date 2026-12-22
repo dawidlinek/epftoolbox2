@@ -56,8 +56,8 @@ from dataclasses import astuple, replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from rich.progress import Progress
 
+from ..._progress import run_progress
 from ..._extras import has_extra
 from ...results.manifest import manifest_path, record_stack_check
 from ...results.ref import ModelResultRef
@@ -286,7 +286,7 @@ def run_stack_group(
     writer = StoreWriter() if any(arguments[model.name]["save_to"] for model in models) else None
     refs: Dict[str, ModelResultRef] = {}
     try:
-        with Progress() as progress:
+        with run_progress() as progress:
             bar = _Bar(progress, progress.add_task(f"[cyan]torch stacks: {len(models)} models", total=0))
             for chunk in chunks:
                 prepared: List[Tuple[BaseModel, _RunState]] = []

@@ -62,6 +62,7 @@ import numpy as np
 import pandas as pd
 
 from .._clock import current_clock
+from .._progress import run_progress
 from ._calendar import EXPANDING, FREQ_STEPS, block_days, check_refit, periods_per_day, refit_anchor, unit_seed
 from ._cards import ModelCard, WeightsRef, resolve_model_weights, runtime_versions
 from ._fm import NonFiniteLoss
@@ -844,7 +845,6 @@ class FoundationModel(BaseModel):
     def _run_tasks(self, tasks: List[tuple], state: Any, sink: Any) -> None:
         """Every call of the run in this process (decision 19): a block's issue days that the frame has, read through the
         history accessor, forecast by the backend (after the anchor's fine-tunes), and each block's records through `sink`."""
-        from rich.progress import Progress
 
         hour_arrays = self._build_hour_arrays(max(state.horizons))
         expanded, config = self._worker_inputs(state, 1)
@@ -857,7 +857,7 @@ class FoundationModel(BaseModel):
         self.__dict__["_gpu_hosts"] = set()
         jobs = self._call_jobs(tasks, state.first_day)
         done = state.n_days - len({task[2] for task in tasks})
-        with self._scope() as device, Progress() as progress:
+        with self._scope() as device, run_progress() as progress:
             bar = progress.add_task(f"[cyan]{self.name}", total=state.n_days, completed=done)
             for anchor, job in jobs.items():
                 days = [day for day in block_days(anchor, self._call_rule) if day.toordinal() - first_ordinal in rows]

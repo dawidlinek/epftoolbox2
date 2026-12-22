@@ -53,6 +53,7 @@ from ..models._pooled import (
     verify_pooled,
     with_missing_columns,
 )
+from .._progress import one_bar
 from ..models._cards import preflight, read_provenance
 from ..ensembles._compute import MemberReads, compute
 from ..ensembles.average import AverageEnsemble
@@ -2060,7 +2061,8 @@ class ModelPipeline:
         check_issue_days_in(resolve_date(test_start), resolve_date(test_end), weekdays)
         run_days = sample_issue_days(data.index, test_start, test_end, days, seed, issue_days=weekdays)
         report = VerifyReport(issue_days=run_days)
-        with pool_native_threads():  # one hold for every probe's pool, as in `run`
+        bar = one_bar("[cyan]verify", len(chosen) * len(run_days))
+        with bar, pool_native_threads():  # one hold for every probe's pool, as in `run`
             for model in chosen:
                 report.checks.extend(
                     verify_model(
@@ -2120,7 +2122,8 @@ class ModelPipeline:
         report = VerifyReport(issue_days=run_days)
         horizon_args = horizon_arguments(horizon, horizons)  # resolved by `verify`
         planned = tuple(range(1, horizon + 1)) if horizons is None else tuple(horizons)
-        with pool_native_threads():  # one hold for every probe's pool, as in `run`
+        bar = one_bar("[cyan]verify", len(chosen) * len(zones) * len(run_days))
+        with bar, pool_native_threads():  # one hold for every probe's pool, as in `run`
             for model in chosen:
                 if isinstance(model, PooledModel):
                     if weekdays is not None:

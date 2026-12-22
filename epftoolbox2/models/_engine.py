@@ -34,8 +34,10 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
+
 from rich.progress import Progress
 
+from .._progress import run_progress
 from ..results.manifest import manifest_path, record_engine
 from ..results.ref import ModelResultRef
 from ..results.store import StoreWriter
@@ -189,7 +191,7 @@ def run_group(
     writer = StoreWriter() if any(arguments[model.name]["save_to"] for model in models) else None
     refs: Dict[str, ModelResultRef] = {}
     try:
-        with Progress() as progress:
+        with run_progress() as progress:
             bar = _Bar(progress, progress.add_task(f"[cyan]{_label(models)}", total=0))
             for chunk in chunks:
                 prepared: List[Tuple[BaseModel, _RunState]] = []

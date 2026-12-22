@@ -61,6 +61,7 @@ from .information_set import (
     vintage_of,
 )
 from .models._calendar import every_horizon, horizon_arguments, resolve_horizons, resolve_issue_days
+from ._progress import one_bar, step
 from .models._cards import preflight
 from .models._engine import ENGINE_OFF, EngineAlone, check_engine
 from .models._fits import ServedAlone
@@ -718,48 +719,54 @@ def verify_model(
         return probe, result
 
     checks = []
-    for run_day in run_days:
-        reran = rerun_check(probed, unperturbed, run_day, label_rules, label, seed=seed, **runs) if run_rerun else None
-        probe, result = probe_and_control(run_day)
-        batch = None
-        if run_co_batch:
-            # The other items of the call, on the days the frame the model runs on has; the probe again, over all of them.
-            others = co_batch_items(probed, run_day, built)
-            if others is None:
-                # No hook: each issue day on its own, unless the model says it predicts together, which `_blind_spots` flags.
-                batch = CoBatchResult(run_day, None if getattr(model, "_predicts_together", False) else [])
-            elif not others:
-                batch = CoBatchResult(run_day, [])
-            else:
-                batch = CoBatchResult(run_day, others, *probe_and_control(run_day, (others[0], others[-1]), columns))
-                # Its call holds the later days the frame has: D's forecasts on the frame a run on D has (cut after D, or for a
-                # sequence model after what each forecast reads) must be the same.
-                batch.cut = frame_cut(
-                    probed,
-                    unperturbed,
-                    run_day,
-                    label_rules,
-                    label,
-                    runs_in=lambda: seeded_global_generators(2 * seed + 1),
-                    **runs,
-                )
-        checks.append(
-            IssueDayCheck(
-                model.name,
-                probe.run_day,
-                horizon,
-                probe,
-                result,
-                not_from_frame,
-                not_sampled,
-                late_in_period,
-                None if every_horizon(horizon, horizons) else horizons,
-                revised_reads,
-                reran,
-                batch,
-                on_device,
+    with one_bar(f"[cyan]verify {model.name}", len(run_days)):
+        for run_day in run_days:
+            reran = (
+                rerun_check(probed, unperturbed, run_day, label_rules, label, seed=seed, **runs) if run_rerun else None
             )
-        )
+            probe, result = probe_and_control(run_day)
+            batch = None
+            if run_co_batch:
+                # The other items of the call, on the days the frame the model runs on has; the probe again, over all of them.
+                others = co_batch_items(probed, run_day, built)
+                if others is None:
+                    # No hook: each issue day on its own, unless the model says it predicts together, which `_blind_spots` flags.
+                    batch = CoBatchResult(run_day, None if getattr(model, "_predicts_together", False) else [])
+                elif not others:
+                    batch = CoBatchResult(run_day, [])
+                else:
+                    batch = CoBatchResult(
+                        run_day, others, *probe_and_control(run_day, (others[0], others[-1]), columns)
+                    )
+                    # Its call holds the later days the frame has: D's forecasts on the frame a run on D has (cut after D, or for a
+                    # sequence model after what each forecast reads) must be the same.
+                    batch.cut = frame_cut(
+                        probed,
+                        unperturbed,
+                        run_day,
+                        label_rules,
+                        label,
+                        runs_in=lambda: seeded_global_generators(2 * seed + 1),
+                        **runs,
+                    )
+            checks.append(
+                IssueDayCheck(
+                    model.name,
+                    probe.run_day,
+                    horizon,
+                    probe,
+                    result,
+                    not_from_frame,
+                    not_sampled,
+                    late_in_period,
+                    None if every_horizon(horizon, horizons) else horizons,
+                    revised_reads,
+                    reran,
+                    batch,
+                    on_device,
+                )
+            )
+            step()
     return checks
 
 

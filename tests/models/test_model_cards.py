@@ -346,7 +346,8 @@ def test_the_preflight_names_every_missing_extra_and_weight_before_any_model_run
         carded("b"),
         PinnedModel(PREDICTORS, WINDOW, name="c"),
     ]
-    with pytest.raises(MissingWeightsError) as raised:
+    # A missing extra comes first: the weights are fetched through it.
+    with pytest.raises(MissingExtraError) as raised:
         run(data, *models)
     assert started == []
     message = str(raised.value)
@@ -357,11 +358,19 @@ def test_the_preflight_names_every_missing_extra_and_weight_before_any_model_run
     assert f"epf weights fetch {CLASS_PATH}" in message
     assert f"epf weights fetch {_cards.class_path(PinnedModel)}" in message
     assert "'ols'" not in message
-    # One line per problem, the models with the same one together: the extra of all three, the weights of each class.
-    assert len(raised.value.problems) == 3
-    assert raised.value.problems[1].startswith("CardedModel 'a', CardedModel 'b': no weights")
+    # One line per problem, the models with the same one together: the extra of all three first, the weights of each class.
+    lines = [line for line in message.splitlines() if line.startswith("  - ")]
+    assert len(lines) == 3 and "needs the [fakefam] extra" in lines[0]
+    assert lines[1].startswith("  - CardedModel 'a', CardedModel 'b': no weights")
     copy = pickle.loads(pickle.dumps(raised.value))
-    assert (str(copy), copy.problems) == (message, raised.value.problems)
+    assert (str(copy), copy.extra) == (message, FAKE_EXTRA)
+
+    fake_extra(monkeypatch, present=True)
+    with pytest.raises(MissingWeightsError) as raised:  # with the extra there, the weights are what is missing
+        run(data, carded("a"), carded("b"))
+    assert len(raised.value.problems) == 1 and raised.value.problems[0].startswith("CardedModel 'a', CardedModel 'b'")
+    copy = pickle.loads(pickle.dumps(raised.value))
+    assert (str(copy), copy.problems) == (str(raised.value), raised.value.problems)
 
 
 def test_the_preflight_raises_missing_extra_error_when_only_extras_or_pins_are_missing(data, fetched, monkeypatch):
