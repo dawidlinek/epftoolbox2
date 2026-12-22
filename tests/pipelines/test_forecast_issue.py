@@ -878,6 +878,27 @@ def test_verify_through_the_serve_path_is_ok_with_its_control(refit):
     assert not leaky.verify(DATA, "2023-03-01", "2023-03-08", horizon=2, days=2, through="serve").ok
 
 
+@pytest.mark.parametrize("hours", [range(24), range(5)], ids=["every forecast", "some"])
+def test_verify_through_the_serve_path_with_skipped_forecasts(hours):
+    """An issue day whose input is missing: its forecasts are skipped in both runs of a probe. It ended in a TypeError (None - None);
+    the forecasts that are made are still compared, and with none at all nothing is vouched for."""
+    data = DATA.copy()
+    local = data.index
+    data.loc[(local.strftime("%Y-%m-%d") == "2023-03-01") & local.hour.isin(hours), PREDICTORS[0].format(horizon=1)] = (
+        np.nan
+    )
+    assert set(data.columns) == set(DATA.columns)
+    span = dict(test_start="2023-03-01", test_end="2023-03-01", horizon=1, days=1)
+    served = pipeline(ols()).verify(data, **span, through="serve")
+    assert served.table()["forecasts"].tolist() == [24 - len(hours)]
+    assert served.ok == (len(hours) < 24)
+    if served.ok:
+        assert pipeline(ols()).verify(data, **span).table().equals(served.table())
+    else:
+        with pytest.raises(RuntimeError, match="no forecasts produced"):
+            pipeline(ols()).verify(data, **span)
+
+
 def test_each_call_keeps_its_own_deadline_and_the_directory_its_issue_zone(tmp_path):
     """The deadline is each call's (an earlier one tomorrow is no other pipeline): its call line and its revision's commit
     line hold it, and readers cut off at "deadline" read it there. `live.json` holds the issue zone, compared on every call."""

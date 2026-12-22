@@ -3573,7 +3573,9 @@ def _issue_day_forecasts(
     issued = [r for r in ref._results if r["run_date"] == run_day]
     if zeros is not None:  # the forecasts of 0 a `zero_when` made without a fit (`models._row_target`)
         zeros.update((r["hour"], r["horizon"]) for r in issued if r.get("detail") == "zero_when")
-    return {(r["hour"], r["horizon"]): r["prediction"] for r in issued}, read, late
+    # The live serve path (`ServedAlone`) keeps a skipped key's record, whose prediction is None: no forecast, as in a run.
+    made = {(r["hour"], r["horizon"]): r["prediction"] for r in issued if r["prediction"] is not None}
+    return made, read, late
 
 
 def _last_day_of_block(model: Any, frame: pd.DataFrame, run_day: str) -> str:
