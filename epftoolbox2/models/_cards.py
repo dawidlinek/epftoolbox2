@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 from .._extras import EXTRAS, MissingExtraError, has_extra, install_line
+from ._nested import nested_models
 from ._weights import REPO_PATTERN, REVISION_PATTERN, MissingWeightsError, ResolvedWeights, check_file_name, resolve
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -770,12 +771,20 @@ def manifest_fields(model: Any, starts: Mapping[str, Optional[str]]) -> Dict[str
 def run_provenance(model: Any, manifest: Any, windows: Any, test_start: Optional[str]) -> Optional[Dict[str, Any]]:
     """What a run's ref holds for `EvaluationReport.provenance()`: the manifest's `card`, `runtime` and `weights` when the run
     wrote one, else the model's own; None for a model without a card. A model a search chose (`tune.SearchResult.best`) adds
-    `search`, for `EvaluationReport.choices()`."""
+    `search`, and one holding such models (a `ResidualModel`'s base or learner, `models._nested`) `nested_search`, their
+    `search` by path, for `EvaluationReport.choices()`."""
     out = _card_provenance(model, manifest, windows, test_start)
     search = getattr(model, "_search", None)
-    if not isinstance(search, dict):
-        return out
-    return {**(out or {}), "search": dict(search)}
+    nested = {
+        path: dict(held._search)
+        for path, held in nested_models(model)
+        if isinstance(getattr(held, "_search", None), dict)
+    }
+    if isinstance(search, dict):
+        out = {**(out or {}), "search": dict(search)}
+    if nested:
+        out = {**(out or {}), "nested_search": nested}
+    return out
 
 
 def _card_provenance(model: Any, manifest: Any, windows: Any, test_start: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -798,6 +807,8 @@ def read_provenance(stored: Union[str, "os.PathLike", Mapping[str, Any]]) -> Opt
         stored = json.loads(path.read_text())
     base = stored.get("residual_base")  # a ResidualModel's carded base
     search = {"search": stored["search"]} if stored.get("search") else {}  # a model a search chose
+    if stored.get("nested_search"):  # models a search chose inside it
+        search["nested_search"] = stored["nested_search"]
     if not stored.get("card"):
         return {**({"base": base} if base else {}), **search} or None
     out = {"card": stored["card"], "runtime": stored.get("runtime"), "weights": stored.get("weights")}
