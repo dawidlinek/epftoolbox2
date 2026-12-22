@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from ..._date_utils import is_utc_index
+from ..._native_periods import carry_attrs
 from .base import Transformer
 
 FLAG_COLUMN = "is_dst_adjusted"
@@ -102,7 +103,7 @@ class DSTNormalizeTransformer(Transformer):
             data = pd.concat([data, filled]).sort_index()
             flag = pd.concat([flag, pd.Series(1.0, index=filled.index)]).sort_index()
         data[FLAG_COLUMN] = flag.astype(int)
-        return data
+        return carry_attrs(df, data)
 
     def _fill_skipped_slots(self, data: pd.DataFrame, numeric: list, tz) -> Optional[pd.DataFrame]:
         """Rows for the wall-clock slots the spring switch skips, within the span of the data."""

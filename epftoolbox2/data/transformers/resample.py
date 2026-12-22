@@ -7,6 +7,15 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 from pandas.tseries.frequencies import to_offset
 
+from ..._native_periods import (
+    CALENDAR_DAY_NS,
+    NativePeriods,
+    Records,
+    carry_attrs,
+    native_periods_of,
+    set_native_periods,
+    with_new_periods,
+)
 from .base import Transformer
 
 AGGREGATIONS = ("mean", "sum", "first", "last", "min", "max", "median")
@@ -18,8 +27,6 @@ _NUMERIC_ONLY = {"mean", "sum", "median"}
 _PERIOD_WINDOW = 4
 _HOUR_NS = 3_600_000_000_000
 _DAY_NS = 24 * _HOUR_NS
-# Spacings of at least this length are whole local calendar days (23, 24 or 25 hours).
-_CALENDAR_DAY_NS = 23 * _HOUR_NS
 
 
 @dataclass
@@ -53,6 +60,12 @@ class ResampleTransformer(Transformer):
     Run it after ``TimezoneTransformer`` so that daily bins and daily columns follow local calendar days
     (23 or 25 hours on DST switch days).
 
+    An upsampled slot still holds the value of the coarser period: 10:15-10:30 of an hourly actual is the 10:00-11:00
+    value, realised an hour after 11:00, not after 10:30. The frame says so: ``df.attrs`` records, per column, the periods
+    its values came from, and an ``InformationSet`` reads them from the frame a model is given. A frame that lost its
+    ``attrs`` (saved as CSV, joined with ``pd.concat``) no longer says it: give the information set the transformer that
+    built it then, ``information_set.with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])``.
+
     Args:
         freq: Target pandas frequency, e.g. ``"15min"``, ``"1h"``, ``"1D"``.
         agg: Aggregation used when downsampling: one of ``mean``, ``sum``, ``first``, ``last``, ``min``,
@@ -79,6 +92,8 @@ class ResampleTransformer(Transformer):
         _validate_agg(agg)
         self._agg_default, self._agg_by_column = _split(self.agg, "mean")
         self._fill_default, self._fill_by_column = _split(self.fill, "ffill")
+        # The records of the last frame it made (`_native_periods`), for an information set told this transformer; None before.
+        self._native: Records | None = None
 
     def _check_columns(self, df: pd.DataFrame) -> None:
         named = set(self._agg_by_column) | set(self._fill_by_column)
@@ -110,6 +125,7 @@ class ResampleTransformer(Transformer):
         if len(df) == 0:
             return df.copy()
 
+        source, before = df, native_periods_of(df)
         unit = df.index.unit
         df = df.set_axis(df.index.as_unit("ns"))
         if not df.index.is_monotonic_increasing:
@@ -131,11 +147,16 @@ class ResampleTransformer(Transformer):
         slots_per_bin = np.bincount(bin_of_slot, minlength=len(labels))
 
         columns = {}
+        native = {}
         for col in df.columns:
             obs = observations[col]
             if obs is None:
                 columns[col] = np.full(len(labels), np.nan)
                 continue
+            # A value whose period reaches past the bin it starts in holds a coarser period than an output slot.
+            first_bin = np.searchsorted(label_ns, obs.times, side="right") - 1
+            last_bin = np.searchsorted(label_ns, obs.ends - 1, side="right") - 1
+            native[col] = NativePeriods.from_observations(obs.times, obs.ends, last_bin > first_bin, df.index.tz)
             agg = self._column_agg(df[col], obs.numeric)
             fine = _spread(obs, grid_ns, split=agg == "sum")
             if one_to_one:
@@ -152,7 +173,9 @@ class ResampleTransformer(Transformer):
 
         result = pd.DataFrame(columns, index=labels.as_unit(unit), columns=df.columns)
         result.index.name = df.index.name
-        return result
+        self._native = with_new_periods(before, native)
+        set_native_periods(result, self._native)
+        return carry_attrs(source, result)
 
     def _target_bins(self, index: pd.DatetimeIndex, observations: dict) -> tuple[pd.DatetimeIndex, pd.Timestamp]:
         """Bin labels from the first row to the bin holding the end of the last period, plus that bin's end."""
@@ -174,7 +197,7 @@ class ResampleTransformer(Transformer):
         for obs in observations.values():
             if obs is not None:
                 spans = obs.ends - obs.times
-                steps.update(int(s) for s in np.unique(spans[spans < _CALENDAR_DAY_NS]))
+                steps.update(int(s) for s in np.unique(spans[spans < CALENDAR_DAY_NS]))
         return reduce(math.gcd, steps)
 
 
@@ -188,7 +211,7 @@ def _observe(series: pd.Series, fallback: int) -> _Observations | None:
     times = index.asi8
     periods = _periods(times, fallback)
     ends = times + periods
-    calendar = periods >= _CALENDAR_DAY_NS
+    calendar = periods >= CALENDAR_DAY_NS
     if calendar.any():
         days = np.rint(periods[calendar] / _DAY_NS).astype(np.int64)
         ends[calendar] = _add_local_days(index[calendar], days)

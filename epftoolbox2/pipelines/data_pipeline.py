@@ -40,6 +40,7 @@ from epftoolbox2.logging import get_logger
 from epftoolbox2._clock import current_clock, wall_time
 from epftoolbox2._date_utils import _DATE_PATTERN, epoch_ns
 from epftoolbox2._frame_csv import EXACT_FLOATS
+from epftoolbox2._native_periods import carry_attrs
 from ._yaml import dump_yaml, to_yaml_value
 
 logger = get_logger(__name__)
@@ -699,7 +700,8 @@ class DataPipeline:
 
     def _run_transformers(self, df: pd.DataFrame) -> pd.DataFrame:
         for transformer in self.transformers:
-            df = transformer.transform(df)
+            # What a ResampleTransformer recorded of the periods its values came from stays with the frame.
+            df = carry_attrs(df, transformer.transform(df))
         return df
 
     def _run_validators(self, df: pd.DataFrame, validators: List[Validator], stage: str) -> None:

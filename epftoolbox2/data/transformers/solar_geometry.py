@@ -6,6 +6,7 @@ import numbers
 import numpy as np
 import pandas as pd
 
+from ..._native_periods import carry_attrs
 from ._daily import check_new_columns, check_spacing, parse_step, slot_of_day
 from .base import Transformer
 
@@ -223,4 +224,4 @@ class SolarGeometryTransformer(Transformer):
             names[2]: ghi,
             names[3]: (sine < self.night_below).astype(float),
         }
-        return pd.concat([df, pd.DataFrame(values, index=index)], axis=1)
+        return carry_attrs(df, pd.concat([df, pd.DataFrame(values, index=index)], axis=1))

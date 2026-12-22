@@ -4,6 +4,7 @@ from it, the within-hour shape of quarter-hourly prices or generation."""
 import numpy as np
 import pandas as pd
 
+from ..._native_periods import carry_attrs
 from ._daily import as_column_list, check_index, check_new_columns, check_unique_index, parse_step, slot_of_day
 from .base import Transformer
 
@@ -105,4 +106,4 @@ class PeriodStatsTransformer(Transformer):
             for j, column in enumerate(self.columns)
             for stat in self.stats
         }
-        return pd.concat([df, pd.DataFrame(out, index=df.index)], axis=1)
+        return carry_attrs(df, pd.concat([df, pd.DataFrame(out, index=df.index)], axis=1))

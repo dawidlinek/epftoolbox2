@@ -3,6 +3,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from ..._native_periods import carry_attrs
 from ._daily import (
     as_column_list,
     check_index,
@@ -71,4 +72,4 @@ class DailyProfileTransformer(Transformer):
             table = np.full((len(unique_days), n_slots), np.nan)
             table[day_pos[first], slots[first]] = df[column].to_numpy(dtype=float)[first]
             blocks.append(pd.DataFrame(table[day_pos], index=df.index, columns=names[column]))
-        return pd.concat([df, *blocks], axis=1)
+        return carry_attrs(df, pd.concat([df, *blocks], axis=1))
