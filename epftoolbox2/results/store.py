@@ -2,6 +2,7 @@ from pathlib import Path
 import datetime
 import errno
 import json
+import math
 import os
 import re
 import zlib
@@ -23,6 +24,10 @@ from .._clock import SYSTEM
 # revision 1. An ensemble's records have `status` and `revision` alone: it has no list or fit of its own.
 STATUS_OK = "ok"
 OK_ONLY = (STATUS_OK,)
+# The skip reason of a forecast whose prediction is no finite number (NaN, an infinity or null). A run writes a skip record in
+# its place; results written before it did hold such a forecast as "ok", and every reader takes it as the skip record it
+# would be now (`status_of`, `forecast_or_skip`).
+NON_FINITE_FORECAST = "non_finite_forecast"
 BACKTEST_REVISION = 1
 RECORD_SCHEMA = 2  # recorded in a manifest as provenance (`record_schema`)
 _KEY_FIELDS = ("hour", "horizon", "run_date")
@@ -230,19 +235,50 @@ def with_status(
     return record
 
 
+def is_finite_prediction(value: Any) -> bool:
+    """Whether a record's `prediction` is a number a forecast can be: not NaN, an infinity, None or text."""
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def status_of(record: Mapping[str, Any]) -> str:
+    """A record's status as every reader takes it: its own, "ok" without one, but `non_finite_forecast` for a forecast whose
+    `prediction` is no finite number, which only results written before runs skipped those hold. A record that has no
+    `prediction` at all keeps its status."""
+    status = record.get("status", STATUS_OK)
+    if status == STATUS_OK and "prediction" in record and not is_finite_prediction(record["prediction"]):
+        return NON_FINITE_FORECAST
+    return status
+
+
+def forecast_or_skip(record: Dict) -> Dict:
+    """`record` as every reader takes it (`status_of`): a forecast without a finite prediction as the skip record a run writes
+    now (`prediction` null, no coefficients, the value in `detail`), any other record as it is. The record isn't changed."""
+    status = status_of(record)
+    if status == record.get("status", STATUS_OK):
+        return record
+    skip = {**record, "prediction": None, "status": status, "detail": f"prediction {record['prediction']}"}
+    if "coefficients" in skip:
+        skip["coefficients"] = []
+    return skip
+
+
 # What a forecast differs in from its repeat without being another forecast: D4's keys, which an old-format record lacks.
 _NOT_THE_FORECAST = frozenset(("status", "list_hash", "refit_anchor", "revision", "detail"))
 # The fields the first pass of `read_records` reads of a line, without parsing it: (name, its value, whether to look from the end,
-# where the store writes it). JSON escapes every quote inside a string, so `"name"` followed by a colon is a key, and the first
+# where the store writes it, whether every line has it). JSON escapes every quote inside a string, so `"name"` followed by a colon is a key, and the first
 # (last) one is the record's: a result record has no nested object.
 _FIELDS = tuple(
-    (b'"' + name + b'"', re.compile(rb"\s*:\s*" + value), from_end)
-    for name, value, from_end in (
-        (b"hour", rb"(-?\d+)[\s,}]", False),
-        (b"horizon", rb"(-?\d+)[\s,}]", False),
-        (b"run_date", rb'"([^"\\]*)"', False),
-        (b"revision", rb"(-?\d+)[\s,}]", True),
-        (b"status", rb'"([^"\\]*)"', True),
+    (b'"' + name + b'"', re.compile(rb"\s*:\s*" + value), from_end, required)
+    for name, value, from_end, required in (
+        (b"hour", rb"(-?\d+)[\s,}]", False, True),
+        (b"horizon", rb"(-?\d+)[\s,}]", False, True),
+        (b"run_date", rb'"([^"\\]*)"', False, True),
+        (b"prediction", rb"(null|-?(?:NaN|Infinity|\d[\d.eE+-]*))[\s,}]", False, False),
+        (b"revision", rb"(-?\d+)[\s,}]", True, False),
+        (b"status", rb'"([^"\\]*)"', True, False),
     )
 )
 
@@ -290,26 +326,27 @@ def _key_fields(path: Path, number: int, raw: bytes, line: bytes) -> Optional[Tu
     None for a half-written last line (`_parse`)."""
     found = []
     if line[:1] == b"{" and line[-1:] == b"}":
-        for name, value, from_end in _FIELDS:
+        for name, value, from_end, required in _FIELDS:
             at = line.rfind(name) if from_end else line.find(name)
             match = None if at < 0 else value.match(line, at + len(name))
-            if match is None and (at >= 0 or not from_end):
+            if match is None and (at >= 0 or required):
                 break  # a key field missing, or a value not as the store writes it: parse the line
             found.append(None if match is None else match.group(1))
     if len(found) == len(_FIELDS):
-        hour, horizon, run_date, revision, status = found
+        hour, horizon, run_date, prediction, revision, status = found
         try:
             key = (int(hour), int(horizon), run_date.decode("utf-8"))
             status = STATUS_OK if status is None or status == b"ok" else status.decode("utf-8")
+            if status == STATUS_OK and prediction is not None:  # as `status_of` takes it
+                if prediction == b"null" or not math.isfinite(float(prediction)):
+                    status = NON_FINITE_FORECAST
             return key, BACKTEST_REVISION if revision is None else int(revision), status
         except ValueError:
             pass
     record = _parse(path, number, raw, line)
     if record is None:
         return None
-    key = (record.get("hour"), record.get("horizon"), record.get("run_date"))
-    status = record.get("status", STATUS_OK)
-    return (number if None in key else key), record.get("revision", BACKTEST_REVISION), status
+    return _fields_of(record, number)
 
 
 def _preview(line: bytes, size: int = 80) -> str:
@@ -344,7 +381,9 @@ def read_records(
     Per key the highest `revision` wins; within it a record with `status` "ok" wins over skip records (a key a later run forecast)
     and is the first ok one in the file. Of skip records alone the last is the key's. `statuses` keeps the keys whose chosen
     record has one of them, "ok" by default (a record without `status` is ok); None keeps every key. A file without skip records,
-    revisions or repeated keys is read as it stands, line for line. A record without the key fields is kept as it is.
+    revisions or repeated keys is read as it stands, line for line. A record without the key fields is kept as it is. An "ok"
+    record whose prediction isn't finite, which only results written before runs skipped those hold, is no forecast: it is read
+    as the `non_finite_forecast` skip record it would be now (`forecast_or_skip`), here and in the rule above.
 
     A forecast repeating its key's chosen one with the same forecast (equal but for D4's keys, so an old-format line and a 5a line
     of the same numbers are one) is left out, with one warning per read giving how many. One with another forecast raises
@@ -404,6 +443,8 @@ def read_records(
                 raise _live_mismatch(path, f"line {number}", visible)
             if marks:
                 check_marks(f"{path}: line {number}", record, marks)
+            if expected[4] == NON_FINITE_FORECAST:
+                record = forecast_or_skip(record)
             out = record if transform is None else transform(record)
             if out is not None:
                 yield out
@@ -462,7 +503,7 @@ def _day_top_revisions(
 def _fields_of(record: Dict, number: int) -> Tuple[Any, int, str]:
     """(key, revision, status) of a parsed record, as the first pass reads them off its line (`_key_fields`)."""
     key = (record.get("hour"), record.get("horizon"), record.get("run_date"))
-    return (number if None in key else key), record.get("revision", BACKTEST_REVISION), record.get("status", STATUS_OK)
+    return (number if None in key else key), record.get("revision", BACKTEST_REVISION), status_of(record)
 
 
 def _changed(path: Path, number: int, what: str) -> ValueError:
@@ -640,7 +681,7 @@ class _Store:
     does this using each ref's own `test_start`/`test_end`); this store does not do it for you.
 
     A key is done when its chosen record under the readers' rule (`read_records`: the highest revision, a forecast over skip
-    records within it) is a forecast (status "ok", or no status). A key a run skipped has a skip record (`save_skip`), is retried by
+    records within it) is a forecast (status "ok", or no status, with a finite prediction). A key a run skipped has a skip record (`save_skip`), is retried by
     the next run as before, and gets another skip record only when the reason changed, so repeated resumes don't grow the file.
     What is written for a key whose records reach a higher revision than 1 gets that revision, so a reader takes it. `iter_lines`
     gives the forecasts alone unless told other statuses.

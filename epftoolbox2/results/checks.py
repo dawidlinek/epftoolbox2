@@ -8,7 +8,8 @@ never at an actual, so no check can leak an outcome into what it lets through:
   the target day's, less a period the issue day lacks, which no row could be issued from. So a spring day has 23 hours (92
   quarter-hours), an autumn day 24 periods (96), the repeated hour being one period that covers its two occurrences (25 hours, 100
   quarter-hours: `day_products`), a normal day 24 (96), and a `"1D"` day one.
-- `finite`: no prediction is NaN, infinite or null.
+- `finite`: no prediction is NaN, infinite or null. A forecast already turned into a `non_finite_forecast` skip record (as a
+  run and the live path write one) is read here with the value it had, so a day fails for it live as in a backtest.
 - `range=(low, high)`: no finite prediction below `low` or above `high` (both included; either may be None, no bound).
 - `not_constant`: the finite predictions of a day of two or more periods aren't one value.
 - `max_step`: no step between neighbouring periods of the day (in clock order, so 01:00 and 03:00 on a spring day) is larger than
@@ -30,7 +31,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Opt
 import pandas as pd
 
 from ..models._calendar import FREQ_STEPS, periods_per_day, skipped_periods
-from .store import BACKTEST_REVISION, STATUS_OK, with_status
+from .store import BACKTEST_REVISION, NON_FINITE_FORECAST, STATUS_OK, with_status
 
 CHECK_FAILED = "check_failed"
 # The checks in the order they are run and named in a record's `detail`.
@@ -219,6 +220,21 @@ def is_forecast(record: Mapping[str, Any]) -> bool:
     return record.get("status", STATUS_OK) == STATUS_OK
 
 
+def _checked(record: Mapping[str, Any]) -> bool:
+    """Whether the checks read a record: a forecast, or one that became a `non_finite_forecast` skip record."""
+    return record.get("status", STATUS_OK) in (STATUS_OK, NON_FINITE_FORECAST)
+
+
+def _prediction_checked(record: Mapping[str, Any]) -> Optional[float]:
+    """The prediction the checks read: the record's, or the value a `non_finite_forecast` skip record names in its `detail`."""
+    if is_forecast(record):
+        return record.get("prediction")
+    try:
+        return float(str(record.get("detail")).rpartition(" ")[2])
+    except ValueError:  # "prediction None"
+        return math.nan
+
+
 def check_failed_record(record: Mapping[str, Any], detail: str) -> Dict[str, Any]:
     """The skip record that takes a failing forecast's place: its key fields in their order, `prediction` null, its `actual`,
     `coefficients` empty, `freq` and `window`, then status `check_failed`, its `list_hash` and `refit_anchor`, its `revision`
@@ -261,7 +277,9 @@ def check_records(
     giving the periods the clock gives that day (`planned_periods(freq, zone)`).
 
     Every forecast of a failing member-day is replaced in place by its `check_failed` skip record (`check_failed_record`); skip
-    records and passing days stay as they are, in their order. A member-day without a forecast isn't checked. A finding is
+    records and passing days stay as they are, in their order. A `non_finite_forecast` skip record is checked, and replaced, as
+    the forecast it was, so the days that fail and their `detail` are those of a backtest's gate, which sees the forecasts before
+    they are turned (`models._checks.CheckGate`). A member-day without a forecast isn't checked. A finding is
     {member, run_date, target_date, horizon, periods (planned), forecasts, failed: {check: what it found}, detail}, and with
     `freq` given `products` (the target day's market products, `day_products`, so 100 on an autumn day at 15 minutes). Two
     forecasts of one key raise `ValueError`: which one would be delivered is undefined."""
@@ -276,14 +294,14 @@ def check_records(
         for (run_date, horizon), places in days.items():
             forecasts: Dict[int, Optional[float]] = {}
             for at in places:
-                if not is_forecast(held[at]):
+                if not _checked(held[at]):
                     continue
                 period = int(held[at]["hour"])
                 if period in forecasts:
                     raise ValueError(
                         f"{member}: two forecasts of period {period}, horizon {horizon}, run date {run_date}"
                     )
-                forecasts[period] = held[at].get("prediction")
+                forecasts[period] = _prediction_checked(held[at])
             if not forecasts:
                 continue
             checked += 1
@@ -293,7 +311,7 @@ def check_records(
                 continue
             detail = failure_detail(found)
             for at in places:
-                if is_forecast(held[at]):
+                if _checked(held[at]):
                     held[at] = check_failed_record(held[at], detail)
             target = (_date(run_date) + datetime.timedelta(days=horizon)).isoformat()
             finding = {

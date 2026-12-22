@@ -12,6 +12,7 @@ from .store import (
     OK_ONLY,
     STATUS_OK,
     commit_marks,
+    forecast_or_skip,
     is_parquet_path,
     iter_file_records,
     read_records,
@@ -37,7 +38,7 @@ class ModelResultRef:
     `count` is the number of planned forecasts (`IssueCalendar`: periods x horizons x test days, without the slots the clock
     doesn't have on an issue day or a target day). `produced` is how many exist after the run (including ones resumed from an
     earlier run), and `skipped` counts the tasks that gave no forecast by reason (e.g. `missing_test_predictors`). `produced` is None for refs built from
-    raw result lists. `predictor_lists` describes each distinct list a predictor function of `ctx` returned, with how
+    raw result lists, whose records without a finite prediction are counted in `skipped` (`non_finite_forecast`). `predictor_lists` describes each distinct list a predictor function of `ctx` returned, with how
     many forecasts use it where; it is None for fixed lists. `availability_listing` holds the rows of inputs known after
     the issue time (`epftoolbox2.results.availability`), which `EvaluationReport.availability()` shows. `matching_lists` holds,
     for a function with `train_on="matching"` lists, each such list's hash and number of predictors, which is what
@@ -273,7 +274,8 @@ class ModelResultRef:
         """(the record as read, the whole record; the record as read again when `cols` are given) of each record of this ref's
         dates and window, and on the clock if `clock` (`_on_the_clock`) is given: a file's forecasts (`read_records`: one record a
         key, the highest revision, the first forecast; status "ok", or none) unless told other `statuses` (None for every key's),
-        and the forecasts of results held in memory as they are. `first` reads a file's lines in order without the per-key rule, for
+        and the forecasts of results held in memory as they are, but for one whose prediction isn't finite, which is no
+        forecast here either (`results.store.forecast_or_skip`). `first` reads a file's lines in order without the per-key rule, for
         a caller that stops at the first (`first_record`)."""
         filter_dates = bool(self.test_start and self.test_end)
         window_start = date.fromisoformat(self.test_start) if self.window is not None and self.test_start else None
@@ -320,14 +322,14 @@ class ModelResultRef:
                     )
                     return
                 wanted = None if statuses is None else frozenset(statuses)
-                for r in iter_file_records(path):
+                for r in map(forecast_or_skip, iter_file_records(path)):
                     if wanted is None or r.get("status", STATUS_OK) in wanted:
                         out = read(r)
                         if out is not None:
                             yield out
         else:
             wanted = None if statuses is None else frozenset(statuses)
-            for r in self._results or []:
+            for r in map(forecast_or_skip, self._results or []):
                 if (wanted is None or r.get("status", STATUS_OK) in wanted) and keep(r):
                     if clock is None or clock(r):
                         yield self._as_read(r, cols, window_start), r

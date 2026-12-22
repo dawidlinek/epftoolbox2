@@ -15,7 +15,7 @@ import warnings
 import numpy as np
 from threadpoolctl import ThreadpoolController
 
-from ..results.store import with_status
+from ..results.store import NON_FINITE_FORECAST, is_finite_prediction, with_status
 from ..scalers.registry import make_scaler
 from ..scalers.standard import StandardScaler
 from ._calendar import (
@@ -139,7 +139,7 @@ SKIP_NON_POSITIVE_SCALE = "non_positive_scale"
 # A fit whose forecast is no finite number (NaN or an infinity: a diverged fit, an overflow mapping a forecast back, the mean
 # of members +inf and -inf, `member_mean`), from finite inputs. Decided in the parent when the record comes back
 # (`non_finite_tasks`), so every model's path, the engine's and a stored fit's alike, counts it as no forecast.
-SKIP_NON_FINITE_FORECAST = "non_finite_forecast"
+SKIP_NON_FINITE_FORECAST = NON_FINITE_FORECAST
 
 # In `PredictorPlan.day_lists`, next to list ids: a day no matching forecast of that (period, horizon) reads, and a day
 # the function returned a list on that no forecast uses, which matches nothing.
@@ -884,12 +884,7 @@ def non_finite_outcome(record: Dict) -> Optional[str]:
     """The skip outcome of a forecast record whose prediction is no finite number (`"non_finite_forecast: prediction nan"`),
     or None for one that is."""
     prediction = record.get("prediction")
-    try:
-        if math.isfinite(float(prediction)):
-            return None
-    except (TypeError, ValueError):
-        pass
-    return f"{SKIP_NON_FINITE_FORECAST}: prediction {prediction}"
+    return None if is_finite_prediction(prediction) else f"{SKIP_NON_FINITE_FORECAST}: prediction {prediction}"
 
 
 def non_finite_tasks(
