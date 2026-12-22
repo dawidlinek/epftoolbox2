@@ -14,6 +14,7 @@ For the forecasts a model and the benchmark share (same `run_date`, `target_date
 - **Daily loss:** the mean absolute error over the periods of one (run date, horizon), whatever their number (23, 24 or 25; 92, 96 or 100). With several horizons in a group, a run date's loss is the mean of its horizons' losses.
 - **DM test:** on the daily losses, with a Newey-West variance (lag ⌊4(n/100)^(2/9)⌋, 5 at 365 days). `variance="plain"` reproduces epftoolbox. Two-sided; a positive statistic means the model is better.
 - **Ratio:** MAE of the model / MAE of the benchmark, both forecast-weighted on the shared forecasts, so below 1 means the model is better. The interval resamples daily error sums in blocks of `block` issue days (a week of a run of every day), so it agrees with the ratio on DST days.
+- **Several horizons in a group** (`summary()` of a run of horizons 1 to 7): neighbouring run dates forecast the same target days, so their losses are strongly autocorrelated. The default test and interval are then made on the losses by run date and on the same errors by target day: `DM p` is from the one with the larger variance, and the interval covers both. See [Pooled horizons](/epftoolbox2/model-pipeline/comparing-models/#pooled-horizons).
 - **Holm:** over the `DM m` models compared with the benchmark in that group, with [exact clones](/epftoolbox2/model-pipeline/comparing-models/#exact-clones) counted once.
 
 ## Output columns
@@ -31,7 +32,7 @@ For the forecasts a model and the benchmark share (same `run_date`, `target_date
 Some cells stay empty on purpose:
 
 - **Per-hour tables** (`by_hour`, `by_hour_horizon`, and the sheets of the Excel exporter that follow them): `DM p_holm` and `DM verdict`. A per-hour DM is a heatmap, never a verdict: it called two seeds of one model different 37 % of the time.
-- **Fewer than 30 days:** `DM verdict`. The normal approximation of the test rejects a true null 9 % of the time at 30 days and 35 % at 3, and a breakdown can easily hold a group that small (a test that ends on 3 January has a 2024 of three days in `by_year`).
+- **Fewer than 30 days** (run dates, or target days where the test also used those): `DM verdict`. The normal approximation of the test rejects a true null 9 % of the time at 30 days and 35 % at 3, and a breakdown can easily hold a group that small (a test that ends on 3 January has a 2024 of three days in `by_year`).
 - **As many days as a bootstrap block, or fewer:** `DM ci_low` and `DM ci_high`. One block then covers all the days, so every resample is the same.
 - **A test and a ratio that point in opposite directions:** `DM verdict`. The test weighs every day the same and the ratio every forecast, so this takes days of very different lengths.
 
@@ -41,11 +42,11 @@ Some cells stay empty on purpose:
 |-----------|------|---------|-------------|
 | `benchmark` | str | Required | Name of the model the others are compared with |
 | `variance` | str | `"hac"` | `"hac"` (Newey-West) or `"plain"` (epftoolbox's variance) |
-| `lag` | int | `None` | Newey-West lag; `None` picks it from the number of days |
+| `lag` | int | `None` | Newey-West lag; `None` picks it from the number of days, and tests pooled horizons by target day too. A lag given is used on the losses by run date alone |
 | `correction` | str | `"holm"` | `"holm"`, or `None` for no correction (`DM p_holm` empty, `DM verdict` from `DM p`) |
 | `alpha` | float | `0.05` | Two-sided size behind `DM verdict` |
 | `interval` | float | `0.95` | Coverage of the interval; `None` skips the bootstrap |
-| `block` | int | `7` | Block length of the bootstrap, in issue days (observations): a week of a run of every day, seven weeks of Fridays |
+| `block` | int | `None` | Block length of the bootstrap, in issue days (observations): `None` is 7, a week of a run of every day, seven weeks of Fridays, and for pooled horizons 7 target days too. A block given resamples run dates alone |
 | `reps` | int | `4000` | Bootstrap repetitions |
 | `seed` | int | `0` | Bootstrap seed: same data and seed, same numbers |
 

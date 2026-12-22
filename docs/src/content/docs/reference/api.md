@@ -444,11 +444,11 @@ class EvaluationReport:
         benchmark: Optional[str] = None,   # Default: the benchmark of the report's DMEvaluator
         horizon: Union[int, str, None] = None,  # None: per horizon; a number; "all": daily losses averaged per run date
         variance: str = "hac",             # "hac" (Newey-West) or "plain" (epftoolbox)
-        lag: Optional[int] = None,         # Newey-West lag; None: from the number of days
+        lag: Optional[int] = None,         # Newey-West lag; None: from the number of days, pooled horizons by target day too
         correction: Optional[str] = "holm",  # Over the m models of a horizon; None for none
         by: Optional[str] = None,          # "hour": per-hour rows, descriptive, no p_holm or verdict
         interval: Optional[float] = 0.95,  # Coverage of the bootstrap interval of the ratio; None skips it
-        block: int = 7,                    # Bootstrap block length in issue days (observations)
+        block: Optional[int] = None,       # Bootstrap block length in issue days; None: 7, pooled horizons by target day too
         reps: int = 4000,
         seed: int = 0,
     ) -> pd.DataFrame: ...  # model, benchmark, horizon, n_days, n_forecasts, mae, mae_benchmark, ratio, ci_low, ci_high, statistic, p_value, p_holm, m, mde, verdict
@@ -457,7 +457,7 @@ class EvaluationReport:
         self,
         alpha: float = 0.10,
         statistic: str = "R",              # "R" (T_R) or "max" (T_max)
-        block: int = 7,                    # Mean block length of the stationary bootstrap, in issue days
+        block: Optional[int] = None,       # Mean block length of the stationary bootstrap, in issue days; None: as in tests()
         reps: int = 1000,
         seed: int = 0,
         models: Optional[Sequence[str]] = None,  # Default: all; fewer than 3 gives NaN with a warning
@@ -466,7 +466,7 @@ class EvaluationReport:
 
     def ranks(
         self,
-        block: int = 7,
+        block: Optional[int] = None,       # As in tests()
         reps: int = 4000,
         seed: int = 0,
         level: float = 0.90,               # Coverage of the rank interval
@@ -1222,11 +1222,11 @@ class DMEvaluator(Evaluator):
         self,
         benchmark: str,                    # Name of the model the others are compared with
         variance: str = "hac",             # "hac" (Newey-West) or "plain" (epftoolbox)
-        lag: Optional[int] = None,         # Newey-West lag; None: from the number of days
+        lag: Optional[int] = None,         # Newey-West lag; None: from the number of days, pooled horizons by target day too
         correction: Optional[str] = "holm",  # Over the models of a group; None for none
         alpha: float = 0.05,               # Size behind "DM verdict"
         interval: Optional[float] = 0.95,  # Coverage of the bootstrap interval of the ratio; None skips it
-        block: int = 7,                    # Bootstrap block length in issue days (observations)
+        block: Optional[int] = None,       # Bootstrap block length in issue days; None: 7, pooled horizons by target day too
         reps: int = 4000,
         seed: int = 0,
     ): ...
@@ -1237,7 +1237,7 @@ class MCSEvaluator(Evaluator):
         self,
         alpha: float = 0.10,               # Size of the set
         statistic: str = "R",              # "R" (T_R) or "max" (T_max)
-        block: int = 7,                    # Mean block length of the stationary bootstrap, in issue days
+        block: Optional[int] = None,       # Mean block length of the stationary bootstrap, in issue days; None: as in tests()
         reps: int = 1000,
         seed: int = 0,
     ): ...
