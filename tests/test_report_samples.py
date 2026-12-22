@@ -1,7 +1,10 @@
-"""What a report says about its own sample."""
+"""What a report says about its own sample: `day_in_test` after a resume over an earlier start, and the `summary()` warning when
+models hold different forecast keys."""
 
+import json
 import warnings
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -14,6 +17,7 @@ from tests.forecast_records import forecast_records
 from tests.synthetic import make_market_data
 
 FIRST, LATER, END = "2023-02-01", "2023-02-05", "2023-02-10"
+UNEQUAL = "These models have different forecast sets"
 
 
 def pipeline():
@@ -70,3 +74,50 @@ def test_an_aggregated_report_counts_day_in_test_as_its_report_does():
         daily = report.aggregate("1D", "mean")
     ((_, frame),) = daily.iter_details()
     assert frame["day_in_test"].tolist() == [2, 3, 4]
+
+
+def report_of(**models):
+    return EvaluationReport(models, [MAEEvaluator()])
+
+
+def messages(build):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        build()
+    return [str(w.message) for w in caught if UNEQUAL in str(w.message)]
+
+
+RUN_DATES = pd.date_range("2023-01-01", periods=40, freq="D")
+
+
+def test_summary_warns_once_when_a_model_lacks_keys_and_keeps_its_numbers():
+    full, short = forecast_records(1, RUN_DATES), forecast_records(2, RUN_DATES)[5:]
+    report = report_of(full=full, short=short)
+    (message,) = messages(report.summary)
+    assert f"full: {len(full)}, short: {len(short)}" in message
+    assert "leaderboard(" in message and "compare()" in message
+    with pytest.warns(UserWarning, match=UNEQUAL):
+        table = report.summary()
+    for name, records in (("full", full), ("short", short)):
+        mae = np.mean([abs(r["prediction"] - r["actual"]) for r in records])
+        assert table.set_index("model").loc[name, "MAE"] == pytest.approx(mae)
+    assert len(messages(report.compute_all)) == 1
+
+
+def test_summary_warns_on_equal_counts_of_different_keys():
+    records = forecast_records(1, RUN_DATES)
+    assert messages(report_of(a=records[1:], b=records[:-1]).summary)
+
+
+def test_summary_warns_when_a_model_has_a_nan_prediction():
+    records = forecast_records(1, RUN_DATES)
+    holed = json.loads(json.dumps(records))
+    holed[3]["prediction"] = float("nan")
+    assert messages(report_of(a=records, b=holed).summary)
+
+
+def test_summary_is_silent_on_the_same_keys():
+    records = forecast_records(1, RUN_DATES)
+    records[7]["actual"] = float("nan")  # no model can be scored there
+    assert not messages(report_of(a=records, b=list(reversed(records))).summary)
+    assert not messages(report_of(a=records).summary)

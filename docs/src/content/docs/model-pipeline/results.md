@@ -137,7 +137,7 @@ When the models of a group have different counts, the table warns once, naming h
 (`horizon=7: TSO: 24, OLS: 56`), and `df.attrs["unequal_counts"]` lists those groups as tuples of their key values (`[(4,), (5,), (6,), (7,)]` here). A model
 with no row in a group counts 0, so a model that lacks a whole horizon is a difference too. Tables whose models have the same counts
 everywhere don't warn and get no attribute. Equal counts do not prove equal keys, or the same number of finite values: for those, read `forecast_counts()` and the
-`n_forecasts` columns of [the comparison tables](/epftoolbox2/model-pipeline/comparing-models/). `summary()` has the count but doesn't warn.
+`n_forecasts` columns of [the comparison tables](/epftoolbox2/model-pipeline/comparing-models/). `summary()` warns too: when the models don't hold the same forecast keys (equal counts of different keys count as different, and so does a forecast with no finite prediction) it names each model's count, since its `MAE` and `RMSE` columns then compare different samples. Its numbers stay each model's own; compare on common keys with `leaderboard()` or `compare()`.
 
 ## Inputs not known at the issue time
 

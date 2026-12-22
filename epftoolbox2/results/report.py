@@ -230,7 +230,12 @@ class EvaluationReport:
         return next((ref.windows for ref in self.refs.values() if ref.windows is not None), None)
 
     def summary(self) -> pd.DataFrame:
-        """One row per model: `model, forecasts`, then the metrics. `forecasts` is the model's own number of forecasts."""
+        """One row per model: `model, forecasts`, then the metrics. `forecasts` is the model's own number of forecasts.
+
+        MAE, RMSE and the like are each model's on its own forecasts, so when the models don't hold the same forecast keys
+        the table warns: those columns compare different samples. `leaderboard()` and `compare()` compare on the keys a
+        pair shares, `mcs()` and `ranks()` on the keys all models hold.
+        """
         return self._summary_table(self._model_frames())
 
     def by_hour(self) -> pd.DataFrame:
@@ -1559,6 +1564,7 @@ class EvaluationReport:
         by_evaluator = {e.name: e.clones(frames) for e in self.evaluators if isinstance(e, SetEvaluator)}
         if by_evaluator:  # `DM` and `MCS` read them on other keys, so they needn't agree
             table.attrs["clones"] = by_evaluator
+        _flag_unequal_keys(model_dfs)
         self._flag_dm_vintages(table, list(model_dfs), stacklevel=3)
         self._flag_relative_check_failed(table, list(model_dfs), stacklevel=3)
         return table
@@ -1815,6 +1821,32 @@ def _flag_unequal_counts(table: pd.DataFrame, group_keys: Sequence[str], models:
         f"so their metrics there are on different samples (widest gap at {where}: {counts}). Relative metrics and tests "
         "use the keys a pair shares, MAE and RMSE do not; see report.forecast_counts() and "
         'df.attrs["unequal_counts"].',
+        stacklevel=4,
+    )
+
+
+def _flag_unequal_keys(model_dfs: Mapping[str, pd.DataFrame]) -> None:
+    """Say so when the models of `summary()` don't hold the same forecast keys (equal counts don't prove it). As in
+    `leaderboard()`, a key without a finite prediction and actual is not held. The frames are in `RECORD_ORDER`, so equal
+    key sets give equal columns. Raised by the public method that built the table (`stacklevel=4`)."""
+    if len(model_dfs) < 2:
+        return
+    columns = [c for c in FORECAST_KEYS if all(c in df.columns for df in model_dfs.values() if len(df))]
+    held = []
+    for df in model_dfs.values():
+        if not len(df):
+            held.append([np.empty(0)] * (len(columns) + 1))
+            continue
+        errors = pd.to_numeric(df["prediction"], errors="coerce") - pd.to_numeric(df["actual"], errors="coerce")
+        finite = np.isfinite(errors.to_numpy(dtype=float))
+        held.append([np.array([finite.sum()]), *(df[c].to_numpy()[finite] for c in columns)])
+    if all(np.array_equal(a, b) for other in held[1:] for a, b in zip(held[0], other)):
+        return
+    counts = ", ".join(f"{name}: {len(df)}" for name, df in model_dfs.items())
+    warnings.warn(
+        f"These models have different forecast sets ({counts}), so their MAEs are on different samples. "
+        "leaderboard(benchmark=...) and compare() compare them on the keys each pair shares (the ratio column), mcs() and "
+        "ranks() on the keys all models hold; see report.forecast_counts().",
         stacklevel=4,
     )
 
