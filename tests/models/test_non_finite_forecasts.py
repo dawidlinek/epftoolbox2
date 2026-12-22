@@ -22,6 +22,7 @@ from epftoolbox2.models import OLSModel, _engine_worker
 from epftoolbox2.models._pooled import _pooled_init, _pooled_worker_init
 from epftoolbox2.models._worker import (
     SKIP_NON_FINITE_FORECAST,
+    _combined,
     _worker_init,
     member_mean,
     non_finite_outcome,
@@ -218,14 +219,17 @@ def test_under_checks_a_failing_day_stays_check_failed_and_without_the_finite_ch
     assert statuses == {"ok", SKIP_NON_FINITE_FORECAST}
 
 
-def overflowing(name="ols", predictors=INPUTS, **kwargs):
-    return OLSModel(predictors, training_window=28, name=name, **kwargs)
+def overflowing(name="ols", predictors=INPUTS, window=28, **kwargs):
+    return OLSModel(predictors, training_window=window, name=name, **kwargs)
 
 
 PATHS = {
     "the engine": (lambda: overflowing(), "on"),
     "a refit unit": (lambda: overflowing(refit="7D"), "off"),
     "the engine's refit unit": (lambda: overflowing(refit="7D"), "on"),
+    "a list of windows": (lambda: overflowing(window=[28, 35]), "off"),
+    "a refit unit's list of windows": (lambda: overflowing(refit="7D", window=[28, 35]), "off"),
+    "a model with bounds": (lambda: overflowing(bounds=(-500, 4000)), "off"),
     "a pooled model": (lambda: PooledModel(overflowing(), name="ols"), "off"),
     "a residual model's learner": (
         lambda: ResidualModel(overflowing("base", INPUTS[:1]), overflowing(refit="1D"), training_window=28, name="ols"),
@@ -253,8 +257,18 @@ def test_an_overflow_on_the_way_back_is_a_skip_on_every_path_a_fit_runs(market, 
     written = (tmp_path / "PL" if zone else tmp_path) / "ols.jsonl"
     (skip,) = read_records(written, statuses=[SKIP_NON_FINITE_FORECAST])
     assert (skip["run_date"], skip["hour"], skip["prediction"]) == (SPOILED_DAY, 3, None)
-    assert skip["detail"] in ("prediction inf", "prediction -inf")
+    assert skip["detail"] in ("prediction inf", "prediction -inf", "prediction nan")  # NaN: windows of both signs
     assert "Infinity" not in written.read_text()
+
+
+@pytest.mark.parametrize(
+    "members, mean", [([math.inf, -math.inf], math.nan), ([1e308, 1.5e308], math.inf), ([1.0, math.nan], math.nan)]
+)
+def test_windows_whose_mean_is_no_number_give_a_record_not_an_error(members, mean):
+    """`math.fsum` raises for these: a key that stopped the run, and every resume of it, for one bad forecast."""
+    record = _combined({"hour": 3, "prediction": members[0], "coefficients": [1.0]}, members)
+    assert record["prediction"] == mean or (math.isnan(mean) and math.isnan(record["prediction"]))
+    assert record["member_predictions"] == pytest.approx(members, nan_ok=True) and record["coefficients"] == []
 
 
 def test_a_residual_model_has_no_forecast_where_its_base_s_is_not_finite(market, tmp_path):

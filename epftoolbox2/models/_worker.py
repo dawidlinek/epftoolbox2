@@ -925,13 +925,14 @@ def non_finite_tasks(
 
 def member_mean(values: Any) -> float:
     """The mean of a forecast's members (seeds) in target units: `math.fsum` divided by their number, exactly rounded so their
-    order can't change a bit; with an infinite member (an overflow, as `verify`'s control can cause) numpy's mean, NaN or
-    infinite, where `fsum` would raise."""
+    order can't change a bit; with an infinite member (an overflow, as `verify`'s control can cause), or members whose sum
+    overflows, numpy's mean, NaN or infinite, where `fsum` would raise."""
     values = [float(value) for value in np.ravel(values)]
     try:
         return math.fsum(values) / len(values)
     except (ValueError, OverflowError):
-        return float(np.mean(values))
+        with np.errstate(over="ignore", invalid="ignore"):
+            return float(np.mean(values))
 
 
 def _tagged(reason: str, member) -> str:
@@ -945,12 +946,11 @@ def _tagged(reason: str, member) -> str:
 
 def _combined(record: Dict, predictions: List[float]) -> Dict:
     """The record of a model with a list of training windows, from its first member's: the prediction is the members' mean in
-    target units, `math.fsum` divided by their number (exactly rounded, so their order can't change a bit), `member_predictions`
-    holds theirs in member order, and the coefficients are empty (decision 11 of the step 4 spec)."""
+    target units (`member_mean`: exactly rounded, so their order can't change a bit), `member_predictions` holds theirs in member order, and the coefficients are empty (decision 11 of the step 4 spec)."""
     out = {}
     for key, value in record.items():
         if key == "prediction":
-            out["prediction"] = math.fsum(predictions) / len(predictions)
+            out["prediction"] = member_mean(predictions)
             out["member_predictions"] = [float(prediction) for prediction in predictions]
         elif key == "coefficients":
             out["coefficients"] = []
