@@ -34,9 +34,9 @@ from epftoolbox2.models import OLSModel, LassoCVModel
 ENTSOE_API_KEY = os.environ.get("ENTSOE_API_KEY", "YOUR_ENTSOE_API_KEY")
 
 
-def main(data_start="now_d-735", data_end="today_d+5"):
+def main(data_start="now_d-735", data_end="today_d+5", training_window=365):
     # Fetch 2 years of history + 5-day weather/calendar forecast.
-    # Adjust data_start to match your largest model's training_window.
+    # The data must start before the largest training_window, the horizon and the deepest lag (7 days here): a run raises if not.
     data_pipeline = (
         DataPipeline(timezone="Europe/Warsaw")
         .add_source(EntsoeSource(country_code="PL", api_key=ENTSOE_API_KEY, type=["load", "price"]))
@@ -94,8 +94,8 @@ def main(data_start="now_d-735", data_end="today_d+5"):
 
     report = (
         ModelPipeline(information_set=information_set, availability="raise")
-        .add_model(OLSModel(predictors=predictors, training_window=365, name="OLS"))
-        .add_model(LassoCVModel(predictors=predictors, training_window=365, cv=7, name="LassoCV"))
+        .add_model(OLSModel(predictors=predictors, training_window=training_window, name="OLS"))
+        .add_model(LassoCVModel(predictors=predictors, training_window=training_window, cv=7, name="LassoCV"))
         .run(data=df, target="price", horizon=5, forecast_only=True)
     )
 
