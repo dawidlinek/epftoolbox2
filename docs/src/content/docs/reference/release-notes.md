@@ -218,6 +218,21 @@ an issue day it didn't sample.
 
 ### Fixed
 
+- **An hourly realised value spread over quarter-hours is known when its hour is over.** After `ResampleTransformer(freq="15min")`
+  the 10:15 slot of an hourly `load_actual` holds the 10:00-11:00 value, known at 12:00, but the information set read it as a
+  quarter-hour, known at 11:30. At an 11:45 issue the check accepted `load_actual_h-2` at 12:00, 12:15 and 12:30, and
+  `newest_target="published"` trained the quarter-hours 10:00, 10:15 and 10:30 on that day's own values: three periods of
+  96 a day. `ResampleTransformer` now records in `df.attrs` the periods each column's values came from, the other
+  transformers and `DataPipeline` keep the record, and the information set reads it from the frame a model is given (new:
+  `InformationSet.for_frame(df)`), or from the transformer given to `with_source_rules` for a frame that lost it. See
+  [Values spread over finer slots](/epftoolbox2/model-pipeline/information-set/#values-spread-over-finer-slots).
+  - **What moves.** Only columns under a `realised` rule that were spread: verdicts turn later, never earlier. An
+    `availability="raise"` run that passed can raise, `ctx.published()` can answer no, and a `newest_target="published"` model of
+    such a target trains some periods one day further back. Hourly frames, natively 15-minute columns and downsampled ones
+    are judged as before, to the bit.
+  - **Resuming.** `training_cut` gains `target_periods` (`periods` for the inputs of a `known_only` model or a series model), only where a
+    value was spread, so results of such a target made before don't resume: they were trained on values not known yet.
+  - **A frame without the record warns** when a realised column a model reads repeats one value over every whole hour for a week.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as
   07:30 and passed an 11:45 issue. The information set is now told the slot length: `InformationSet.with_source_rules` takes the
