@@ -93,7 +93,8 @@ What the call does, in order:
    without any forecast (every input missing) keeps its skip records, so a fallback moves past it. A fit made now is refused
    (`FitTooEarlyError`) while a training target it reads isn't out by its rule, whatever the path. An issue row with a missing
    input is a `missing_test_predictors` skip, never a NaN into a model, whatever the family. A `ValueError` a stored or inline
-   fit's model raises while it forecasts a row is that key's `fit_error` skip, with its text as `detail`, and the call goes on.
+   fit's model raises while it forecasts a row is that key's `fit_error` skip, with its text as `detail`, and the call goes on; a
+   model with `refit` that runs as a backtest stops the call there, as it stops its backtest.
 6. **Checks, then ensembles.** The [checks before export](/epftoolbox2/model-pipeline/checks/), if the pipeline has them, turn a
    failing member-day into `check_failed` skips; then every ensemble, a [`FallbackEnsemble`](/epftoolbox2/model-pipeline/fallback/)
    among them, is computed from the records as a backtest computes it. A `top=` ensemble chooses on validation, which a live call

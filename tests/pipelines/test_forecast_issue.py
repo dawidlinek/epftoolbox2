@@ -652,19 +652,20 @@ def refused_row():
     return data, clean
 
 
-def refused_pipeline(refit=None, engine="off"):
+def refused_pipeline(refit=None, engine="off", window=21):
     ladder = FallbackEnsemble(["a", "b"], name="fb")
-    return pipeline(ols(refit=refit), ols("b", ["wind_d+{horizon}"], 14), ensembles=[ladder], engine=engine)
+    a = ols(refit=refit, window=window)
+    return pipeline(a, ols("b", ["wind_d+{horizon}"], 14), ensembles=[ladder], engine=engine)
 
 
-@pytest.mark.parametrize("engine", ["off", "on"])
-def test_a_row_the_model_refuses_to_predict_is_the_backtest_s_fit_error(engine, tmp_path):
+@pytest.mark.parametrize("engine, window", [("off", 21), ("on", 21), ("off", [14, 21])])
+def test_a_row_the_model_refuses_to_predict_is_the_backtest_s_fit_error(engine, window, tmp_path):
     """A ValueError of the model's own predict is one key's `fit_error` skip in a backtest, with its text as `detail`; live it
     stopped the whole call. The records are the backtest's, the skip's included, and the ladder moves on."""
     data, _ = refused_row()
-    folder = backtest(lambda: refused_pipeline(engine=engine), tmp_path, days=[ISSUE], data=data)
+    folder = backtest(lambda: refused_pipeline(None, engine, window), tmp_path, days=[ISSUE], data=data)
     live = tmp_path / "live"
-    result = refused_pipeline(engine=engine).forecast(data, ISSUE, live, horizon=2)
+    result = refused_pipeline(None, engine, window).forecast(data, ISSUE, live, horizon=2)
     refused = [r for r in result.records["a"] if r["status"] != "ok"]
     assert [(r["hour"], r["horizon"], r["status"]) for r in refused] == [(5, 1, "fit_error")]
     assert "infinity" in refused[0]["detail"]

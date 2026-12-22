@@ -398,7 +398,7 @@ an issue day it didn't sample.
   `fit_missing="previous"` now fits inline as `"fit"` does, the backtest's record; it skipped every key. Like any fit made now it
   raises `FitTooEarlyError` while a training target isn't out.
   See [What the status leaves out](/epftoolbox2/operations/live/#what-the-status-leaves-out).
-- **A row a model refuses to forecast no longer stops a live call.** A `ValueError` raised while OLS, Ridge, LassoCV or LEAR
+- **A row OLS, Ridge or LassoCV refuses to forecast no longer stops a live call.** A `ValueError` raised while one of them
   forecasts from its stored or inline fit (a value that is infinite once scaled, say) is that key's `fit_error` skip with the
   error's text as `detail`, as a backtest of a `refit=None` model records it, and a `FallbackEnsemble` moves on to its next rung.
 - **A week of live calls, end to end.** The Live Forecasts page walks through seven issue days of one pipeline: a late source, a
