@@ -582,6 +582,8 @@ def cmd_forecast(args: argparse.Namespace) -> int:
     if result.missing:
         detail.append(f"{result.missing} of {result.planned} keys of {result.delivered} missing")
     console.print(", ".join(detail), markup=False, highlight=False)
+    for note in result.notes:  # what the call leaves out that its status doesn't say
+        console.print(f"note: {note}", markup=False, highlight=False, soft_wrap=True)
     # The status is the forecast's whatever happens to the export: a failed export is its own error, after the status line.
     try:
         exported = workflow.export_result(result)

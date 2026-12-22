@@ -239,6 +239,62 @@ def test_a_refit_model_without_a_stored_fit_serves_the_newest_older_one_or_fits_
     assert {r["status"] for r in skipped.records["a"]} == {"no_stored_fit"}
 
 
+def said(caught, match):
+    """The warnings of a call whose text has `match`."""
+    return [str(w.message) for w in caught if match in str(w.message)]
+
+
+@pytest.mark.parametrize("engine", ["off", "on"])
+def test_without_a_save_dir_previous_fits_inline_as_fit_does(engine, tmp_path):
+    """Nothing is ever stored without a live directory, so the default `fit_missing="previous"` has no older fit to look for: the
+    call forecasts the backtest's record, as `"fit"` does, where it gave a `no_stored_fit` skip for every key."""
+
+    def make():
+        return pipeline(ols(refit="7D"), engine=engine)
+
+    folder = backtest(make, tmp_path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        default = make().forecast(DATA, ISSUE, None, horizon=2)
+    assert (default.status, default.exit_code, default.missing, default.notes) == ("ok", 0, 0, [])
+    assert not said(caught, "no stored fit")
+    assert default.models["a"]["fits"]["2023-03-06"]["source"] == "inline"
+    assert keyed(default.records["a"]) == keyed(lines(folder / "a.jsonl"), ISSUE)
+    fitted = make().forecast(DATA, ISSUE, None, horizon=2, fit_missing="fit")
+    assert keyed(default.records["a"]) == keyed(fitted.records["a"])
+    assert default.models == fitted.models
+
+
+def test_the_first_call_into_a_directory_without_fits_says_why_it_skips(tmp_path):
+    """A live directory `refit` never ran on has no older fit: the refit models' forecasts stay `no_stored_fit` skips, and the call
+    says so once, naming the models and both ways out. Its dry run gives the same status and note, and a refit ends them."""
+
+    def make(*ensembles):
+        return pipeline(ols(refit="7D"), ols("b", PREDICTORS[:2], 14, refit="7D"), ols("c"), ensembles=ensembles)
+
+    live = tmp_path / "live"
+    for dry_run in (True, False):  # the dry run first: the directory doesn't exist yet
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            first = make().forecast(DATA, ISSUE, live, horizon=2, deliver="a", dry_run=dry_run)
+        assert (first.status, first.exit_code, first.missing) == ("skipped", 20, 48)
+        assert {r["status"] for name in "ab" for r in first.records[name]} == {"no_stored_fit"}
+        assert {r["status"] for r in first.records["c"]} == {"ok"}
+        assert len(first.notes) == 1 and said(caught, "no stored fit") == first.notes
+        for part in (ISSUE, "48 forecast(s) of a, 48 forecast(s) of b,", "`epf refit`", 'fit_missing="fit"'):
+            assert part in first.notes[0]
+        assert " of c" not in first.notes[0]
+    # A lower rung that serves the day doesn't hide it.
+    ladder = make(FallbackEnsemble(["a", "c"], name="fb")).forecast(DATA, ISSUE, tmp_path / "ladder", horizon=2)
+    assert (ladder.status, ladder.missing, len(ladder.notes)) == ("fallback", 0, 1)
+    # Asked for, the skips need no word; fitted inline or stored, there are none.
+    assert make().forecast(DATA, ISSUE, tmp_path / "skip", horizon=2, fit_missing="skip").notes == []
+    assert make().forecast(DATA, ISSUE, tmp_path / "fit", horizon=2, fit_missing="fit").notes == []
+    make().refit(DATA, live, issue=ISSUE, horizon=2)
+    second = make().forecast(DATA, ISSUE, live, horizon=2, deliver="a")
+    assert (second.status, second.revision, second.notes) == ("ok", 2, [])
+
+
 # --- the branches ----------------------------------------------------------------------------------------------------------
 
 

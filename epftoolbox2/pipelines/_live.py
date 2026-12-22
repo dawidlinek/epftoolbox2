@@ -22,7 +22,8 @@
    snapshot files in `issues/<D>/r<n>/` (`inputs.parquet`, `quality.json`, `checks.json`, `refresh.json`, `waits.json`,
    `fits.json`), the live manifests, then the commit line.
 8. The issue status: `skipped` when a planned key of the delivered model has no forecast, else `fallback` when a target day of it
-   came from a rung above 0, else `ok` (`results.forecast_result`).
+   came from a rung above 0, else `ok` (`results.forecast_result`). What the status doesn't say goes to `notes` and a warning each:
+   models no stored fit serves (`missing_fits_note`).
 
 A dry run does all of it and writes nothing anywhere (decision 6). An exception writes an `error` call line (exit 1) when it can
 and is raised.
@@ -57,7 +58,7 @@ from ..models._calendar import (
     resolve_issue_days,
 )
 from ..models._engine import ENGINE_OFF
-from ..models._fits import FIT_MISSING, serve, stores_fits
+from ..models._fits import FIT_MISSING, SKIP_NO_STORED_FIT, serve, stores_fits
 from ..models._worker import pool_native_threads
 from ..models.base import empty_runs_kept
 from ..results.checks import check_records, planned_periods
@@ -694,6 +695,28 @@ def planned_keys(
     return [(int(p), int(h)) for p, h, _ in IssueCalendar(freq, zone, horizons, weekdays).tasks(day, [0])]
 
 
+def missing_fits_note(made: Mapping[str, Mapping[str, Any]], day: datetime.date) -> Optional[str]:
+    """What a call under `fit_missing="previous"` says of the models with forecasts no stored fit serves, the anchor's own or an
+    older one (`no_stored_fit` skips), None where there is none: the first call into a live directory `refit` never ran on."""
+    lacking = {name: entry["skipped"].get(SKIP_NO_STORED_FIT, 0) for name, entry in made.items()}
+    models = ", ".join(f"{count} forecast(s) of {name}" for name, count in lacking.items() if count)
+    if not models:
+        return None
+    return (
+        f"no stored fit on {day} for {models}, nor an older one to serve in its place: they are {SKIP_NO_STORED_FIT} skips. "
+        "Store the fits with `epf refit` (ModelPipeline.refit) and forecast again, or fit them in the call with "
+        'fit_missing="fit" (`fit_missing: fit` in the live section of a workflow).'
+    )
+
+
+def _say(notes: Sequence[Optional[str]]) -> List[str]:
+    """The notes there are, each given as a warning too."""
+    said = [note for note in notes if note is not None]
+    for note in said:
+        warnings.warn(note, UserWarning, stacklevel=outside_stacklevel())
+    return said
+
+
 def issue_status(
     records: Sequence[Dict[str, Any]], planned: Sequence[Tuple[int, int]]
 ) -> Tuple[str, int, Dict[str, int]]:
@@ -1062,7 +1085,8 @@ def _issue(
                 pipeline,
                 frame,
                 day,
-                None if store is None or not store.is_live() else store.save_dir,
+                # The directory a dry run hasn't made yet too: the call it stands for would find no stored fit there.
+                None if store is None else store.save_dir,
                 target=target,
                 horizon=settings.horizon,
                 horizons=horizons,
@@ -1081,6 +1105,7 @@ def _issue(
         every = {**held, **ensembles}
         planned = planned_keys(day, horizons, freq, data_zone, settings.weekdays)
         status, missing, rungs = issue_status(every[settings.delivered], planned)
+        notes = _say([missing_fits_note(made, day) if settings.fit_missing == "previous" else None])
 
         # The issue's records: the snapshot of its inputs, their quality, the fits.
         # The issue day's rows as the models read them: local dates in the frame's zone (the issue zone's may be another day's).
@@ -1103,6 +1128,7 @@ def _issue(
             rungs=rungs,
             planned_keys=planned,
             zone=data_zone,
+            notes=notes,
         )
 
         # 7. late, unchanged, or a new revision. The live manifests are compared on every call that gets this far (a dry

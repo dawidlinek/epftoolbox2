@@ -109,6 +109,8 @@ class ForecastResult:
         planned: How many keys of D the delivered model plans; `missing` how many of them have no forecast; `rungs` the rung of
             each target day of a `FallbackEnsemble` delivered ({target_date: rung}).
         call: The line written to `issues.jsonl` (None when none was written).
+        notes: What the call leaves out that `status` and `missing` don't explain, each also given as a warning: the models no
+            stored fit serves under `fit_missing="previous"`.
     """
 
     issue: str
@@ -133,6 +135,7 @@ class ForecastResult:
     freq: str = "1h"
     zone: Any = None
     call: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    notes: List[str] = field(default_factory=list)
 
     def frame(self, model: Optional[str] = None) -> pd.DataFrame:
         """The records of `model` (the delivered one by default) as a DataFrame, one row per key: `run_date`, `target_date`,

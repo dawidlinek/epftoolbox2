@@ -2422,7 +2422,9 @@ class ModelPipeline:
                 seconds or text ("120s").
             poll, grace: How long to sleep between polls, and past a rule's publication time to wait ("5min", "30min").
             fit_missing: A refit model without a stored fit of its anchor: "previous" serves the newest older one (its age
-                recorded), "fit" fits it inline, "skip" leaves its forecasts as `no_stored_fit` skips (`refit()` first).
+                recorded); without one either, the first call into a directory `refit()` never ran on, its forecasts are
+                `no_stored_fit` skips, with a warning and a note naming the models. "fit" fits it inline, "skip" leaves its
+                forecasts as those skips. Without a `save_dir` nothing is stored, and "previous" fits inline as "fit" does.
             deliver: The model or ensemble whose forecasts decide the status, `frame()` and `export()`: the last ensemble by
                 default, else the last model.
             dry_run: Do everything and write nothing anywhere: the status and exit code the call would give.

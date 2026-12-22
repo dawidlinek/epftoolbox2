@@ -290,6 +290,21 @@ def test_forecast_gives_exit_20_when_a_planned_key_has_no_forecast(tmp_path):
     assert forecast(path) == 20
 
 
+def test_forecast_says_which_models_have_no_stored_fit_on_the_first_call(tmp_path, capsys):
+    """The first `epf forecast` of a refit model into a directory `epf refit` never ran on: exit 20, and a note saying why."""
+    main = model("main")
+    main["params"]["refit"] = "7D"
+    path = experiment_with(tmp_path, live={**LIVE, "deliver": "main"}, models=[main, model("base")])
+    assert forecast(path) == 20
+    out = capsys.readouterr().out
+    assert "status skipped, exit 20" in out
+    notes = [line for line in out.splitlines() if line.startswith("note: ")]  # one line however wide the terminal
+    assert len(notes) == 1 and "48 forecast(s) of main," in notes[0]
+    assert "`epf refit`" in notes[0] and "`fit_missing: fit`" in notes[0]
+    assert refit(path) == 0 and forecast(path) == 0
+    assert "note: " not in capsys.readouterr().out
+
+
 def test_forecast_gives_exit_30_after_the_deadline_and_writes_no_revision(experiment, tmp_path):
     assert forecast(experiment, at=AFTER_DEADLINE) == 30
     store = LiveStore(tmp_path / "live")

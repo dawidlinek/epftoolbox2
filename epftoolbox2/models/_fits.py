@@ -25,8 +25,10 @@ function's fingerprint and this format). **A fit is refused while a training tar
 rule at the clock's now (decision 5 of the step 8 spec, `check_published`): the error names the publication time.
 
 **Serving** (`serve`, what `forecast()` of 8e calls): the anchor's stored fit, or with `fit_missing="previous"` the newest stored
-older one of the same digest, its age recorded (decision 15); `"fit"` fits the missing anchor inline, `"skip"` leaves its
-forecasts as `no_stored_fit` skips. A `refit=None` model without a stored fit for the issue day fits inline, as the backtest does.
+older one of the same digest, its age recorded (decision 15), and without one leaves the anchor's forecasts as `no_stored_fit`
+skips; `"fit"` fits the missing anchor inline, `"skip"` leaves its forecasts as those skips. A `refit=None` model without a stored
+fit for the issue day fits inline, as the backtest does, and so does every model served without a live directory (`save_dir=None`),
+where no fit is ever stored, unless `"skip"`.
 Units the anchor's own stored fit lacks (a list of a predictor function that the refit's plan didn't give: an input it switches on
 was out when the revision ran but not when the anchor was fitted) are fitted inline at the anchor, unless `"skip"`.
 
@@ -64,7 +66,7 @@ FORMAT = (
 FITS_DIR = "fits"
 UNITS_FILE = "units.npz"
 FIT_FILE = "fit.json"
-# The skip reason of a forecast whose anchor has no stored fit, served with `fit_missing="skip"`.
+# The skip reason of a forecast no stored fit serves, with `fit_missing="skip"`, or "previous" and no older fit to serve either.
 SKIP_NO_STORED_FIT = "no_stored_fit"
 FIT_MISSING = ("previous", "fit", "skip")
 
@@ -1724,7 +1726,7 @@ def serve(
     anchor has no stored fit: `fit_missing="previous"` serves the newest stored older one (a refit model; its age recorded in
     `Served.fits`, the records' `refit_anchor` the fit's own), `"fit"` fits it inline (refused, as `refit`, while a training
     target it reads isn't out), `"skip"` gives its forecasts as `no_stored_fit` skips; a refit=None model fits inline unless
-    `"skip"`, as the backtest does. An older fit is served only within `previous_cap` days of the anchor it stands in for, with a
+    `"skip"`, as the backtest does, and with `save_dir=None`, where no fit is ever stored, "previous" is `"fit"`. An older fit is served only within `previous_cap` days of the anchor it stands in for, with a
     warning; one past it leaves the anchor "missing (older fit beyond cap)", with a warning. A stored fit made from a frame
     missing a newest target says so (`incomplete`, a note, a warning); one whose cells the frame now holds otherwise is fitted
     inline with `"fit"` (`replaced: "stale"`), else served as it is, marked `stale`, with a note and a warning. Units the anchor's own stored fit lacks (a predictor function's list it wasn't fitted for) are fitted inline at the
@@ -1766,7 +1768,8 @@ def serve(
     inputs = plan.inputs
     cfg = inputs.config
     previous = fit_missing == "previous" and cfg.get("refit") is not None
-    inline = fit_missing == "fit" or (fit_missing != "skip" and cfg.get("refit") is None)
+    # Without a live directory there is no stored fit, an older one neither: "previous" fits inline, as "fit" does.
+    inline = fit_missing == "fit" or (fit_missing != "skip" and (cfg.get("refit") is None or save_dir is None))
     lookup: Dict[datetime.date, Optional[Tuple[Dict[UnitKey, UnitFit], datetime.date]]] = {}
     fits: Dict[str, Dict[str, Any]] = {}
     identity: Dict[str, Dict[str, Any]] = {}
