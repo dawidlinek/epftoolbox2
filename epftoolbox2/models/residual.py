@@ -1,4 +1,4 @@
-"""`ResidualModel`: a base model's out-of-sample forecasts corrected by a learner fitted on their residuals (step 6k).
+"""`ResidualModel`: a base model's out-of-sample forecasts corrected by a learner fitted on their residuals.
 
 The research's best classical model (`zoo_classic/REPORT.md`: LEAR-BIC or ridge w728 as the base, a boosted tree fitted weekly on
 the base's out-of-sample residuals, 4 % better than LEAR's window average on DE and AT). A run has two stages:
@@ -173,16 +173,16 @@ def _check_base(base: Any, where: str) -> None:
             f"got {type(base).__name__}"
         )
     if isinstance(base, ResidualModel):
-        raise ValueError(f"{where}: a ResidualModel's base can't be a ResidualModel in this step")
+        raise ValueError(f"{where}: a ResidualModel's base can't be a ResidualModel")
     if reads_history(base):
         raise ValueError(
-            f"{where}: a base that reads series (a sequence model, `_history_spec`) isn't supported in this step: `verify` would "
+            f"{where}: a base that reads series (a sequence model, `_history_spec`) isn't supported: `verify` would "
             "run the ResidualModel without the rules its base's series are cut by, and cut its frame after the issue day, where "
             "the base's known-ahead series of the target day are. Run that model on its own."
         )
     if base._ctx_fn is not None:
         raise ValueError(
-            f"{where}: a base with a predictor function of `ctx` isn't supported in this step: the checks and `verify` read "
+            f"{where}: a base with a predictor function of `ctx` isn't supported: the checks and `verify` read "
             "the base's inputs from its lists. Give the base's predictors as a list."
         )
 
@@ -266,7 +266,7 @@ class ResidualModel(BaseModel):
             value = self._checked_warmup(value, where)
         elif key == "training_window" and isinstance(value, (list, tuple, range)) and len(value) != 1:
             raise ValueError(
-                f"{where}: a list of training windows isn't supported for a ResidualModel in this step: one int or 'expanding'"
+                f"{where}: a list of training windows isn't supported for a ResidualModel: one int or 'expanding'"
             )
         elif key == "refit" and value is None:
             raise ValueError(
@@ -274,7 +274,7 @@ class ResidualModel(BaseModel):
             )
         elif key in _row_target.PARAMETERS and value is not None:
             raise ValueError(
-                f"{where}: {key} (a per-row target) isn't supported on a ResidualModel in this step: its forecast is the "
+                f"{where}: {key} (a per-row target) isn't supported on a ResidualModel: its forecast is the "
                 "learner's plus the base's, made after the learner's fit, which a per-row target would have to divide, clip or "
                 "replace as a whole"
             )
@@ -305,7 +305,7 @@ class ResidualModel(BaseModel):
             raise TypeError(f"{where}: learner must be a model such as HistGBModel(...), got {type(learner).__name__}")
         if isinstance(learner, ShapeModel):
             raise ValueError(
-                f"{where}: a ShapeModel can't be a learner in this step: its target is the target less its hour's mean and "
+                f"{where}: a ShapeModel can't be a learner: its target is the target less its hour's mean and "
                 "its forecast adds its own base, where a learner's target is the residual of this model's base"
             )
         if learner._fits_nothing:
@@ -315,27 +315,23 @@ class ResidualModel(BaseModel):
             or learner._predictors_fn is not None
             or not all(isinstance(name, str) for name in learner.predictors)
         ):
-            raise ValueError(
-                f"{where}: the learner's predictors must be a list of names in this step (with {{horizon}})"
-            )
+            raise ValueError(f"{where}: the learner's predictors must be a list of names (with {{horizon}})")
         if not getattr(type(learner), "_residual_learner_ok", True):
             raise ValueError(
-                f"{where}: {type(learner).__name__} isn't supported as a learner in this step (the learner stage runs in the "
+                f"{where}: {type(learner).__name__} isn't supported as a learner (the learner stage runs in the "
                 "ResidualModel's pool, which doesn't pin torch's threads): use a tree (HistGBModel, LightGBMModel, "
                 "XGBoostModel, CatBoostModel) or a linear model"
             )
         given = [key for key in _row_target.PARAMETERS if getattr(learner, key, None) is not None]
         if given:
             raise ValueError(
-                f"{where}: the learner has {', '.join(given)} (a per-row target), which isn't supported on a ResidualModel in "
-                "this step: its forecast is the learner's plus the base's, which a per-row target of the learner's alone "
+                f"{where}: the learner has {', '.join(given)} (a per-row target), which isn't supported on a ResidualModel: "
+                "its forecast is the learner's plus the base's, which a per-row target of the learner's alone "
                 "wouldn't divide, clip or replace"
             )
         kind = unit_kind(learner)
         if kind == DAY:
-            raise ValueError(
-                f"{where}: a learner of day units isn't supported in this step: use a pooled or per-period one"
-            )
+            raise ValueError(f"{where}: a learner of day units isn't supported: use a pooled or per-period one")
         if not type(learner)._can_refit(kind):
             raise ValueError(f"{where}: {type(learner).__name__} can't fit on a refit calendar, which a learner does")
 
@@ -908,7 +904,7 @@ class ResidualModel(BaseModel):
         path = manifest_path(self.base_path(save_to))
         if self.warmup is not None or self.training_window != EXPANDING or not path.exists():
             return None
-        stored = json.loads(path.read_text()).get("test_start")
+        stored = read_manifest(path).get("test_start")
         if stored is None or stored == start.isoformat():
             return None
         return (

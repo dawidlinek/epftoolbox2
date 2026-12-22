@@ -402,8 +402,8 @@ class TorchModel(BaseModel):
     _CLASS_PARAMS = ("module",)
     # A `PooledModel` fits outside the library's fit units, which a network's seeds come from: refused when it is built.
     _pooled_ok = False
-    # A `ResidualModel` runs its learner in its own pool, without this class's executor config and torch pinning: refused there
-    # in this step.
+    # A `ResidualModel` runs its learner in its own pool, without this class's executor config and torch pinning: refused
+    # there.
     _residual_learner_ok = False
     # `refit` is always written: its default here is "7D", not BaseModel's None, so a file without it would load another model.
     _WRITTEN_WHEN_SET = {key: value for key, value in BaseModel._WRITTEN_WHEN_SET.items() if key != "refit"}

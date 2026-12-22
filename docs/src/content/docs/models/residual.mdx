@@ -172,7 +172,7 @@ refuses a changed base whose results are on file, and the residual's `residual` 
 as its manifest recorded it. The base is a plain run over the warm-up and the run's days, so a resume over another last day
 refuses as a plain run's does.
 
-In this step a `ResidualModel` refuses: `refit=None`, a list of training windows, a learner of day units or of a predictor
+A `ResidualModel` refuses: `refit=None`, a list of training windows, a learner of day units or of a predictor
 function, a base with a predictor function of `ctx`, a `PooledModel` as its base and `PooledModel(ResidualModel(...))`, an expanding
 base without `warmup=`, and Parquet results (its records hold `base_prediction`, which the Parquet schema has no column for:
 `save_format="jsonl"`; `epf results convert --to parquet` refuses its results and its base's, before converting anything). A

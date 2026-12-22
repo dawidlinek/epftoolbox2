@@ -487,7 +487,7 @@ class Workflow:
             test=self.model_test,
         )
 
-    # --- live calls (step 8i): `epf forecast`, `refit`, `status`, `mark-delivered` and `monitor` -------------------------------
+    # --- live calls: `epf forecast`, `refit`, `status`, `mark-delivered` and `monitor` -------------------------------
 
     def _live_settings(self) -> LiveSettings:
         if self.live is None:

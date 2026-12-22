@@ -1,4 +1,4 @@
-"""`ShapeModel`: the within-hour shape of a 15-minute target on top of a stored hourly forecast (step 7f).
+"""`ShapeModel`: the within-hour shape of a 15-minute target on top of a stored hourly forecast.
 
 The resolution study's best structure, B24_dyn (`epftoolbox2-research/resolution/REPORT.md`, R1: 24 hourly models plus a model of
 each quarter-hour's deviation from its hour's mean, tied with 96 per-quarter-hour models at a quarter of the fits), as two
@@ -38,7 +38,7 @@ hour of the date): a training row never reads a target its rule doesn't call kno
 The records are the target's (`actual` the quarter-hour's), on the keys of any 15-minute model of the run: the spring switch's
 skipped hour has no row, the autumn switch's repeated hour no target there, so no training row, actual or forecast. They carry
 the learner's coefficients. Not engine-capable, not poolable over zones (`PooledModel`), and no per-row target of its own or its
-learner's in this step.
+learner's.
 """
 
 import datetime
@@ -290,7 +290,7 @@ class ShapeModel(BaseModel):
             value = _checked_train_ramps(value, where)
         elif key in _row_target.PARAMETERS and value is not None:
             raise ValueError(
-                f"{where}: {key} (a per-row target) isn't supported on a ShapeModel in this step: its learner's target is "
+                f"{where}: {key} (a per-row target) isn't supported on a ShapeModel: its learner's target is "
                 "already the target less its hour's mean, and its forecast the base's value plus the learner's"
             )
         super().__setattr__(key, value)
@@ -310,28 +310,26 @@ class ShapeModel(BaseModel):
             or learner._predictors_fn is not None
             or not all(isinstance(name, str) for name in learner.predictors)
         ):
-            raise ValueError(
-                f"{where}: the learner's predictors must be a list of names in this step (with {{horizon}})"
-            )
+            raise ValueError(f"{where}: the learner's predictors must be a list of names (with {{horizon}})")
         if not getattr(type(learner), "_residual_learner_ok", True):
             raise ValueError(
-                f"{where}: {type(learner).__name__} isn't supported as a learner in this step (the ShapeModel's pool doesn't "
+                f"{where}: {type(learner).__name__} isn't supported as a learner (the ShapeModel's pool doesn't "
                 "pin torch's threads): use a linear model or a tree"
             )
         given = [key for key in _row_target.PARAMETERS if getattr(learner, key, None) is not None]
         if given:
             raise ValueError(
-                f"{where}: the learner has {', '.join(given)} (a per-row target), which isn't supported in a ShapeModel in "
-                "this step: the learner's target is the target less its hour's mean"
+                f"{where}: the learner has {', '.join(given)} (a per-row target), which isn't supported in a ShapeModel: "
+                "the learner's target is the target less its hour's mean"
             )
         if unit_kind(learner) == DAY:
             raise ValueError(
-                f"{where}: a learner of day units isn't supported in this step: its fit's targets aren't one row's, which "
+                f"{where}: a learner of day units isn't supported: its fit's targets aren't one row's, which "
                 "the offset of each row needs. Use a per-period or pooled one"
             )
         if reads_history(learner):
             raise ValueError(
-                f"{where}: a learner that reads series (`_history_spec`) isn't supported in this step: its fits read series, "
+                f"{where}: a learner that reads series (`_history_spec`) isn't supported: its fits read series, "
                 "not the rows whose target the offset changes"
             )
 
@@ -814,7 +812,7 @@ class ShapeModel(BaseModel):
         if unit_kind(self.learner) != PERIOD:
             raise ValueError(
                 f"{self.name}: train_ramps='actual' replaces a training row's regressors period by period, which a pooled "
-                "learner's stacked rows don't take in this step: use a per-period learner"
+                "learner's stacked rows don't take: use a per-period learner"
             )
         if not self._ramp_twins(horizon):
             raise ValueError(

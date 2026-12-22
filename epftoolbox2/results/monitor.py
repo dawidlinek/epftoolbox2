@@ -29,7 +29,7 @@ the member has a forecast and a known actual for:
 - for a `FallbackEnsemble`: `fallback_days`, the issue days a rung above 0 served, `skipped_days`, those no rung served (a planned
   horizon of a committed day with no forecast or short of its planned periods: worse than any rung, a row of `rungs()` and read so by `rung_at_least`), and
   `fallback_mae` on the keys a rung above 0 served;
-- `quality_days`: the issue days whose `quality.json` (step 8f) records a missing cell, an imputed cell or a source that didn't
+- `quality_days`: the issue days whose `quality.json` records a missing cell, an imputed cell or a source that didn't
   refresh, of `quality_records` days that have one;
 - with `backtest=`: per benchmark `backtest_skill_b`, and `live_vs_backtest_b`, the live skill over the backtest's skill, both on
   the forecast keys (run date, target date, hour, horizon) of the window where the live and the backtest forecasts of the member

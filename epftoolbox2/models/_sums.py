@@ -7,7 +7,7 @@ columns' values in those rows and of the span: the same whatever other columns t
 or tiling, at any BLAS thread count, with rows chunked or not, and summed directly or as all rows minus the others (a downdate).
 A BLAS Gram has none of these properties: its blocking, and so its rounding, follows the shape of the whole matrix.
 
-Engine groups build one per span (`_engine_worker`, step 5i). numpy only.
+Engine groups build one per span (`_engine_worker`). numpy only.
 
 How (per span; n rows, m = min(n, 2^15), L = ceil(log2 m)):
 

@@ -1,4 +1,4 @@
-"""`TimesFMModel`: Google's TimesFM-3.0 (331M), zero-shot with known-ahead and past covariates (step 6j), on `FoundationModel`
+"""`TimesFMModel`: Google's TimesFM-3.0 (331M), zero-shot with known-ahead and past covariates, on `FoundationModel`
 (`models/foundation.py`), its backend in `models/_fm/timesfm.py`.
 
 **Flagged.** The weights are under the TimesFM Non-Commercial License v1.0: testing, evaluation and research not tied to

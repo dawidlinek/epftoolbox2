@@ -1,4 +1,4 @@
-"""`PatchTSTFMModel`: IBM's PatchTST-FM-r2 (385M, Apache-2.0 or OpenMDW-1.0), zero-shot and univariate (step 6j), on
+"""`PatchTSTFMModel`: IBM's PatchTST-FM-r2 (385M, Apache-2.0 or OpenMDW-1.0), zero-shot and univariate, on
 `FoundationModel` (`models/foundation.py`), its backend in `models/_fm/patchtst_fm.py`.
 
 It reads the target's history alone, so it refuses covariates: it has no `known_ahead` or `past` parameter, and setting either

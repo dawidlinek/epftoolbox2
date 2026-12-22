@@ -1,4 +1,4 @@
-"""Unit kinds: what one fit of a model on the refit calendar holds (step 6f).
+"""Unit kinds: what one fit of a model on the refit calendar holds.
 
 A model's `_unit_kind` says what a unit (`_calendar.FitUnit`) fits:
 
@@ -128,7 +128,7 @@ def manifest_fields(model: Any) -> Dict[str, Any]:
 
 
 def check_unit_settings(model: Any, data: pd.DataFrame, lists: Iterable[Sequence[str]] = ()) -> None:
-    """A ValueError for what a day or pooled unit of `model` can't run with in this step: a target transform its kind doesn't
+    """A ValueError for what a day or pooled unit of `model` can't run with: a target transform its kind doesn't
     take (`target_transform_of`), no `refit` (a unit is a fit on the refit calendar; `refit="1D"` fits every issue day), and
     for a pooled unit a frame column named `period` where a list names the virtual column (which of the two would it be?).
     Nothing for a period model."""
@@ -150,7 +150,7 @@ def check_unit_settings(model: Any, data: pd.DataFrame, lists: Iterable[Sequence
 
 
 def check_plan_for_units(model: Any, plan: Any) -> None:
-    """A ValueError for a predictor function's plan a day or pooled unit can't use in this step: a `train_on="matching"`
+    """A ValueError for a predictor function's plan a day or pooled unit can't use: a `train_on="matching"`
     list (its days are a period's), and the virtual `period` in a function's list (fixed lists only)."""
     kind = unit_kind(model)
     if kind == PERIOD or plan is None:
@@ -162,7 +162,7 @@ def check_plan_for_units(model: Any, plan: Any) -> None:
         )
     if kind == POOLED and any(PERIOD_FEATURE in names for names in plan.lists):
         raise ValueError(
-            f"{model.name}: the virtual {PERIOD_FEATURE!r} feature is for fixed lists in this step: give the predictors as a "
+            f"{model.name}: the virtual {PERIOD_FEATURE!r} feature is for fixed lists: give the predictors as a "
             "list, or leave it out of the function's lists"
         )
 

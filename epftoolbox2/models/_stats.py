@@ -3,8 +3,8 @@
 `standard_stats(raw, values, mask, scale_binary)` turns `RawSums` over a fit's rows ρ (`_sums.SpanSums.over`: sums about the
 span's shifts) into `ScaledStats`, the centred sums of the rows as `StandardScaler.fit_transform` would scale them, and
 `StandardParams`, the scaler's parameters (to scale the issue row and map a forecast back). `OLSModel`, `RidgeModel` and
-`LEARModel` fit from `ScaledStats` through `_fit_stats`, as engine groups do (`_engine_worker.EngineFits`, step 5i).
-`transformed_stats(raw)` is the same without a map, for rows a VST's own `fit_transform` has already scaled (step 5j).
+`LEARModel` fit from `ScaledStats` through `_fit_stats`, as engine groups do (`_engine_worker.EngineFits`).
+`transformed_stats(raw)` is the same without a map, for rows a VST's own `fit_transform` has already scaled.
 
 The map, per fit (r rows; c the span's shift of a column, d = x - c, u = Σd, S = Σdd', v = Σd(y - c_y)):
 
@@ -197,7 +197,7 @@ class ScaledStats(NamedTuple):
     """The centred sums of a fit's training rows in scaled space: everything `_fit_stats` reads.
 
     `zbar`, `ybar`: means of the scaled columns and target (0 for a scaled column and the target); `G`, `q`, `yy`: centred
-    Σ(z - z̄)(z - z̄)', Σ(z - z̄)(y - ȳ), Σ(y - ȳ)²; `blocks`: the five CV blocks (step 5e), else None; `rows`: a callable giving
+    Σ(z - z̄)(z - z̄)', Σ(z - z̄)(y - ȳ), Σ(y - ȳ)²; `blocks`: the five CV blocks, else None; `rows`: a callable giving
     the scaled (Z, y) of the fit's rows, for the models that need them (`_ENGINE_NEEDS`), else None; `yscale`: what a scaled
     target unit is in target units (the scaler's divisor), for a fit that bounds an error in target units: Ridge hands back
     a fit whose `yscale` is None (a builder that didn't set it), so a forgotten one can't loosen its budget. `entries`: (E,
@@ -433,7 +433,7 @@ def transformed_stats(
     raw: RawSums, rows: Optional[Callable[[], Tuple[np.ndarray, np.ndarray]]] = None, yscale: Optional[float] = None
 ) -> Tuple[ScaledStats, StandardParams]:
     """`ScaledStats` of rows that are already in scaled space, from their exact sums `raw`: a VST's `fit_transform` output on
-    a fit's rows ρ (step 5j), which no map from the sums could reproduce (the transform is nonlinear and fitted on ρ). So
+    a fit's rows ρ, which no map from the sums could reproduce (the transform is nonlinear and fitted on ρ). So
     there is no map: z̄ = c + u/r and ȳ = c_y + Σ(y - c_y)/r are the columns' and the target's own means on the rows (not 0),
     G = S - uu'/r, q = v - u·Σ(y - c_y)/r and yy = Σ(y - c_y)² - (Σ(y - c_y))²/r their centred sums, as `gram_stats` takes
     them from the same rows. `raw` must be over the very rows its shifts come from (a `SpanSums` of ρ alone, every row

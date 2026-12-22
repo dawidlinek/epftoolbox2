@@ -1,4 +1,4 @@
-"""`TimestralModel`: Mistral AI's Timestral (209M, 123M or 28M), zero-shot with known-ahead and past covariates (step 6j), on
+"""`TimestralModel`: Mistral AI's Timestral (209M, 123M or 28M), zero-shot with known-ahead and past covariates, on
 `FoundationModel` (`models/foundation.py`), its backend in `models/_fm/timestral.py`.
 
 **Flagged.** The weights are under a modified MIT licence: no rights at all for a user whose company, or employer, had more

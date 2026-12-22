@@ -1,4 +1,4 @@
-"""Foundation models (step 6i): pretrained sequence models that forecast the target's next steps from its own history and its
+"""Foundation models: pretrained sequence models that forecast the target's next steps from its own history and its
 covariates' (`T0Model`, t0-alpha; `ChronosModel`, Chronos-2), zero-shot or, for t0, fine-tuned from the base weights at each
 anchor of a calendar. `FoundationModel` is their shared base, which 6j's families build on.
 
@@ -1487,7 +1487,7 @@ class ChronosModel(FoundationModel):
     _default_name = "chronos2"
     # Chronos-2's `context_length` (its config.json): 341 days of hours, 85 of quarter-hours.
     _max_context_steps = 8192
-    # Chronos-2 doesn't fine-tune here (its fine-tuning is out of this step): the base's fine-tune settings are no parameters
+    # Chronos-2 doesn't fine-tune here: the base's fine-tune settings are no parameters
     # of this class, so a pipeline doesn't save them.
     fine_tune_every = _Internal()
     fine_tune = _Internal()

@@ -90,7 +90,7 @@ class BaseScaler(ABC):
     def get_params(self) -> Dict[str, Any]:
         return {k: v for k, v in vars(self).items() if not k.startswith("_")}
 
-    # -- stored fits (`models._fits`, step 8d) ---------------------------------------------------------------------------
+    # -- stored fits (`models._fits`) ---------------------------------------------------------------------------
 
     def transform(self, test_x: np.ndarray) -> np.ndarray:
         """Test rows `(k, columns)` transformed as the last `fit_transform` transformed its `test_x`, value by value with the

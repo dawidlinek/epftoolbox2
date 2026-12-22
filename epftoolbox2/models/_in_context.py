@@ -1,10 +1,10 @@
-"""What the in-context tabular regressors share (step 6e): `TabPFNModel` and `TabICLModel` (`models/tabpfn.py`,
+"""What the in-context tabular regressors share: `TabPFNModel` and `TabICLModel` (`models/tabpfn.py`,
 `models/tabicl.py`).
 
 An in-context model is fitted by showing it its training rows (the context) and asked for the predictive distribution of new
 rows, whose median is the forecast. Here each runs as a period unit on the refit calendar (`refit="7D"` by default): a fit
 keeps the unit's rows (raw predictors, the target through epftoolbox's Invariant, `INVARIANT_TARGET`) and one call predicts
-every issue row of its block (`_predict_block`, step 6d), padded to the block's nominal length, so the context is paid for
+every issue row of its block (`_predict_block`), padded to the block's nominal length, so the context is paid for
 once a block and a forecast doesn't depend on which days a run holds. The median is taken in the transformed target space and
 mapped back by the scaler's inverse: the transform is monotone, so the median maps exactly.
 

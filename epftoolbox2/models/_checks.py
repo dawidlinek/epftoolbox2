@@ -1,4 +1,4 @@
-"""Checks before export in a run (step 8f): `CheckGate` holds a member-day's forecasts until the whole day is back, checks it
+"""Checks before export in a run: `CheckGate` holds a member-day's forecasts until the whole day is back, checks it
 (`results.checks.ForecastChecks`) and writes it, or writes `check_failed` skip records in its place.
 
 A run's jobs bring a member-day back whole (a day, or a refit block) or in parts (an engine group's job is one period of a day),

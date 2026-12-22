@@ -228,7 +228,7 @@ COMPONENT_REGISTRY = {
         "PatchTSTFMModel": "epftoolbox2.models.patchtst_fm",
         "TimestralModel": "epftoolbox2.models.timestral",
         "TimesFMModel": "epftoolbox2.models.timesfm",
-        # The in-context families (step 6e).
+        # The in-context families.
         "TabPFNModel": "epftoolbox2.models.tabpfn",
         "TabICLModel": "epftoolbox2.models.tabicl",
     },
@@ -718,7 +718,7 @@ class ModelPipeline:
                 "as if it were new. Issue live forecasts with forecast() into a live directory (revisions, stored fits, "
                 "deadlines), run forecast_only=True without save_dir, or run a backtest (no forecast_only) into save_dir."
             )
-        refuse_live_directory(save_dir, "run()")  # a live directory's revisions are written by the live calls (step 8)
+        refuse_live_directory(save_dir, "run()")  # a live directory's revisions are written by the live calls
         # The frame every plan, check, hash, run and report below is of: no target filled after its last real value.
         data = without_filled_tail(data, target)
         if isinstance(data, Mapping):
@@ -1016,7 +1016,7 @@ class ModelPipeline:
         plain = [model for model in self.models if not isinstance(model, PooledModel)]
         if pooled and windows is not None:
             raise ValueError(
-                f"{[model.name for model in pooled]}: a PooledModel runs a test window alone in this step; run validation and "
+                f"{[model.name for model in pooled]}: a PooledModel runs a test window alone; run validation and "
                 "test as two runs into two save_dirs."
             )
         dirs = {zone: None if not save_dir else Path(save_dir) / zone for zone in zones}
@@ -2265,7 +2265,7 @@ class ModelPipeline:
                     if weekdays is not None:
                         raise ValueError(
                             f"verify() of PooledModel {model.name!r} probes every day of a refit block; issue_days= is for "
-                            "plain models in this step"
+                            "plain models"
                         )
                     check_pooled_model(model.model)
                     member = member_of(model, None)
@@ -2413,7 +2413,7 @@ class ModelPipeline:
             print(out["base_grouped"].to_string(index=False))
         return out
 
-    # --- live directories (step 8c) ------------------------------------------------------------------------------------------
+    # --- live directories ------------------------------------------------------------------------------------------
 
     def mark_delivered(
         self,
@@ -2689,7 +2689,7 @@ class ModelPipeline:
         issue_days: Optional[Sequence[str]] = None,
     ) -> Dict[str, Served]:
         """Each model's forecasts of `issue` served from its stored fits in `save_dir` (`models._fits.serve`), by name: the serve
-        path `forecast()` (step 8e) builds on. `fit_missing` is "previous", "fit" or "skip" (`models._fits.serve`). A model whose
+        path `forecast()` builds on. `fit_missing` is "previous", "fit" or "skip" (`models._fits.serve`). A model whose
         fits aren't stored comes back with `status` "not_stored" and no records, for `forecast()` to run through its own run."""
         _, horizons = resolve_horizons(horizon, horizons, 7)
         info = self._information_set_for(data)
@@ -2961,7 +2961,7 @@ class ModelPipeline:
         # Written only when given, so a file without it takes the default, as one saved before.
         if self._engine is not None:
             out["engine"] = self._engine
-        if self.checks is not None:  # written only when set (step 8f)
+        if self.checks is not None:  # written only when set
             out["checks"] = self._serialize_component(self.checks)
         return out
 

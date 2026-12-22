@@ -206,7 +206,7 @@ def empty_runs_kept():
         _EMPTY_KEPT.set(_EMPTY_KEPT.get() - 1)
 
 
-# Whether the models of one run share what they would each compute alike (step 5k): the frame contract of each (freq, read days,
+# Whether the models of one run share what they would each compute alike: the frame contract of each (freq, read days,
 # target, horizon) once per `ModelPipeline.run` (`_RunChecks`), and on one set of period frames each column's binary-mask
 # verdict per (period, training rows) and the test days' missing rows (`_Periods.memo`). The same computations, kept: False
 # computes each again for every model, as before, which the tests compare to the bit.
@@ -582,7 +582,7 @@ class _RunState:
     def skip(self, task: tuple, outcome: str, example: str, sink: Optional[_Sink], overrule: bool = False) -> None:
         """Count a task with no forecast under its reason (`outcome` before any ": detail"), in its window too, keep `example` if
         it is the reason's first, and write its skip record through `sink` (none without a store). `overrule` writes it over the
-        key's forecast on file, one revision above it (`check_failed`, step 8f)."""
+        key's forecast on file, one revision above it (`check_failed`)."""
         reason = outcome.partition(": ")[0]
         self.skipped[reason] += 1
         if self.window_days is not None:
@@ -2053,7 +2053,7 @@ class BaseModel(ABC):
         self, state: "_RunState", results: List[Dict], skipped: List[Tuple[tuple, str]], sink: "_Sink"
     ) -> None:
         """What a job gave back, into the run: its records through `sink`, then each skipped task counted (per window too) and
-        its skip record through `sink`, with one example per reason. With checks (step 8f) the gate does it, writing each
+        its skip record through `sink`, with one example per reason. With checks the gate does it, writing each
         member-day's forecasts once the day is whole and has passed them (`models._checks.CheckGate`)."""
         if state.check_gate is not None:
             state.check_gate.collect(state, results, skipped, sink)
@@ -2563,14 +2563,14 @@ class BaseModel(ABC):
             )
         if kind == DAY:
             raise ValueError(
-                f"{self.name}: {', '.join(given)} isn't supported for a model of day units in this step ({type(self).__name__} "
+                f"{self.name}: {', '.join(given)} isn't supported for a model of day units ({type(self).__name__} "
                 "fits every period of a date at once); use a model of period or pooled units (TorchModel(output='period'), "
                 "HistGBModel, a linear model)"
             )
         if reads_history(self):
             raise ValueError(
-                f"{self.name}: {', '.join(given)} isn't supported for a model that reads history (series, `_history_spec`) in "
-                "this step: its fits read series, not the rows a per-row target divides and clips"
+                f"{self.name}: {', '.join(given)} isn't supported for a model that reads history (series, `_history_spec`): "
+                "its fits read series, not the rows a per-row target divides and clips"
             )
 
     def _check_history(
@@ -3681,7 +3681,7 @@ class BaseModel(ABC):
         row in the last bits, and a forecast must not depend on which others share its fit."""
         raise NotImplementedError(f"{type(self).__name__} has no _predict_fitted: it runs with refit=None only")
 
-    # -- stored fits (`models._fits`, step 8d) ---------------------------------------------------------------------------
+    # -- stored fits (`models._fits`) ---------------------------------------------------------------------------
 
     def _fit_state(self, fitted: Any) -> Dict[str, np.ndarray]:
         """A fit of `_fit_model` (or of `_fit_stats`, in an engine group) as arrays, which `numpy.savez` writes and reads back

@@ -1,4 +1,4 @@
-"""The checks a column read from another pipeline's stored forecasts (`ForecastSource`) takes down the chain (step 7a).
+"""The checks a column read from another pipeline's stored forecasts (`ForecastSource`) takes down the chain.
 
 `BaseModel._check_inputs` calls `check` once per model, after its own checks. It reads the information set's chained columns
 (`InformationSet.chained_inputs`, which `with_source_rules` registers) and the predictors of the model that are built from one,

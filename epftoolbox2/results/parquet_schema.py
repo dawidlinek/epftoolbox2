@@ -4,7 +4,7 @@ row, and back, exactly.
 One column per record key a model writes, in the order a forecast's record has them (`COLUMNS`): dates `date32`; `hour`,
 `horizon`, `revision` `int16`; `run_weekday` `int8`; `day_in_test`, `training_days` `int32`; `prediction`, `actual` `float64`;
 `coefficients`, `member_predictions` `list<float64>`; `freq`, `window`, `status`, `mode` dictionary strings; hashes, `detail`,
-`issued_at` and `snapshot` strings. Every column is nullable. A live revision's three keys (step 8c) are columns of a part with a
+`issued_at` and `snapshot` strings. Every column is nullable. A live revision's three keys are columns of a part with a
 live record alone, so a backtest's parts are written as before them; a part without them reads with them null. A record's keys and their order are one more column, `_keys` (a dictionary string, so a model's few
 layouts cost next to nothing), because a JSONL record says two things a column of values can't: which keys it has (a skip record
 has `prediction: null`, a forecast of a model without `refit` has no `newest_target_day`) and in what order (a refit record has
