@@ -37,8 +37,9 @@ class CsvExporter(Exporter):
         column next to it gives that period's local start time as HH:MM.
 
         A report with a model that has a card (licence, corpus, weights: see the docs page
-        Licences and Weights) also writes `report.provenance()` to `<stem>.provenance.csv` next to
-        `path`; without one nothing more is written.
+        Licences and Weights), or whose results mix epftoolbox2 releases, also writes
+        `report.provenance()` to `<stem>.provenance.csv` next to `path`; without one nothing more is
+        written.
         """
         self.path = Path(path)
         self.extra_columns = extra_columns or []

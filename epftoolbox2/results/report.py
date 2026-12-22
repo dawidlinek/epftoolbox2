@@ -1220,13 +1220,15 @@ class EvaluationReport:
         return vintage_frame({name: ref.vintages for name, ref in self.refs.items()})
 
     def provenance(self) -> pd.DataFrame:
-        """What each model with a card is under and was trained on (`models._cards.ModelCard`): one row per such model, empty
-        with the same columns when none has one (every core model).
+        """What each model with a card is under and was trained on (`models._cards.ModelCard`): one row per such model, and one
+        with `runtime` alone per model without a card (every core model) whose results mix epftoolbox2 releases; empty with the
+        same columns when there is neither.
 
         Columns: `model`, `family`, `licence`, `licence_url`, `commercial_use`, `revenue_cap` (a licence that loses its rights
         above a revenue), `attribution` (what a publication must credit), `weights` (`repo@revision` of the cache, or the path
         given as `weights=`), `sha256` (the first 12 hex digits of each weight file's hash), `runtime` (the version, and commit,
-        of each runtime package, and the settings a resume compares), `corpus`, `corpus_end`, `released`, and the contamination
+        of each runtime package, and the settings a resume compares; then, for results whose forecasts were made with more than
+        one epftoolbox2 release or commit, each of them, the manifest's `version_history`), `corpus`, `corpus_end`, `released`, and the contamination
         verdict of each window of the run, `validation_verdict` and `test_verdict` (empty for a window the run hasn't):
         `clean` when the corpus ends before the window's first issue day or the model trains on the run's data, `clean
         (released before)` when the corpus end is undocumented and the weights were released before that day, `possibly

@@ -104,6 +104,11 @@ Resumed under another information set (other rules, or an earlier issue time), a
 "raise" leaves no mark. Resumed over records of a run that listed nothing (level "none") on days this run doesn't judge, the mark
 is `{"listing": [], "level": "none"}`. Every later resume keeps the mark; only fresh results lose it.
 
+`package_version` and `git_sha` name the epftoolbox2 release and commit of the last run that added a forecast. Where the file's
+forecasts were made with more than one, `version_history` lists each, in the order first used, and every run into the file warns
+(`warn_about_versions`). Never compared: a version bump alone doesn't invalidate a results directory. It is on file before a
+run's first forecast, so a killed run leaves its release there, and a run that added none takes it back (`settle_versions`).
+
 An ensemble's file has a manifest of its own shape (`"kind": "ensemble"`, written by `epftoolbox2.ensembles._compute`). It says
 which results it was computed from and is never compared, as the file is recomputed from them every time. No model may
 resume into it.
@@ -127,7 +132,7 @@ import pandas as pd
 from .._clock import current_clock
 from .._date_utils import daily_anchor, fmt_minutes, zone_name
 from ..models._calendar import issue_day_names, mask_members, resolve_issue_days
-from ..models._cards import manifest_fields, window_starts
+from ..models._cards import manifest_fields, version_text, window_starts
 from ..logging import get_logger
 from .availability import LISTING_TIMES, merge_listings
 from .store import MODE_LIVE, RECORD_SCHEMA, LiveDirectoryError, outside_stacklevel
@@ -190,6 +195,11 @@ _PROVENANCE_FIELDS += ("daily_stamp",)
 # number of candidates, the rung, validation period and validation MAE it was chosen on), for `report.choices()`. The model's
 # settings are the compared fields; where they were chosen says nothing about the forecasts.
 _PROVENANCE_FIELDS += ("search",)
+# `version_history`: every epftoolbox2 release and git SHA ({"package_version", "git_sha"}) a results file's forecasts were made
+# with, in the order first used, once a resume added forecasts under another (`_versions_on_file`), which then warns;
+# `package_version` and `git_sha` are the last run's that added any. Provenance, not compared: a release may change forecasts, and
+# a resume under another one is allowed, so the manifest must say the file mixes them.
+_PROVENANCE_FIELDS += ("version_history",)
 # `scikit_learn`: the scikit-learn release a core model that fits with it (OLS, Ridge, LassoCV: `BaseModel._uses_scikit_learn`)
 # ran on, or the releases in the order first used once a resume ran on another (`_scikit_learn_on_file`), which then warns.
 # Provenance, not compared: every manifest written before has none, and the lock holds two releases since `[patchtst-fm]`
@@ -398,6 +408,10 @@ class Manifest:
     created_at: str
     updated_at: str
     schema_version: int = SCHEMA_VERSION
+    # Every {"package_version", "git_sha"} the file's forecasts were made with, in the order first used, once there are two or
+    # more (a resume under another release or commit); None (and no key) while there is one. Provenance: never compared, and a
+    # resume warns while the file mixes them (`warn_about_versions`).
+    version_history: Optional[List[Dict[str, Optional[str]]]] = None
     # A predictor function of `ctx`: {"path", "fingerprint"} and one entry per distinct list (`PredictorPlan.describe`).
     predictor_function: Optional[Dict[str, str]] = None
     predictor_lists: Optional[List[Dict[str, Any]]] = None
@@ -535,6 +549,9 @@ class Manifest:
                 out.append(f"{name}: {theirs!r} (existing results) vs {mine!r} (this run){note}")
         return out
 
+    # What `settle_versions` puts back when a resume under another release adds no forecast; no field, so never written.
+    _earlier_versions = None
+
     def to_dict(self) -> Dict[str, Any]:
         out = {f.name: getattr(self, f.name) for f in fields(self)}
         if self.predictor_function is None:  # fixed lists: nothing to record
@@ -588,6 +605,8 @@ class Manifest:
         for name in ("card", "runtime", "weights", "weights_history"):  # a core model, or one set of weights
             if out[name] is None:
                 del out[name]
+        if out["version_history"] is None:  # one release and commit made every forecast of the file
+            del out["version_history"]
         for name in ("unit_kind", "target_transform"):  # a period model
             if out[name] is None:
                 del out[name]
@@ -1226,6 +1245,7 @@ def check_and_write(
         manifest.kernels = _kernels_on_file(existing, manifest, model_name, path, has_existing_results)
         manifest.scikit_learn = _scikit_learn_on_file(existing, manifest, model_name, path, has_existing_results)
         manifest.weights_history = _weights_on_file(existing, manifest, model_name, path, has_existing_results)
+        manifest.version_history = _versions_on_file(existing, manifest, has_existing_results)
         manifest.created_at = existing.created_at  # keep the first run's provenance
         manifest.residual_base = _earliest_base(existing.residual_base, manifest.residual_base)
         manifest.skipped = existing.skipped  # until this run finishes and says otherwise: it may not
@@ -1456,6 +1476,71 @@ def _scikit_learn_on_file(
             stacklevel=5,
         )
     return used[0] if len(used) == 1 else used
+
+
+def _version_of(manifest: Manifest) -> Dict[str, Optional[str]]:
+    """The epftoolbox2 release and git SHA a manifest names, as an entry of `version_history`."""
+    return {"package_version": manifest.package_version, "git_sha": manifest.git_sha}
+
+
+def _versions_on_file(
+    existing: Manifest, manifest: Manifest, has_existing_results: bool
+) -> Optional[List[Dict[str, Optional[str]]]]:
+    """What the manifest records as `version_history` while this run goes on: every epftoolbox2 release and git SHA the file's
+    forecasts were made with, in the order first used, this run's included, once there are two or more; None while there is one.
+    Written before the run's first forecast, so a run that is killed leaves its release on file; one that finishes without
+    adding a forecast is taken out again (`settle_versions`), and `manifest._earlier_versions` holds what goes back then.
+
+    A manifest written before the field counts its own `package_version` and `git_sha` as the first entry. Entries are compared
+    as they are: a SHA that couldn't be read (None: no repository, a timeout) is another entry than a SHA of the same release,
+    since nothing says it is the same code."""
+    if not has_existing_results:
+        return None
+    mine = _version_of(manifest)
+    stored = [dict(entry) for entry in existing.version_history or ()] or [_version_of(existing)]
+    if mine != _version_of(existing):
+        manifest._earlier_versions = {**_version_of(existing), "version_history": existing.version_history}
+    used = stored if mine in stored else [*stored, mine]
+    return used if len(used) > 1 else None
+
+
+def warn_about_versions(manifest: Manifest, path: Path, model_name: str, adds: bool) -> None:
+    """Warn where the results at `path` hold forecasts of another epftoolbox2 release or commit than this run's, every time, as for scikit-learn's release: before any fit when the run has keys to forecast (`adds`), and without
+    any when the file mixes releases already. A run that has nothing to forecast in a file of one release mixes nothing. Never
+    refused: a release may change forecasts, and a version bump alone doesn't invalidate a results directory."""
+    earlier = manifest._earlier_versions
+    mixed = manifest.version_history if earlier is None else earlier["version_history"]
+    if not manifest.version_history or not (adds or mixed):
+        return
+    mine = _version_of(manifest)
+    others = " and ".join(version_text(entry) for entry in manifest.version_history if entry != mine)
+    if mixed and not adds:
+        said = (
+            f"mix forecasts of epftoolbox2 {' and '.join(version_text(entry) for entry in mixed)}, which needn't agree"
+        )
+    else:
+        said = (
+            f"hold forecasts made with epftoolbox2 {others} and this run is epftoolbox2 {version_text(mine)}: the forecasts it "
+            "adds needn't agree with them, and the file then mixes them"
+        )
+    warnings.warn(
+        f"{model_name}: the results in {path.parent} {said} (a release can change numbers: see its release notes; the manifest "
+        "lists each one in version_history). Use a new save_dir for results of one release.",
+        UserWarning,
+        stacklevel=outside_stacklevel(),
+    )
+
+
+def settle_versions(path: Path, manifest: Manifest, added: bool) -> None:
+    """At the end of a run: one that added no forecast (every key was on file, or was skipped again) leaves the manifest naming
+    the release and commit the file's forecasts were made with, as it found it, so reading finished results back under another
+    release neither lists that release nor hides theirs."""
+    earlier, manifest._earlier_versions = manifest._earlier_versions, None
+    if earlier is None or added:
+        return
+    for name, value in earlier.items():
+        setattr(manifest, name, value)
+    manifest.write(path)
 
 
 def _weights_on_file(
@@ -1933,4 +2018,6 @@ __all__ = [
     "record_engine",
     "record_gpu_host",
     "record_skips",
+    "settle_versions",
+    "warn_about_versions",
 ]

@@ -885,10 +885,11 @@ class ResidualModel(BaseModel):
         self, base: BaseModel, base_to: Optional[str], start: datetime.date
     ) -> Optional[Dict[str, Any]]:
         """The base's card, runtime and weights for this model's provenance (`report.provenance()` shows it as a row of its
-        own, judged from the base's first issue day), its manifest's where it wrote one; None for a base without a card."""
-        if getattr(base, "_card", None) is None:
-            return None
+        own, judged from the base's first issue day), its manifest's where it wrote one; None for a base without a card, unless
+        its results mix epftoolbox2 releases (`version_history`)."""
         found = None if base_to is None else read_provenance(manifest_path(Path(base_to)))
+        if getattr(base, "_card", None) is None and not (found or {}).get("version_history"):
+            return None
         if found is None:
             found = run_provenance(base, None, None, start.isoformat())
         return {**found, "first_issue_day": start.isoformat()}
