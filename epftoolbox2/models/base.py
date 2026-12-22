@@ -1982,6 +1982,9 @@ class BaseModel(ABC):
         self._availability_listing = []
         self._window_listings = {}
         issued = self._days_of(test_start, test_end, windows)
+        rules = self._cut_rules(information_set, cut_rules)
+        if rules is not None and (availability != "none" or self.newest_target == "published"):
+            rules.check_naive_frame(data)
         newest = self._newest_targets(
             data,
             target,
