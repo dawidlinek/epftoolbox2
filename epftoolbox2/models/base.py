@@ -346,7 +346,7 @@ class _Checked(NamedTuple):
     window_listings: Dict[str, List[Dict]]
     run: Tuple[Tuple[Any, ...], Tuple[Any, ...]]
     chained: Optional[Dict[str, Dict]] = None  # the manifest's `chained_inputs` (`models._chained`)
-    searched: Optional[Dict[str, Dict]] = None  # the upstreams' models a search chose (`ChainedCheck.searched`)
+    searched: Optional[Dict[str, Dict]] = None  # the upstreams' models a search chose (`_chained.searches`)
 
     @staticmethod
     def run_of(
@@ -2147,7 +2147,9 @@ class BaseModel(ABC):
     ) -> None:
         """The checks of columns read from another pipeline's forecasts (`models._chained`): their coverage of the rows the fits
         read, on the run's issue days (those of `weekdays`) and of the periods their lists are read at (every period for a model
-        of day or pooled units), and their upstream's own lateness, listed at "warn" beside the model's listing. What it finds of them goes to the manifest (`_chained_record`)."""
+        of day or pooled units), and their upstream's own lateness, listed at "warn" beside the model's listing. What it finds of them goes to the manifest
+        (`_chained_record`), with the upstream models a search chose behind anything the model reads, a sequence model's series
+        and a per-row target's columns included (`_chained_searches`, over `_used_predictors`)."""
         days = None if issued is None else listed_days(issued, weekdays)
         rows = None
         if days:
@@ -2165,7 +2167,8 @@ class BaseModel(ABC):
             kept=self._chained_kept(data, lists),
         )
         self._chained_record = found.record
-        self._chained_searches = found.searched or None
+        read = [*self._used_predictors, *(name for names in lists.values() for name in names)]
+        self._chained_searches = _chained.searches(information_set, dict.fromkeys(read)) or None
         if found.listing:  # every issue day reads the upstream: each window's listing has its rows too
             self._availability_listing = sort_rows([*self._availability_listing, *found.listing])
             self._window_listings = {

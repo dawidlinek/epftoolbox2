@@ -61,8 +61,7 @@ class ChainedCheck:
 
     record: Optional[Dict[str, Dict[str, Any]]] = None
     listing: List[Dict[str, Any]] = field(default_factory=list)
-    # The upstreams' models a search chose (`ChainedInput.searched`), as the manifest's `nested_search` names them:
-    # `chained.{column}`, `chained.{column}.{path}` -> where it was chosen.
+    # The upstreams' models a search chose (`searches`), as the manifest's `nested_search` names them: `chained.{column}`, `chained.{column}.{path}` -> where it was chosen.
     searched: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
@@ -140,12 +139,20 @@ def check(
         )
     if problems and availability == "raise":
         raise InformationSetError("\n".join(problems))
-    searched = {
+    return ChainedCheck(record, listing, searches(information_set, uses))
+
+
+def searches(information_set: Optional[InformationSet], names: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """The upstreams' models a search chose behind these names (`ChainedInput.searched`), as the manifest's `nested_search`
+    names them. A model reads more than its lists: a sequence model's series, a per-row target's columns."""
+    if information_set is None or not information_set.chained_inputs():
+        return {}
+    found = {chained.column: chained for chained in map(information_set.chained_of, names) if chained is not None}
+    return {
         f"chained.{column}" + (f".{path}" if path else ""): dict(search)
-        for column, chained in sorted(chained_of.items())
+        for column, chained in sorted(found.items())
         for path, search in chained.searched.items()
     }
-    return ChainedCheck(record, listing, searched)
 
 
 def coverage(
