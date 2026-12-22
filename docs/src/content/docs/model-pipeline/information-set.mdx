@@ -722,7 +722,9 @@ issue can't read as known before it:
   alone can't order them: `known D 01:00 (UTC-05:00), issued D 01:30 (UTC-04:00)`.
 - **A naive index** (after `DSTNormalizeTransformer`) is read in `issue_timezone` and shifted on its own wall clock,
   as `LagTransformer` does; its averaged repeated hour counts as the second occurrence. Normalise the data in that
-  same zone: nothing can check a zone the index doesn't carry.
+  same zone, or in one with the same clock (Berlin, Warsaw and Brussels share one). A frame known to be on another clock
+  [raises](/epftoolbox2/transformers/dst-normalize/#normalise-on-the-issue-zones-clock); from a naive index nobody told it of,
+  the information set can't tell.
 - **`ctx.published()` and `ctx.value()`** read the same instants, so a predictor function can answer otherwise on such a
   day than a clock reading would, and get another list there. A forecast is otherwise untouched: availability never reads
   a number.

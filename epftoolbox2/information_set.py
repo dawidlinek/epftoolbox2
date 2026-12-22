@@ -39,6 +39,7 @@ import pandas as pd
 from ._date_utils import daily_anchor, zone_name
 from ._native_periods import NativePeriods, native_periods_of
 from .data.transformers.daily_stats import STATS as _DAY_STATS
+from .data.transformers.dst_normalize import WALL_CLOCK_ATTR
 from .data.transformers.period_stats import STATS as _HOUR_STATS
 from .data.transformers.rolling_stats import STATS as _ROLLING_STATS
 from .logging import get_logger
@@ -1224,6 +1225,100 @@ def _source_market_zones(sources: Iterable[Any]) -> Dict[str, str]:
     return zones
 
 
+# The market whose wall clock a benchmark file's times are, by the fixed offset that labels them (`index_timezone`).
+_BENCHMARK_MARKETS = {"Etc/GMT-1": "Europe/Brussels", "Etc/GMT+5": "America/New_York"}
+
+
+class _ClockTeller:
+    """A source or transformer told to an information set that says which wall clock a frame built with it is on. Read when a frame
+    is judged, not when told: a data pipeline can bind its zone, and run, later.
+
+    A deep copy shares it, as `InformationSet.copy()` does, and a pickle keeps what it says by then: a source holds a session or a
+    lock that neither can take."""
+
+    def __init__(self, kind: str, source: Any, said: Optional[Tuple[str, Optional[str]]] = None):
+        self.kind = kind  # "normaliser", "converter", "benchmark" or "market"
+        self.source = source
+        self._said = said
+
+    @classmethod
+    def of(cls, source: Any) -> Optional["_ClockTeller"]:
+        from .data.sources.benchmark import EpftoolboxBenchmarkSource
+        from .data.sources.calendar import CalendarSource
+        from .data.sources.entsoe import EntsoeSource
+        from .data.sources.open_meteo import OpenMeteoSource
+        from .data.transformers.dst_normalize import DSTNormalizeTransformer
+        from .data.transformers.timezone import TimezoneTransformer
+
+        kinds = {
+            DSTNormalizeTransformer: "normaliser",
+            TimezoneTransformer: "converter",
+            EpftoolboxBenchmarkSource: "benchmark",
+            EntsoeSource: "market",
+            OpenMeteoSource: "market",
+            CalendarSource: "market",
+        }
+        kind = next((kind for known, kind in kinds.items() if isinstance(source, known)), None)
+        return None if kind is None else cls(kind, source)
+
+    def says(self) -> Tuple[str, Optional[str]]:
+        """What it is called in a message, and the zone it says, None if it doesn't yet."""
+        if self._said is not None:
+            return self._said
+        one, name = self.source, type(self.source).__name__
+        if self.kind == "normaliser":
+            return name, one.tz or one._zone
+        if self.kind == "benchmark":
+            return f"{name}({one.dataset!r})", one.index_timezone
+        if hasattr(one, "country_code") and hasattr(one, "_daily_zone"):
+            return f"{name}({one.country_code!r})", one._daily_zone()
+        return name, one.market_timezone
+
+    def __deepcopy__(self, memo: Any) -> "_ClockTeller":
+        return self
+
+    def __reduce__(self) -> Tuple[Any, ...]:
+        return _ClockTeller, (self.kind, None, self.says())
+
+
+def _naive_clocks(told: Sequence[_ClockTeller]) -> Tuple[List[Tuple[str, str]], bool, set]:
+    """The zones whose wall clock a naive frame can be on, each with what says so, from the sources and transformers told to an
+    information set; whether transformers said it; and which of the zones are only labels.
+
+    A `DSTNormalizeTransformer`'s own zone, or that of the `TimezoneTransformer` before it, is the frame's. Without
+    transformers it is the sources' market zones: a frame is normalised in its market's zone, as the docs do.
+
+    The files of an `EpftoolboxBenchmarkSource` are their market's wall clock, which `index_timezone` only labels: a frame in a
+    label's zone is on the clock of either (`_BENCHMARK_MARKETS`)."""
+    converted, normalised, markets, labels = None, [], [], set()
+    for one in told:
+        name, zone = one.says()
+        if one.kind == "converter":
+            converted = (name, zone)
+        elif one.kind == "normaliser":
+            normalised.append((name, zone or (None if converted is None else converted[1])))
+        else:
+            markets.append((name, zone))
+            if one.kind == "benchmark":
+                labels.add(zone)
+    if not any(zone for _, zone in normalised) and converted is not None:
+        normalised = [converted]
+    by_transformers = any(zone for _, zone in normalised)
+    found = normalised if by_transformers else markets
+    return list(dict.fromkeys((who, zone) for who, zone in found if zone)), by_transformers, labels
+
+
+@lru_cache(maxsize=256)
+def _clock_gap(zone: str, other: str, first: pd.Timestamp, last: pd.Timestamp) -> Tuple[int, ...]:
+    """How far the wall clock of `zone` is ahead of that of `other` over [first, last], in minutes, every distinct lead of its
+    hours in order: (0,) for two zones with one clock (Europe/Berlin and Europe/Warsaw)."""
+    if zone == other:
+        return (0,)
+    hours = pd.date_range(first, last, freq="1h", tz="UTC")
+    lead = hours.tz_convert(zone).tz_localize(None) - hours.tz_convert(other).tz_localize(None)
+    return tuple(sorted({int(one) for one in np.unique(lead // pd.Timedelta(minutes=1))}))
+
+
 def _weather_availability(source: Any) -> Availability:
     """An OpenMeteoSource column is available `delay` after `D` at `run`:00 UTC (the source's own leak-free
     cutoff, see OpenMeteoSource), regardless of `api` or a leading `_d+k`. `delay` is a conservative, model-side
@@ -1535,6 +1630,8 @@ class InformationSet:
         self.use_defaults = use_defaults
         self._source_rules: Dict[str, Rule] = {}
         self._source_zones: Dict[str, str] = {}
+        # The sources and transformers told (`with_source_rules`) that say which wall clock a naive frame is on (`_naive_clocks`).
+        self._clock_tellers: Tuple[_ClockTeller, ...] = ()
         self._slot_lengths: Dict[str, int] = {}  # column -> minutes of the slots of its DailyProfileTransformer profile
         # Column -> the periods its values came from, as the frame judged records them (`with_periods_of`), and the
         # ResampleTransformers told (`with_source_rules`), which answer for a column the frame says nothing of.
@@ -1557,6 +1654,9 @@ class InformationSet:
         out = self.copy()
         out._source_rules = {**self._source_rules, **{k: _as_rule(v) for k, v in source_rules(sources).items()}}
         out._source_zones = {**self._source_zones, **_source_market_zones(sources)}
+        told = {id(one.source) for one in self._clock_tellers}
+        tellers = [_ClockTeller.of(one) for one in sources if id(one) not in told]
+        out._clock_tellers = (*self._clock_tellers, *(one for one in tellers if one is not None))
         out._slot_lengths = {**self._slot_lengths, **_profile_slot_lengths(sources)}
         told = {id(one) for one in self._resamplers}
         out._resamplers = self._resamplers + tuple(one for one in _resamplers(sources) if id(one) not in told)
@@ -1655,6 +1755,7 @@ class InformationSet:
         )
         out._source_rules = dict(self._source_rules)
         out._source_zones = dict(self._source_zones)
+        out._clock_tellers = self._clock_tellers
         out._slot_lengths = dict(self._slot_lengths)
         out._frame_periods = dict(self._frame_periods)
         out._resamplers = self._resamplers
@@ -2306,7 +2407,8 @@ class InformationSet:
         return out
 
     def _check_source_zone(self, col: ResolvedColumn, index: pd.DatetimeIndex) -> None:
-        """Raise if `col` is a data source's column whose rule needs the market zone and the index is in another.
+        """Raise if `col` is a data source's column whose rule needs the market zone and the index is in another, or if the index
+        is naive and on another wall clock than the issue zone's (`_check_naive_clock`), which misreads every column.
 
         The check reads each row's issue day D as a local day of the index's zone. An Open-Meteo column took its
         run from D in the source's market zone, so on a UTC index a row at 22:00Z belongs to the market's next
@@ -2315,11 +2417,14 @@ class InformationSet:
         from such a column can't be judged either, whatever rule its own name has: only a user's rule for the column
         itself lifts this.
         """
+        if getattr(index, "tz", None) is None:
+            self._check_naive_clock(index)
+            return
         if col.built_from is not None:
             self._check_source_zone(col.built_from, index)
             return
         zone = self._source_zones.get(col.key) if col.layer == "sources" and col.key else None
-        if zone is None or getattr(index, "tz", None) is None or not len(index):
+        if zone is None or not len(index):
             return
         if (index.tz_convert(zone).tz_localize(None) == index.tz_localize(None)).all():
             return
@@ -2330,6 +2435,68 @@ class InformationSet:
             f"'{zone}', whose run is published only the next morning. Put the index in the market zone first: add "
             f"a TimezoneTransformer to the DataPipeline (it takes its zone from DataPipeline(timezone='{zone}'))."
         )
+
+    def _check_naive_clock(self, index: pd.DatetimeIndex, frame_zone: Optional[str] = None) -> None:
+        """Raise if a naive index is on another wall clock than the issue zone's, as far as anything says which it is on.
+
+        A naive index is read on the issue zone's clock. One that `DSTNormalizeTransformer` made of a Lisbon frame is an hour behind
+        Brussels', so with an issue in Brussels every value was called known an hour before it is: tomorrow's prices, out at
+        13:00 Brussels, passed a 13:30 Brussels issue for the hour that Brussels delivers the day after. `frame_zone` is the zone the
+        frame itself names (`check_naive_frame`); without it, the transformers and sources told say. Zones are compared by the
+        clocks they show over the frame's span, so a frame in Europe/Berlin or Europe/Warsaw is on Brussels' clock."""
+        if not len(index):
+            return
+        if frame_zone:
+            clocks, by_transformers, labels = [("the frame", frame_zone)], True, {frame_zone}
+        else:
+            clocks, by_transformers, labels = _naive_clocks(self._clock_tellers)
+        if not clocks:
+            return
+        issue_zone = self._issue_zone(index)
+        for who, zone in clocks:
+            named, span = zone, (index.min(), index.max())
+            gap = _clock_gap(issue_zone, zone, *span)
+            if gap == (0,):
+                continue
+            if zone in labels and zone in _BENCHMARK_MARKETS:
+                zone = _BENCHMARK_MARKETS[zone]
+                gap = _clock_gap(issue_zone, zone, *span)
+                if gap == (0,):
+                    continue
+            says = (
+                f"{who} says it is on the clock of '{zone}'" if by_transformers else f"{who} is a source for '{zone}'"
+            )
+            there = ""
+            at = _minutes(self.issue_time) - gap[0]
+            if len(gap) == 1 and 0 <= at < 1440:
+                there = f" ({self.issue_time} {issue_zone} is {at // 60:02d}:{at % 60:02d} there)"
+            told = (
+                ""
+                if by_transformers
+                else " If the frame is on the issue zone's clock already, pass the transformers that put it there too: "
+                "information_set.with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])."
+            )
+            # A fixed offset can be the label of a market's wall clock (a copy of a benchmark file): converting would move it.
+            convert = (
+                ""
+                if named.startswith("Etc/")
+                else f"Normalise the data in the issue zone (TimezoneTransformer('{issue_zone}') before DSTNormalizeTransformer, "
+                f"or DSTNormalizeTransformer(tz='{issue_zone}')), or issue"
+            )
+            raise InformationSetError(
+                f"The data has a naive index, which is read on the clock of the issue zone '{issue_zone}', but {says}, which "
+                f"shows another time ({' or '.join(f'{-one:+d}' for one in gap)} minutes). Every value would be judged that far "
+                f"from when it is known. {convert or 'Issue'} on the data's clock: issue_timezone='{zone}' with the issue time "
+                f"read there{there}.{told}"
+            )
+
+    def check_naive_frame(self, data: pd.DataFrame) -> None:
+        """Raise if `data` has a naive index that `DSTNormalizeTransformer` made in a zone with another wall clock than the issue
+        zone's, as the frame says itself (`df.attrs`). A model's run, `explain` and the probes call it, whatever the information
+        set was told. A fixed offset that labels a benchmark file's clock is read as either of its two clocks."""
+        zone = getattr(data, "attrs", {}).get(WALL_CLOCK_ATTR)
+        if zone is not None and getattr(data.index, "tz", None) is None:
+            self._check_naive_clock(data.index, zone)
 
     def _assumption_hints(
         self, col: ResolvedColumn, rows: np.ndarray, clock: "_IssueClock", step: int, row_day: int
@@ -3706,6 +3873,7 @@ def perturb_unknown(
     information_set = information_set.with_periods_of(data)
     index = data.index
     step = _STEP_MINUTES[freq]
+    information_set.check_naive_frame(data)
     daily = _daily_rows(index, freq)
     ctx, day, minute, first = _rows_around_issue(index, run_day, information_set)
     rng = np.random.default_rng(seed)
@@ -3768,6 +3936,7 @@ def perturb_recent(
     information_set = information_set.with_periods_of(data)
     index = data.index
     step = _STEP_MINUTES[freq]
+    information_set.check_naive_frame(data)
     daily = _daily_rows(index, freq)
     ctx, day, minute, first = _rows_around_issue(index, run_day, information_set)
     # Midnight of D-1 in minutes since midnight of D: -1440, or -1380 and -1500 if D-1 had a clock change.

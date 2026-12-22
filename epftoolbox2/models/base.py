@@ -2073,6 +2073,11 @@ class BaseModel(ABC):
         self._availability_listing = []
         self._window_listings = {}
         issued = self._days_of(test_start, test_end, windows)
+        rules = self._cut_rules(information_set, cut_rules)
+        # At "none" the rules still decide what these read; a fixed list on "d-1" targets reads none.
+        by_rules = self._ctx_fn is not None or self._known_only or history_spec_of(self, target) is not None
+        if rules is not None and (availability != "none" or self.newest_target == "published" or by_rules):
+            rules.check_naive_frame(data)
         newest = self._newest_targets(
             data,
             target,

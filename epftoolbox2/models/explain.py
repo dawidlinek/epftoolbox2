@@ -456,6 +456,8 @@ def explain_model(
     if model._ctx_fn is not None and test is None:
         raise ValueError(f"{model.name}: explain() of a predictor function of `ctx` needs test=(start, end) to plan it")
 
+    if info is not None:
+        info.check_naive_frame(data)
     start, end = test if test is not None else (None, None)
     days = InformationSet._issue_days(data.index, start, end)
     newest = model._newest_targets(data, target, horizon, freq, info, [day.date() for day in days])
