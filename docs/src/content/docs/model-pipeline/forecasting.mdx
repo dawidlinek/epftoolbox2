@@ -74,7 +74,10 @@ Both pipelines accept runtime date keywords so the script runs correctly every d
 | `"now_d-735"` | Today − 735 days |
 | `"2024-01-01"` | Passed through unchanged |
 
-The offset `N` in `_d±N` accepts **any integer**, so it can match any model's `training_window`.
+The offset `N` in `_d±N` accepts **any integer**, so it can match any model's `training_window`. The data must start W + h days and the
+deepest lag before today (`"now_d-378"` for a window of 365, `horizon=6` and `price_d-7`), or the run
+[raises](/epftoolbox2/model-pipeline/training-windows/#a-frame-that-starts-too-late). A market with less history than that takes a shorter
+window, or `training_window="expanding"`, which trains on every row there is.
 
 Which zone's date: `DataPipeline.run` counts its keywords in the pipeline's `timezone` (the host's without one).
 `forecast_only`'s default `test_start`/`test_end`, and `"today"` in them or in `test=("today", "today")`, is today in the
@@ -116,7 +119,7 @@ Save once and schedule via cron: no date changes needed. The referenced `data_pi
 
 ```yaml
 data_pipeline:
-  start: now_d-730    # adjust to cover largest training_window + horizon
+  start: now_d-730    # adjust to cover the largest training_window + horizon + deepest lag
   end: today_d+6       # whole horizon-6 day, given `timezone` in data_pipeline.yaml
   cache: true
 

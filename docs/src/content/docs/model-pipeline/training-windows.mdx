@@ -50,11 +50,38 @@ same refit day. With [`refit="auto"`](/epftoolbox2/model-pipeline/time-and-calen
 window of up to 84 days is fitted on the issue day, a longer one or `"expanding"` on the Monday on or before it. Ensembles average models; a list averages windows inside one model, so it is one name in `report()` and one file
 of results.
 
-<Aside>
-A window of 728 days needs 728 days of history before the first issue day, or more with `refit`. Without `refit` a frame that
-starts later isn't refused: the long member silently trains on what the frame has, as a single window of 728 would. Size the frame
-for the longest member.
-</Aside>
+## A frame that starts too late
+
+An int window is a promise: `training_window=365` trains every forecast on 365 days of rows. A frame that starts too late for
+that raises `ValueError` before any fit, since the first forecasts would otherwise train on whatever is there, and models with
+different windows could be the same model without a word. The frame must start W + h days before the first issue day (the
+validation window's, if there is one), h the largest horizon, and the predictors' deepest lag before that: with
+`training_window=365`, `horizon=1` and `price_d-7`, 373 days. With a list of windows the longest one decides, and with
+[`refit`](/epftoolbox2/model-pipeline/time-and-calendars/) the first refit day does.
+
+The error names the day and the ways out:
+
+- **Start the frame earlier**, on the day it names.
+- **Issue the first forecast later**, by at least as many days as the frame is short.
+- **Give a window that fits**, the longest one the error offers.
+- **`training_window="expanding"`** trains on every row the frame has, however few, and is never refused for them. This is the way to
+  forecast a young market, or live with `forecast_only=True` on a short history.
+
+What counts is the first day whose rows are whole:
+
+- **A lag counts for as long as it is empty.** In a frame built from its first day `price_d-7` is empty for a week, so those rows
+  don't train. A frame cut a week or more after its lags were built, or by `dropna()`, has them on every row and needs W + h days
+  alone. A [rolling statistic](/epftoolbox2/transformers/rolling-stats/) looks back over its whole window: `price_roll7mean_d-1`
+  7 days.
+- **A first date that starts late in the day isn't a day.** Data fetched from midnight UTC starts at 01:00 or 02:00 in Warsaw, so
+  midnight has no row on that date. Give the `DataPipeline` its `timezone`, or start a day earlier.
+
+Two settings accept shorter fits, each for its own reason, and warn instead: `ResidualModel(warmup=...)`, for its base and for
+a learner whose window is longer than the warm-up, and `ShapeModel(min_native_days=...)`.
+
+The check reads where the frame starts, not every row. A column that is empty for longer than it looks back, such as a price that
+starts later than the load, and a gap further on still shorten the fits that reach into them without an error: check for those with
+a [`CoverageValidator`](/epftoolbox2/validators/coverage/).
 
 ## `"expanding"`
 

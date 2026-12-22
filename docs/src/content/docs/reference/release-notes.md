@@ -9,6 +9,25 @@ Notes for changes that need something from you. The full list of changes of a re
 
 ### Breaking changes
 
+- **A run on data that starts too late for a training window raises, without `refit` too.** `training_window=365` on 60 days of
+  history trained the first forecasts on whatever was there, without a word, so a comparison of 365 with 728 days could be one of a
+  model with itself; only a model with `refit` was refused. Now every run, `forecast_only=True` included, needs data from W + h days
+  and the predictors' deepest lag before its first issue day (the validation window's, if there is one), and raises `ValueError`
+  naming that day before it fits anything. Start the data there, issue the first forecast later, give a window that fits, or give
+  `training_window="expanding"`, which trains on every row the data has. A run with enough data keeps its numbers. A results
+  directory made on a shorter frame can't be resumed: run it again on enough data or with a window that fits. See
+  [A frame that starts too late](/epftoolbox2/model-pipeline/training-windows/#a-frame-that-starts-too-late).
+  - **LEAR's default windows need two years.** They hold one of 728 days. On less data give, say,
+    `training_window=[56, 84, "expanding"]`.
+  - **`refit` models count days as every model does now.** A lag the data holds from its first row, built before the frame was cut,
+    no longer counts. A rolling statistic (`price_roll7mean_d-1`) counts its whole window, and a first date that starts after
+    midnight isn't a day, so data that passed by a day or a few can now be refused.
+  - **`ResidualModel(warmup=...)` and `ShapeModel(min_native_days=...)` warn instead.** They accept shorter fits, so data too short for
+    the base's or the shape's window runs with a `UserWarning` naming the day, with `refit` too, where it raised. A `warmup` shorter
+    than the learner's int window warns as well.
+  - **`ResidualModel` without `warmup=`** starts its base's forecasts later when the base reads a rolling statistic or the data's
+    first date starts after midnight: its first base fits were a few days short. Other residual models keep their numbers.
+
 - **`EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`.** It was accepted as unverified. A live check on 2026-11-18 asked ENTSO-E
   for the EXAA auction (A44, classificationSequence position 2) of `DE_AT_LU` on 2018-01-15 and 2018-07-15 and got "No matching data
   found", while `AT` and `DE_LU` return it. Drop `price_exaa` for Germany before 2018-10-01.

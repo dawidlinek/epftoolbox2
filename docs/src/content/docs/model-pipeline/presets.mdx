@@ -113,7 +113,7 @@ data = (
     )
     .add_transformer(LagTransformer(columns=[f"is_{d}" for d in WEEKDAYS], lags=list(range(-1, -H - 1, -1)), freq="day"))
 )
-df = data.run("2022-01-01", "2024-12-31", cache=True)
+df = data.run("2021-12-01", "2024-12-31", cache=True)  # LEAR's 728-day window and the week of lags before 2024
 
 report = (
     ModelPipeline()

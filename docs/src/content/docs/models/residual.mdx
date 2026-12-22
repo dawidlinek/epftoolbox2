@@ -121,8 +121,9 @@ The learner's first fit needs base forecasts of its training rows, so the base s
 - `warmup="2024-10-01"` (recommended): on that date, whatever days the run forecasts. A forecast then depends on its issue day,
   never on where the test starts: two runs from other first days, a live daily run and a backtest give one key the same bits.
   The date must be in the frame and no later than the first issue day.
-- `warmup=k`: k days before the first issue day, whatever the base's window; its first forecasts may then train on fewer rows, as
-  a plain run's do. The research's hybrid did so: its LEAR base forecast from 364 days into the frame, on fewer than 728 days of
+- `warmup=k`: k days before the first issue day, whatever the base's window; its first forecasts may then train on fewer rows than
+  the window says. A plain run is refused for that; `warmup=`, a date too, accepts it, and the run warns, naming the day the frame
+  would have to start on. It also warns when the warm-up is shorter than the learner's own window. The research's hybrid did so: its LEAR base forecast from 364 days into the frame, on fewer than 728 days of
   rows. **Every forecast then depends on the first issue day**, and with validation windows on the validation's: an expanding
   learner trains on the last k days before the run plus the run's own, so a run from another first day, or a live daily run that
   moves its start each day, forecasts each key otherwise. Its manifest records the base's start (`residual.base_start`), so a
