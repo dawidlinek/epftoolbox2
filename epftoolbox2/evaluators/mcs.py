@@ -1,6 +1,6 @@
 import operator
 import warnings
-from typing import Dict, Mapping
+from typing import Dict, Mapping, Optional
 
 import pandas as pd
 
@@ -33,13 +33,18 @@ class MCSEvaluator(SetEvaluator):
         alpha: Size of the set (0.10 gives the 90 % set).
         statistic: `"R"` (T_R, recommended: seed-stable) or `"max"` (T_max).
         block: Mean block length of the stationary bootstrap, in issue days (observations: seven Fridays are seven weeks).
+            The default, `None`, is 7, and in a group that pools horizons sharing target days (`summary()` of a run of
+            horizons 1 to 7) both run dates and target days are resampled: a model is in the set if either keeps it. A block
+            given resamples the run dates alone.
         reps: Bootstrap repetitions (at least 1,000 recommended).
         seed: Bootstrap seed.
     """
 
     name = "MCS"
 
-    def __init__(self, alpha: float = 0.10, statistic: str = "R", block: int = 7, reps: int = 1000, seed: int = 0):
+    def __init__(
+        self, alpha: float = 0.10, statistic: str = "R", block: Optional[int] = None, reps: int = 1000, seed: int = 0
+    ):
         check_mcs_settings(alpha, statistic, seed)
         self.alpha = alpha
         self.statistic = statistic
@@ -71,9 +76,10 @@ class MCSEvaluator(SetEvaluator):
         if too_few is not None:
             warnings.warn(too_few, stacklevel=2)
             return out
-        if compared.daily.n_days < 2:
+        days = compared.days(self.block)
+        if days < 2:
             warnings.warn(
-                f"The model confidence set needs at least 2 common days, got {compared.daily.n_days} (models short of "
+                f"The model confidence set needs at least 2 common {compared.day_kind(self.block)}s, got {days} (models short of "
                 f"forecasts: {compared.limited_by}): the MCS columns are NaN here.",
                 stacklevel=2,
             )
@@ -83,7 +89,7 @@ class MCSEvaluator(SetEvaluator):
         except ValueError as exc:
             warnings.warn(f"No model confidence set: {exc}. The MCS columns are NaN here.", stacklevel=2)
             return out
-        judge = compared.daily.n_days >= MIN_VERDICT_DAYS and not is_per_hour(model_dfs)
+        judge = days >= MIN_VERDICT_DAYS and not is_per_hour(model_dfs)
         for name, p, inside in zip(names, result.p_values, result.included()):
             out[name].update({"p": float(p), "in": bool(inside) if judge else float("nan")})
         if not is_grouped(model_dfs):

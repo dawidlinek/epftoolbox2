@@ -22,11 +22,16 @@ class DMEvaluator(SetEvaluator):
     Args:
         benchmark: Name of the model the others are compared with.
         variance: `"hac"` (Newey-West) or `"plain"` (epftoolbox's variance).
-        lag: Newey-West lag; the default is `stats.default_lag` of the number of days (5 at 365).
+        lag: Newey-West lag; the default is `stats.default_lag` of the number of days (5 at 365). In a group that pools
+            horizons sharing target days (`summary()` of a run of horizons 1 to 7) the default test is made on the losses by run
+            date and on those by target day, and the one with the larger variance counts. A lag given is used as it is, on the
+            losses by run date alone.
         correction: `"holm"`, or `None` for no correction (`p_holm` empty, `verdict` from `p`).
         alpha: Two-sided size behind `verdict`.
         interval: Coverage of the bootstrap interval of the ratio; `None` skips it.
-        block: Block length of that bootstrap, in issue days (observations: seven Fridays are seven weeks).
+        block: Block length of that bootstrap, in issue days (observations: seven Fridays are seven weeks). The default,
+            `None`, is 7, and in a group that pools horizons sharing target days the interval covers that of the run dates and
+            that of the target days. A block given resamples the run dates alone.
         reps: Bootstrap repetitions.
         seed: Bootstrap seed.
     """
@@ -41,7 +46,7 @@ class DMEvaluator(SetEvaluator):
         correction: Optional[str] = "holm",
         alpha: float = 0.05,
         interval: Optional[float] = 0.95,
-        block: int = 7,
+        block: Optional[int] = None,
         reps: int = 4000,
         seed: int = 0,
     ):

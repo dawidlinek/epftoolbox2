@@ -306,6 +306,25 @@ an issue day it didn't sample.
     same reason and way back. Nothing is mixed.
   - **The old behaviour.** `MLPDailyModel(..., scaler="standard")`.
 
+- **Comparisons of pooled horizons are tested by run date and by target day.** `horizon="all"`, the `DMEvaluator` and
+  `MCSEvaluator` columns of `summary()` and of any table that pools horizons, and `mcs()`, `ranks()`, `compare()` and `leaderboard()` by
+  default took the losses by run date alone, with the Newey-West lag and the 7-day blocks of one horizon. Issued every day at
+  horizons 1 to 7, neighbouring run dates forecast six of their seven target days in common, so in simulated years the DM test called
+  two equally accurate models different 13 % of the time at 5 %, and the 90 % confidence set dropped one of three 22 % of the time, against 11 % at one
+  horizon. By default the test and the bootstraps now also run on the same errors grouped by target day, and the more cautious answer
+  counts: 5 % and 12 %. See [Pooled horizons](/epftoolbox2/model-pipeline/comparing-models/#pooled-horizons).
+  - **What moves.** In comparisons that pool horizons sharing target days: `statistic`, `p_value` (`DM p`, `p_hac`), `p_holm`, `verdict`,
+    `mde`, the interval of the ratio, MCS p-values and sets, `p_best` and the rank interval: p-values rise and intervals and sets widen.
+    Models that share one target day only have no p-value any more, whatever their number of run dates, so `by_day()` has no tests, and
+    such a pair no longer counts in Holm's `m`. MAEs, ratios, ranks, `n_days` and `n_forecasts` don't move, nor does anything of one
+    horizon (`by_horizon()`, `tests()` by default, a day-ahead run) or of weekly issues that share no target day. The golden metrics
+    don't move.
+  - **Settings.** `block` of `tests()`, `mcs()`, `ranks()`, `DMEvaluator` and `MCSEvaluator` is now None by default (7, on both groupings). A `lag` or a
+    `block` given is used as before, on the losses by run date alone. A YAML file saved before has `block: 7` and `lag: null`, so on pooled
+    horizons it gives the new `DM p` next to the old interval and sets, which can disagree: remove the `block` line for the new default.
+  - **The old behaviour.** `lag=stats.default_lag(n_days)` (5 at 365 days) and `block=7` in `tests(horizon="all")` and the
+    evaluators, `block=7` in `mcs()` and `ranks()`. `compare()` and `leaderboard()` take neither: use `tests()`.
+
 ### Fixed
 
 - **`day_in_test` of a plain run resumed over an earlier `test_start` was stale.** `iter_details()` and the CSV and Excel exporters gave the stored count of the old run for its days. It is now counted from the report's `test_start`, as for a run with validation. Predictions and results files are unchanged.

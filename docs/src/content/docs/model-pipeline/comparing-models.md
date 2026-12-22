@@ -20,10 +20,56 @@ The same numbers can go into `summary()` and the `by_*()` tables through [`DMEva
 - **Common keys.** A forecast is identified by `(run_date, target_date, hour, horizon)`. Each comparison uses the keys its models all hold, with a finite prediction and actual, and nothing else. In `tests()`, `compare()` and `leaderboard()` that is per pair, so a model with missing forecasts leaves the other pairs alone. In `mcs()` and `ranks()` the whole set of models is the comparison, so it is the keys all of them hold.
 - **Every table prints n.** `n_days` and `n_forecasts` are the days and forecasts behind each row. Start with `report.forecast_counts()` to see what each model produced.
 - **Daily loss.** The tests run on the mean absolute error of each (run date, horizon) over the periods that exist on those keys, so DST days work as they are. `df.attrs["partial_days"]` counts the days with only part of their periods in common, with a warning: `n_days` counts them like whole ones, the test weighs every day the same, and the ratio every forecast.
-- **Horizons.** `tests()` has one set of rows per horizon. `horizon="all"` averages the daily losses of all horizons per run date, which is also what the other methods do by default (`horizon=2` picks one).
+- **Horizons.** `tests()` has one set of rows per horizon. `horizon="all"` averages the daily losses of all horizons per run date, which is also what the other methods do by default (`horizon=2` picks one). Such a comparison is tested [by run date and by target day](#pooled-horizons).
 - **Two-sided at 5 %.** A positive statistic means the model is better than the benchmark.
 - **Fixed seeds.** Same data, same numbers. The seed is a parameter of every method that resamples.
 - **One frequency.** Results at different frequencies raise `ValueError`: period 5 of an hourly model and of a 15-minute model are different times of the day. A daily run (`freq="1D"`) is compared with an hourly model through `report.aggregate()`, see [Daily runs](/epftoolbox2/model-pipeline/results/#daily-runs).
+
+## Pooled horizons
+
+With several horizons in one comparison (`horizon="all"`, `summary()`, and `mcs()`, `ranks()`, `compare()` and `leaderboard()` by default), a run
+date's loss is the mean over its horizons, and one target day is forecast from several run dates: issued every day at horizons 1 to 7,
+two neighbouring run dates share six of their seven target days. Most of an error belongs to its target day (the price nobody foresaw), so
+those losses are strongly autocorrelated, 0.8 from one run date to the next, which a Newey-West lag of 5 or blocks of a week don't
+cover. The default test and bootstraps are therefore made twice, on the losses by run date and on the same errors grouped by target
+day, and the more cautious answer counts:
+
+- `statistic` and `p_value` are those of the grouping with the larger variance, and `mde` is the larger one.
+- The interval of the ratio, and the rank interval of `ranks()`, cover both. `p_best` is from the grouping that is less sure of the first model.
+- A model is in the confidence set if either grouping keeps it: its p-value is the larger of the two.
+
+The means are the same either way: MAEs, ratios and ranks don't depend on the grouping, and `n_days` counts run dates.
+`tests()` (per horizon label), `mcs()`, `ranks()`, `compare()` and `leaderboard()` have the number of target days in
+`df.attrs["target_days"]` when they were used; `summary()` and the `by_*` tables don't say. `verdict` and the sets need 30 target days
+too, and models that share one target day only (every group of `by_day()`) have no test, whatever the number of run dates.
+
+How often equally accurate models are called different, in % of 2,000 simulated years of daily issues (1,500 for the interval and the set).
+Where there are two numbers, the first is with the run dates alone:
+
+| 365 run dates | DM test at 5 % | 95 % interval without 1 | 90 % set drops one of three |
+| --- | --- | --- | --- |
+| Horizon 1 | 4.9 | 5.5 | 11.0 |
+| Horizons 1-2 | 5.8 → 5.1 | 6.6 → 5.4 | 13.3 → 11.0 |
+| Horizons 1-3 | 6.9 → 4.9 | 7.1 → 5.9 | 15.9 → 12.3 |
+| Horizons 1-7 | 12.9 → 5.1 | 11.7 → 5.7 | 21.5 → 11.9 |
+| Horizons 1 and 7 | 16.5 → 5.0 | 14.2 → 5.5 | 21.7 → 11.3 |
+| Horizons 1-14 | 23.6 → 4.9 | 21.1 → 5.7 | 31.1 → 11.6 |
+| Horizons 1-7, errors autocorrelated over days | 9.2 → 6.8 | 9.3 → 6.9 | 18.2 → 14.6 |
+| Horizons 1-7, errors half the target day's, half the run date's | 7.1 → 6.6 | 7.0 → 6.3 | 14.0 → 13.7 |
+
+The last two rows are where it is not exact. An error that belongs to the run date (a model that got that day's inputs wrong at every horizon)
+is what the run dates see and the target days miss, and with much of both kinds the larger of the two variances is a little small: 9 % for
+the DM test at horizons 1-14. On half a year (182 run dates) such cases reach 8 to 9 % at horizons 1-7, where one horizon has 5 to 9 %.
+
+Pooling adds little evidence when the errors are the target day's: seven forecasts of a day are not seven days. A model whose own error is
+8 % smaller was found by the DM test in 34 % of the years at horizons 1-7 and in 33 % at horizon 1; the 49 % of the run dates alone came with
+the false alarms above.
+
+A comparison whose issues share no target day (one horizon, or Fridays at horizons 1 to 7) is tested once, by run date. A setting given by hand
+is used as it is, by run date alone: a `lag` for the test and `mde`, a `block` for the interval, the set and the ranks. Each leaves the other at
+its default, so give both or neither. `variance="plain"` and `p_plain` allow for no dependence, as epftoolbox does, and pooled horizons are
+where that costs most: in the simulation of horizons 1-7 they called equally accurate models different 45 % of the time. Read them for one
+horizon only.
 
 ## Exact clones
 
@@ -65,7 +111,7 @@ One test year resolves differences of about 5 % of the MAE. Gaps of 1–2 % need
 | span below 365 | A note in `df.attrs["note"]` |
 | span below 182 | Also a warning |
 | `n_days` below 30 | Also no `verdict` and no confidence sets (`in_90`, ...): the normal approximation of the test rejects a true null 9 % of the time at 30 days and 35 % at 3 |
-| `n_days` up to one block (7) | Also no interval and no rank uncertainty: one block covers all the days, so every resample is the same |
+| `n_days` (or the target days of [pooled horizons](#pooled-horizons), if fewer) up to one block (7) | Also no interval and no rank uncertainty: one block covers all the days, so every resample is the same |
 
 The **span** is the calendar days from the first run date to the last, both counted: it says whether the seasons are in. `n_days` counts
 the days with forecasts, and the verdict, the bootstrap intervals and the Newey-West lag read it. With a forecast on every day the two
@@ -84,7 +130,7 @@ report.tests(benchmark="OLS")
 ```
 
 - **`ratio`** is `mae / mae_benchmark` on the pair's forecasts, with a 95 % bootstrap interval in blocks of 7 issue days: a week of a run of every day, seven weeks of a run on Fridays (`block` counts observations, as `n_days` does). Read this first: how large is the difference, and how well is it known?
-- **`p_value`** is the DM test on the daily loss with a Newey-West variance (lag 5 at 365 days). On pairs of seeds of one model it rejected 7.5 % of the time, near the nominal 5 %. `variance="plain"` reproduces the tables of epftoolbox.
+- **`p_value`** is the DM test on the daily loss with a Newey-West variance (lag 5 at 365 days). On pairs of seeds of one model it rejected 7.5 % of the time at one horizon, near the nominal 5 %; see [Pooled horizons](#pooled-horizons) for `horizon="all"`. `variance="plain"` reproduces the tables of epftoolbox.
 - **`p_holm`** corrects for testing `m` models against one reference, and **`verdict`** reads it at 5 %. In the study the correction turned 12 "better than LEAR" into 8. Holm runs within a horizon; testing several horizons is one more family of tests to keep in mind. `verdict` stays empty when the test and the ratio point in opposite directions, which takes days of very different lengths.
 - **`mde`** is measured with the Newey-West variance whichever `variance` the test uses, so it does not move with that choice.
 - `benchmark` defaults to the one of the report's `DMEvaluator`. The same comparison on another benchmark is one more call.

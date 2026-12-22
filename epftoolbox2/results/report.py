@@ -709,7 +709,7 @@ class EvaluationReport:
         correction: Optional[str] = "holm",
         by: Optional[str] = None,
         interval: Optional[float] = 0.95,
-        block: int = 7,
+        block: Optional[int] = None,
         reps: int = 4000,
         seed: int = 0,
     ) -> pd.DataFrame:
@@ -731,17 +731,24 @@ class EvaluationReport:
             horizon: `None` for one set of rows per horizon, a number for one horizon, `"all"` to average the daily
                 losses of all horizons per run date.
             variance: `"hac"` (Newey-West) or `"plain"` (epftoolbox's variance).
-            lag: Newey-West lag; the default is `stats.default_lag` of the number of days (5 at 365).
+            lag: Newey-West lag; the default is `stats.default_lag` of the number of days (5 at 365). With `horizon="all"`
+                over horizons that share target days (1 to 7 issued every day: neighbouring run dates share six) the default
+                test, and `mde`, are made on the losses by run date and on those by target day, and the larger variance counts. A
+                lag given is used as it is, on the losses by run date alone, which reject a true null too often there.
             correction: `"holm"`, or `None` (`p_holm` empty, `verdict` from `p_value`).
             by: `"hour"` for one row per (model, horizon, hour), without `m`, `p_holm` and `verdict`: a per-hour DM is a
                 heatmap, never a verdict (it called two seeds of one model different 37 % of the time).
             interval: Coverage of the bootstrap interval of the ratio (blocks of `block` issue days); `None` skips it.
-            block: Block length of that bootstrap, in issue days (observations: seven Fridays are seven weeks).
+            block: Block length of that bootstrap, in issue days (observations: seven Fridays are seven weeks). The
+                default, `None`, is 7, and for pooled horizons that share target days the interval covers that of the run
+                dates and that of the target days. A block given resamples the run dates alone.
             reps: Bootstrap repetitions.
             seed: Bootstrap seed.
 
         Warns when a comparison spans fewer than 182 calendar days from its first run date to its last; below 365
-        `df.attrs["note"]` says so. `n_days` counts the days with forecasts: 104 Fridays over two years are 104.
+        `df.attrs["note"]` says so. `n_days` counts the days with forecasts: 104 Fridays over two years are 104. Where the
+        defaults also grouped the losses by target day, `df.attrs["target_days"]` has their number per horizon label (the most
+        of its rows); without such a row there is no attribute.
         """
         check_test_settings(variance, lag, correction, seed, interval)
         if by not in (None, "hour"):
@@ -759,6 +766,7 @@ class EvaluationReport:
         lengths: List[Tuple[int, int]] = []  # (calendar span, days) of each row, for the test-length note
         partial: Dict[str, int] = {}
         clones: Dict[Union[int, str], List[List[str]]] = {}
+        target_days: Dict[Union[int, str], int] = {}  # label -> the target days its default tests also ran on
         for label, keys in self._horizon_slices(panel, horizon, each_horizon=True):
             if by == "hour":
                 clones[label] = panel.pair_clone_groups(keys, models, benchmark)
@@ -768,9 +776,11 @@ class EvaluationReport:
                         pair = compare_pair(panel, model, benchmark, keys[hours == hour], **settings)
                         rows.append(_pair_row(model, benchmark, label, pair, hour=int(hour)))
                         lengths.append((pair.span_days, pair.n_days))
+                        target_days[label] = max(target_days.get(label, 0), pair.target_days)
                 continue
             pairs = [compare_pair(panel, model, benchmark, keys, **settings) for model in models]
             lengths += [(pair.span_days, pair.n_days) for pair in pairs]
+            target_days[label] = max((pair.target_days for pair in pairs), default=0)
             p_values = [pair.p_value for pair in pairs]
             p_holm, m, clones[label] = adjust_family(panel, keys, models, benchmark, p_values, correction)
             for model, pair, adjusted in zip(models, pairs, p_holm):
@@ -796,6 +806,8 @@ class EvaluationReport:
             alpha=_TEST_ALPHA,
             clones=clones,
         )
+        if any(target_days.values()):
+            table.attrs["target_days"] = {label: days for label, days in target_days.items() if days}
         if by == "hour":
             table.attrs["descriptive"] = (
                 "Per-hour DM is a heatmap, never a verdict: it called two seeds of one model different 37 % of the time "
@@ -815,7 +827,7 @@ class EvaluationReport:
         self,
         alpha: float = 0.10,
         statistic: str = "R",
-        block: int = 7,
+        block: Optional[int] = None,
         reps: int = 1000,
         seed: int = 0,
         models: Optional[Sequence[str]] = None,
@@ -835,7 +847,10 @@ class EvaluationReport:
             alpha: Size of the set the result is built for.
             statistic: `"R"` (T_R, recommended: seed-stable) or `"max"` (T_max, which keeps models much worse than the
                 best and changes with the seed).
-            block: Mean block length of the stationary bootstrap, in issue days (observations).
+            block: Mean block length of the stationary bootstrap, in issue days (observations). The default, `None`, is 7,
+                and for pooled horizons that share target days (their number is in `df.attrs["target_days"]`) both run dates
+                and target days are resampled: a model's p-value is the larger of the two, so it is in the set if either
+                keeps it. A block given resamples the run dates alone.
             reps: Bootstrap repetitions (at least 1,000 recommended).
             seed: Bootstrap seed.
             models: The set of models; by default all of them. Fewer than 3, counting exact clones once, gives NaN with a
@@ -852,6 +867,7 @@ class EvaluationReport:
         levels = sorted({0.10, 0.25, float(alpha)})
         included: Dict[str, Any] = {_set_column(level): np.nan for level in levels}
         p_values: Any = np.nan
+        target_days = 0  # those the set was also made on
         if len(names) < 3:
             warnings.warn(
                 f"The model confidence set needs at least 3 models, got {len(names)}: its columns are NaN.",
@@ -859,12 +875,13 @@ class EvaluationReport:
             )
         elif too_few_distinct_models(compared) is not None:
             warnings.warn(too_few_distinct_models(compared), stacklevel=2)
-        elif daily.n_days < 2:
-            warnings.warn(_too_few_days(compared), stacklevel=2)
+        elif compared.days(block) < 2:
+            warnings.warn(_too_few_days(compared, block), stacklevel=2)
         else:
             result = confidence_set(compared, alpha, statistic, block, reps, seed)
             p_values = result.p_values
-            if daily.n_days >= MIN_VERDICT_DAYS:
+            target_days = _target_days_used(compared, block)
+            if compared.days(block) >= MIN_VERDICT_DAYS:
                 included = {_set_column(level): result.included(level) for level in levels}
         mae = daily.mae()
         best = np.nanmin(mae) if np.isfinite(mae).any() else np.nan
@@ -881,12 +898,13 @@ class EvaluationReport:
         )
         table = table.sort_values("mae", kind="stable").reset_index(drop=True)
         table = self._finish_set_table(table, compared, label, alpha=alpha, statistic=statistic, reps=reps, seed=seed)
+        _flag_target_days(table, target_days)
         self._flag_check_failed(table, list(table["model"]))
         return table
 
     def ranks(
         self,
-        block: int = 7,
+        block: Optional[int] = None,
         reps: int = 4000,
         seed: int = 0,
         level: float = 0.90,
@@ -903,7 +921,10 @@ class EvaluationReport:
         models with the same losses on every day are ranked by their order in the report, with a warning.
 
         Args:
-            block: Block length of the bootstrap, in issue days (observations).
+            block: Block length of the bootstrap, in issue days (observations). The default, `None`, is 7, and for pooled
+                horizons that share target days (their number is in `df.attrs["target_days"]`) both run dates and target days
+                are resampled: the rank interval covers both, and `p_best` is from the one less sure of the first model. A block
+                given resamples the run dates alone.
             reps: Bootstrap repetitions.
             seed: Bootstrap seed.
             level: Coverage of the rank interval.
@@ -917,29 +938,38 @@ class EvaluationReport:
         compared = compare_set(panel, names, keys)
         daily = compared.daily
         columns: Dict[str, Any] = dict.fromkeys(("rank", "p_best", "rank_low", "rank_high"), np.nan)
-        if daily.n_days < 2:
-            warnings.warn(_too_few_days(compared), stacklevel=2)
-        elif daily.n_days <= block:
+        target_days = 0  # those that were also resampled
+        resampled, length = compared.resampled(block)
+        days = compared.days(block)
+        if days < 2:
+            warnings.warn(_too_few_days(compared, block), stacklevel=2)
+        elif days <= length:
             warnings.warn(
-                f"{daily.n_days} days fit in one bootstrap block of {block}: every resample would hold all of them, so "
+                f"{days} {compared.day_kind(block)}s fit in one bootstrap block of {length}: every resample would hold all of them, so "
                 "there is no rank uncertainty to report and its columns are NaN.",
                 stacklevel=2,
             )
         else:
             kept, twin_of = compared.kept, compared.twin_of
             _warn_on_identical_losses(daily.losses[:, kept], [names[j] for j in kept])
-            found = stats.rank_bootstrap(daily.losses[:, kept], block=block, reps=reps, seed=seed, level=level)
+            found = [
+                stats.rank_bootstrap(losses[:, kept], block=length, reps=reps, seed=seed, level=level)
+                for losses in resampled
+            ]
+            target_days = _target_days_used(compared, block)
+            first = int(np.argmin(found[0].rank))
             columns = {
-                "rank": found.rank[twin_of],
-                "p_best": found.p_best[twin_of],
-                "rank_low": found.rank_low[twin_of],
-                "rank_high": found.rank_high[twin_of],
+                "rank": found[0].rank[twin_of],
+                "p_best": min(found, key=lambda result: result.p_best[first]).p_best[twin_of],
+                "rank_low": np.minimum.reduce([result.rank_low for result in found])[twin_of],
+                "rank_high": np.maximum.reduce([result.rank_high for result in found])[twin_of],
             }
         table = pd.DataFrame(
             {"model": names, "n_days": daily.n_days, "n_forecasts": daily.n_forecasts, "mae": daily.mae(), **columns}
         )
         table = table.sort_values(["rank", "mae"], kind="stable").reset_index(drop=True)
         table = self._finish_set_table(table, compared, label, level=level, reps=reps, seed=seed)
+        _flag_target_days(table, target_days)
         self._flag_check_failed(table, list(table["model"]))
         return table
 
@@ -950,7 +980,9 @@ class EvaluationReport:
         hours_a_better, hours_b_better, hours_tested, mde`. `statistic` is the HAC DM statistic (positive: `a` is better),
         `p_plain` and `p_hac` its two-sided p-values with the plain and the Newey-West variance. The `hours_*` columns count
         the hours where a per-hour DM test (plain variance, Holm over the hours) rejects: descriptive, see
-        `df.attrs["descriptive"]`. `mde` is the difference this test length would likely detect, a share of `mae_b`.
+        `df.attrs["descriptive"]`. `mde` is the difference this test length would likely detect, a share of `mae_b`. Pooled horizons
+        that share target days are tested by run date and by target day, as in `tests()`, and `df.attrs["target_days"]` has the number
+        of the latter; `p_plain` allows for no dependence, so read it for one horizon only.
 
         Args:
             a: One model (the one in the numerator of `ratio`).
@@ -1006,6 +1038,7 @@ class EvaluationReport:
                 "37 % of the time even after Holm. They show where in the day the models differ, not which one is better."
             ),
         )
+        _flag_target_days(table, hac.target_days)
         _flag_test_length(table, hac.n_days, hac.span_days)
         _flag_partial_days(table, {a: hac.partial_days})
         self._flag_vintages(table, [(a, b)])
@@ -1018,7 +1051,8 @@ class EvaluationReport:
         `n_forecasts` and `MAE` are the model's own, so with different forecast sets the MAE column compares different
         samples (a warning says so): read `ratio`, which does not. `n_days` and `n_common` are the days and forecasts of the
         pair, and `ratio`, `ci_low`, `ci_high`, `p_value` and `p_holm` (Holm over the models compared, with exact clones
-        counted once, as in `tests()`) are on them, with the defaults of `tests()`. Without a benchmark (none given, no
+        counted once, as in `tests()`) are on them, with the defaults of `tests()` (pooled horizons by target day too, whose number
+        is then in `df.attrs["target_days"]`, the most of any pair). Without a benchmark (none given, no
         `DMEvaluator`) only `n_days` is added. `df.attrs["clones"]` holds the groups of clones: of the tests with a benchmark,
         and of the models with the same forecasts on the keys of the table without one.
 
@@ -1075,6 +1109,7 @@ class EvaluationReport:
             span, n_days = min(lengths.values())
             _flag_test_length(table, n_days, span)
         if benchmark is not None:
+            _flag_target_days(table, max((pair.target_days for pair in pairs), default=0))
             _flag_partial_days(table, partial)
         self._flag_vintages(table, [panel.models])  # ranked by MAE all together
         if benchmark is not None:  # tests on the keys each model shares with the benchmark
@@ -1790,9 +1825,20 @@ def _set_column(alpha: float) -> str:
     return f"in_{100 * (1 - alpha):.3g}"
 
 
-def _too_few_days(compared: SetComparison) -> str:
+def _target_days_used(compared: SetComparison, block: Optional[int]) -> int:
+    """The number of target days the bootstraps of `compared` with this `block` resample besides the run dates, 0 for none."""
+    return compared.pooled.n_days if block is None and compared.pooled is not None else 0
+
+
+def _flag_target_days(table: pd.DataFrame, n_days: int) -> None:
+    """The number of target days in `table.attrs["target_days"]` when the numbers of `table` were also made by target day."""
+    if n_days:
+        table.attrs["target_days"] = n_days
+
+
+def _too_few_days(compared: SetComparison, block: Optional[int]) -> str:
     return (
-        f"These models share only {compared.daily.n_days} day(s) of forecasts, too few to compare (models short of "
+        f"These models share only {compared.days(block)} {compared.day_kind(block)}(s) of forecasts, too few to compare (models short of "
         f"forecasts: {compared.limited_by}): the result columns are NaN."
     )
 
