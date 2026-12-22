@@ -1022,7 +1022,6 @@ class BaseModel(ABC):
 
         Called by `run`: each stacklevel here counts `run`'s frame, so a warning is attributed where it was when `run` was one
         function (to the caller of `run`, mostly)."""
-        require_extras(self)  # before the data is read: a direct `run` has had no pre-flight
         self._set_freq(freq)
         check_level(availability)
         horizon, horizons = resolve_horizons(horizon, horizons, 7)
@@ -1124,6 +1123,9 @@ class BaseModel(ABC):
                 weekdays=weekdays,
                 stacklevel=5,
             )
+        # A direct `run` has had no pre-flight. After the settings and inputs are checked, which need no package, and before
+        # anything that does: the manifest's weights and versions, and the pool.
+        require_extras(self)
         listing = self._availability_listing
         window_listings = self._window_listings
         if warn_listing:
