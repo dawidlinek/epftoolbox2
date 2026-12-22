@@ -28,6 +28,7 @@ import math
 import re
 import threading
 import warnings
+import weakref
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
@@ -36,6 +37,7 @@ import numpy as np
 import pandas as pd
 
 from ._date_utils import daily_anchor, zone_name
+from ._native_periods import NativePeriods, native_periods_of
 from .data.transformers.daily_stats import STATS as _DAY_STATS
 from .data.transformers.period_stats import STATS as _HOUR_STATS
 from .data.transformers.rolling_stats import STATS as _ROLLING_STATS
@@ -1258,6 +1260,10 @@ class ResolvedColumn:
     # The slot length in minutes the DailyProfileTransformer that built `base` was given (`with_source_rules`), if told: a `_sNN`
     # name doesn't carry it.
     slot_length: Optional[int] = None
+    # Of a plain column under a `realised` rule: the periods its values came from where a ResampleTransformer spread them over
+    # several slots (`NativePeriods`), each with the shifts from the row to the column it was recorded for. Such a value is known
+    # after the end of its own period, not of the slot. Empty when none was spread, as far as the information set knows.
+    native: Tuple[Tuple[NativePeriods, Tuple[Shift, ...]], ...] = ()
 
     @property
     def slot(self) -> Optional[Tuple[int, int]]:
@@ -1349,6 +1355,33 @@ def _warn_untold_slot(base: str) -> None:
         "own written for its real slot time.",
         UserWarning,
         stacklevel=2,
+    )
+
+
+def _resamplers(sources: Iterable[Any]) -> Tuple[Any, ...]:
+    """The ResampleTransformers among `sources`. What each spread over several slots is read when a column is judged, from the
+    last frame it made, not now: a `Workflow` tells the information set its transformers before its data pipeline runs."""
+    from .data.transformers.resample import ResampleTransformer
+
+    return tuple(source for source in sources if isinstance(source, ResampleTransformer))
+
+
+_WARNED_RESAMPLERS: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def _warn_untransformed(resampler: Any) -> None:
+    """Once per transformer: one told to the information set that hasn't built a frame can't say which columns it spread. Only one
+    that makes slots shorter than an hour matters: a realised value coarser than an hour is a whole day's."""
+    if resampler in _WARNED_RESAMPLERS or pd.Timedelta(resampler._offset) >= pd.Timedelta(hours=1):
+        return
+    _WARNED_RESAMPLERS.add(resampler)
+    warnings.warn(
+        f"ResampleTransformer(freq={resampler.freq!r}) was given to InformationSet.with_source_rules but hasn't transformed a "
+        "frame, so the information set can't tell which columns it spread over several slots: a realised hourly value is then "
+        "read as known after its quarter-hour, before its hour is over. Judge the frame it built (InformationSet.for_frame(df), "
+        "which ModelPipeline does), or give the instance that built it.",
+        UserWarning,
+        stacklevel=5,
     )
 
 
@@ -1489,6 +1522,12 @@ class InformationSet:
         self._source_rules: Dict[str, Rule] = {}
         self._source_zones: Dict[str, str] = {}
         self._slot_lengths: Dict[str, int] = {}  # column -> minutes of the slots of its DailyProfileTransformer profile
+        # Column -> the periods its values came from, as the frame judged records them (`with_periods_of`), and the
+        # ResampleTransformers told (`with_source_rules`), which answer for a column the frame says nothing of.
+        self._frame_periods: Dict[str, Tuple[NativePeriods, ...]] = {}
+        # The information set `with_periods_of` made this one from, by telling it a frame's periods; None for any other.
+        self._told_from: Optional["InformationSet"] = None
+        self._resamplers: Tuple[Any, ...] = ()
         self._chained: Dict[str, ChainedInput] = {}
         # Column -> the archive replay whose rule chose its values (`archive_columns`).
         self._pinned: Dict[str, str] = {}
@@ -1497,13 +1536,16 @@ class InformationSet:
 
     def with_source_rules(self, sources: Iterable[Any]) -> "InformationSet":
         """A copy that also knows the columns of these data sources (prefixes, Open-Meteo variables), of a prefixed
-        `SolarGeometryTransformer` among them, and, of a `ForecastSource`, its upstream (`chained_inputs`). `Workflow` passes its
-        data pipeline's sources and transformers."""
+        `SolarGeometryTransformer` among them, and, of a `ForecastSource`, its upstream (`chained_inputs`). A
+        `ResampleTransformer` among them tells which columns of the frame it built hold values of a longer period than a slot,
+        for a frame that no longer says it (`with_periods_of`). `Workflow` passes its data pipeline's sources and transformers."""
         sources = list(sources)
         out = self.copy()
         out._source_rules = {**self._source_rules, **{k: _as_rule(v) for k, v in source_rules(sources).items()}}
         out._source_zones = {**self._source_zones, **_source_market_zones(sources)}
         out._slot_lengths = {**self._slot_lengths, **_profile_slot_lengths(sources)}
+        told = {id(one) for one in self._resamplers}
+        out._resamplers = self._resamplers + tuple(one for one in _resamplers(sources) if id(one) not in told)
         out._chained = {**self._chained, **chained_sources(sources)}
         out._pinned = {**self._pinned, **archive_columns(sources)}
         out.refuse_rules_on_chained_columns()
@@ -1600,6 +1642,8 @@ class InformationSet:
         out._source_rules = dict(self._source_rules)
         out._source_zones = dict(self._source_zones)
         out._slot_lengths = dict(self._slot_lengths)
+        out._frame_periods = dict(self._frame_periods)
+        out._resamplers = self._resamplers
         out._chained = dict(self._chained)
         out._pinned = dict(self._pinned)
         return out
@@ -1614,6 +1658,49 @@ class InformationSet:
         out.issue_timezone = _market_clock(getattr(index, "tz", None))
         _check_zone(out.issue_timezone)
         return out
+
+    def for_frame(self, data: pd.DataFrame) -> "InformationSet":
+        """This information set as it judges `data`: issued in its zone (`in_data_zone`), and reading each realised value that
+        `ResampleTransformer` spread over several slots at the end of its own period, as the frame records it
+        (`with_periods_of`). `ModelPipeline` and a model's `run` do this for every frame they are given."""
+        return self.in_data_zone(data.index).with_periods_of(data)
+
+    def with_periods_of(self, data: pd.DataFrame) -> "InformationSet":
+        """This information set, told the periods the values of `data`'s columns came from (`df.attrs`, written by
+        `ResampleTransformer`): 10:15-10:30 of an hourly actual holds the value of 10:00-11:00, known an hour after 11:00. For a
+        column the frame records, they replace what the transformers told to `with_source_rules` say. Itself when the frame
+        says nothing new."""
+        found = native_periods_of(data)
+        if not self._resamplers and not self._frame_periods and not any(found.values()):
+            return self
+        held = {**self._frame_periods, **found}
+        if held == self._frame_periods:
+            return self
+        out = self.copy()
+        out._frame_periods = held
+        out._told_from = self if self._told_from is None else self._told_from
+        return out
+
+    def _is_told_as(self, other: "InformationSet") -> bool:
+        """Whether both are one information set, told the same periods if any: `with_periods_of` makes a new one per call."""
+        if self is other:
+            return True
+        mine = self if self._told_from is None else self._told_from
+        theirs = other if other._told_from is None else other._told_from
+        return mine is theirs and self._frame_periods == other._frame_periods
+
+    def _periods_recorded(self, column: str) -> Tuple[NativePeriods, ...]:
+        """The periods the values of a column of the frame came from, longer than a slot; empty for a column nothing spread."""
+        held = self._frame_periods.get(column)
+        if held is not None:
+            return held
+        found: List[NativePeriods] = []
+        for resampler in self._resamplers:
+            if resampler._native is None:
+                _warn_untransformed(resampler)
+            else:
+                found.extend(one for one in resampler._native.get(column, ()) if one not in found)
+        return tuple(found)
 
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"issue_time": self.issue_time, "issue_timezone": self.issue_timezone}
@@ -1677,7 +1764,7 @@ class InformationSet:
             for layer, rules in self._layers():
                 found = _find_rule(name, chain, rules, layer)
                 if found is not None:
-                    return found
+                    return self._with_native(found)
             return ResolvedColumn(name, base, shifts, None)
         if (self._chained and self.chained_of(column) is not None) or self._pinned_of(column) is not None:
             # A profile or day aggregate of a chained or archive column: its source's rule, read at its slot; no rule of its own.
@@ -1687,12 +1774,24 @@ class InformationSet:
             )
         user = _find_rule(name, chain, self.rules, "rules")
         if user is not None and user.base != base:
-            return user
+            return self._with_native(user)
         source = self.resolve(column)
         ruling = source if user is None else user
         return ResolvedColumn(
             name, base, shifts, ruling.rule, ruling.key, ruling.layer, source, self._slot_length_of(base, column)
         )
+
+    def _with_native(self, col: ResolvedColumn) -> ResolvedColumn:
+        """`col` (a plain column) with the periods its values came from, if its rule reads a period's end (`realised`). Recorded
+        for its base, or for a shifted name (`x_h-2`) where the lag was taken before the frame was resampled."""
+        if not self._frame_periods and not self._resamplers:
+            return col
+        if col.rule is None or all(one.kind != "realised" for one in rule_elements(col.rule)):
+            return col
+        native = tuple(
+            (record, shifts) for name, shifts in parse_predictor(col.name) for record in self._periods_recorded(name)
+        )
+        return replace(col, native=native) if native else col
 
     def _slot_length_of(self, base: str, column: str) -> Optional[int]:
         """The slot length in minutes a DailyProfileTransformer was given for `column`, if `base` names one of its slots and
@@ -2820,6 +2919,10 @@ def leakage_probe(
     target_from_issue = target if check_target_boundary else None
     flags = [] if flip else _flags_of(model, horizon)
     columns = _without(columns, data, flags)
+    # The source `rebuild` starts from is judged by the periods its built frame records: an hourly actual that it spreads over
+    # quarter-hours is known after its hour in both.
+    base = data if rebuild is None else rebuild(data)
+    information_set = information_set.with_periods_of(base)
     perturbed, counts, unchecked = (
         perturb_unknown(
             data, run_day, information_set, freq, columns, seed, target_from_issue=target_from_issue, flip=True
@@ -2827,9 +2930,8 @@ def leakage_probe(
         if flip
         else perturb_unknown(data, run_day, information_set, freq, columns, seed, target_from_issue=target_from_issue)
     )
-    base = data
     if rebuild is not None:
-        base, perturbed = rebuild(data), rebuild(perturbed)
+        perturbed = rebuild(perturbed)
         if _daily_rows(perturbed.index, freq):
             # The source was read by its hours, so a value of a whole date it already holds (a daily maximum repeated on every
             # hour) was perturbed only on the hours known late. The daily rows are read here as `violations` reads them.
@@ -3075,6 +3177,8 @@ def positive_control(
     history = reads_history(model() if callable(model) and not hasattr(model, "run") else model)
     if rebuild is None and not history:
         names = [name for name in names if name != target]
+    base = data if rebuild is None else rebuild(data)
+    information_set = information_set.with_periods_of(base)
     if rebuild is None and history and span is None:
         return _history_control(
             model,
@@ -3092,12 +3196,10 @@ def positive_control(
             first_row_day,
         )
     if rebuild is None:
-        base = data
         perturbed, counts, unchecked = perturb_recent(
             data, run_day, information_set, freq, names, seed, first_row_day=first_row_day
         )
     else:
-        base = rebuild(data)
         both_aware = data.index.tz is not None and base.index.tz is not None
         in_market_zone = data.tz_convert(base.index.tz) if both_aware else data
         perturbed, counts, unchecked = perturb_recent(in_market_zone, run_day, information_set, freq, names, seed)
@@ -3578,6 +3680,7 @@ def perturb_unknown(
     end at D-1) is a deliberate, conservative choice, and can be stricter than the column's factual
     publication time (e.g. a day-ahead price is, in reality, already published before its delivery day).
     """
+    information_set = information_set.with_periods_of(data)
     index = data.index
     step = _STEP_MINUTES[freq]
     daily = _daily_rows(index, freq)
@@ -3639,6 +3742,7 @@ def perturb_recent(
     can't be known late, so perturbing it says nothing about the boundary. A missing value stays missing. Columns
     without a rule are left alone and listed, as in `perturb_unknown`.
     """
+    information_set = information_set.with_periods_of(data)
     index = data.index
     step = _STEP_MINUTES[freq]
     daily = _daily_rows(index, freq)
@@ -4054,9 +4158,10 @@ def _rule_available(
         elif daily and all(shift.unit == "d" for shift in shifts):
             # The value of a whole local date: known when that date ends, at the next midnight of the data zone.
             end = (np.floor(wall / 1440.0) + 1.0) * 1440.0
-            known = _to_instants(end, ctx.data_zone, ctx, _second(end)) + _parse_delay(rule.delay)
+            at = _to_instants(end, ctx.data_zone, ctx, _second(end))
+            known = _period_end(col, at, day, minute, None, ctx, first) + _parse_delay(rule.delay)
         else:
-            known = point + step + _parse_delay(rule.delay)
+            known = _period_end(col, point + step, day, minute, step, ctx, first) + _parse_delay(rule.delay)
         return (known, np.floor(wall / 1440.0)) if with_day else known  # delivered on a day of the data's zone
     if daily and all(shift.unit == "d" for shift in shifts):
         # The value of a whole local date is delivered in every slot of it, so it is known when its last slot is: no earlier
@@ -4090,6 +4195,47 @@ def _rule_available(
             later = reading > known
             known, delivery_day = np.where(later, reading, known), np.where(later, day_of, delivery_day)
     return (known, delivery_day) if with_day else known
+
+
+def native_lengths(col: ResolvedColumn) -> List[float]:
+    """The lengths in minutes of the periods longer than a slot that `col`'s realised values came from, shortest first; empty when
+    none was spread. What a manifest records of them, since they decide when such a value is known: not where in time each
+    holds, which can grow with the frame, so that a resume over more days still compares equal."""
+    while col.built_from is not None:
+        col = col.built_from
+    return sorted({length for record, _ in col.native for length in record.lengths})
+
+
+def _period_end(
+    col: ResolvedColumn,
+    end: np.ndarray,
+    day: np.ndarray,
+    minute: np.ndarray,
+    step: Optional[int],
+    ctx: _Context,
+    first: np.ndarray,
+) -> np.ndarray:
+    """When the delivery period of a realised value of `col` ends, read at the rows (`day`, `minute`): `end`, the end of its slot,
+    or that of the period the value came from where it was spread over several slots (`col.native`). 10:15-10:30 of an hourly
+    value ends at 11:00. `step` is the slot's length, None for the whole date of a daily row. Without a record, `end` itself."""
+    out = end
+    for record, shifts in col.native:
+        # The slot of the column the record is for: its own, or a lag's row where the lag was taken before resampling. What is
+        # left of the period after that slot is left after the value's own slot too.
+        point, wall = _shift_rows(day, minute, shifts, ctx, first)
+        if step is None:
+            wall = (np.floor(wall / 1440.0) + 1.0) * 1440.0
+            slot = _to_instants(wall, ctx.data_zone, ctx, _second(wall))
+        else:
+            slot, wall = point + step, wall + step
+        if record.naive:  # on the frame's own naive wall clock, which is the data zone's here
+            shift = ctx.epoch_day * 1440.0
+            whole = record.end_of(wall + shift) - shift
+            whole = np.where(whole > wall, _to_instants(whole, ctx.data_zone, ctx, _second(whole)), slot)
+        else:
+            whole = record.end_of(slot + ctx.origin_minutes) - ctx.origin_minutes
+        out = np.maximum(out, end + (whole - slot))
+    return out
 
 
 # ---------------------------------------------------------------------------
