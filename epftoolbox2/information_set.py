@@ -1731,6 +1731,7 @@ class InformationSet:
         out._slot_lengths = dict(self._slot_lengths)
         out._chained = dict(self._chained)
         out._pinned = dict(self._pinned)
+        out._derived = dict(self._derived)
         return out
 
     def in_data_zone(self, index: pd.DatetimeIndex) -> "InformationSet":
@@ -1742,7 +1743,6 @@ class InformationSet:
         out = self.copy()
         out.issue_timezone = _market_clock(getattr(index, "tz", None))
         _check_zone(out.issue_timezone)
-        out._derived = dict(self._derived)
         return out
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1896,7 +1896,7 @@ class InformationSet:
         clocks = {clock(col) for col in inputs}
         if len(clocks) > 1 or None in clocks:
             return None
-        latest = max(inputs, key=lambda col: (-col.rule.days_before, _parse_time(col.rule.time)))
+        latest = max(inputs, key=lambda col: _parse_time(col.rule.time) - 1440 * col.rule.days_before)
         return replace(latest, rule=replace(latest.rule, vintage=weakest.rule.vintage))
 
     def _resolve_for(self, name: str, step: int) -> ResolvedColumn:

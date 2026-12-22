@@ -321,6 +321,21 @@ def test_the_latest_input_decides(fake):
     _check(InformationSet("11:45", WARSAW).with_source_rules(components), ["fuel_gas_cost"])
 
 
+def test_a_time_past_midnight_is_later_than_the_next_day_s_midnight():
+    """24:30 on the day before is 00:30 on D, after an input published at 00:00 on D."""
+    rules = {"gas": Availability.published("24:30", 1), "eua": Availability.published("00:00", 0)}
+    transformer = FuelCostTransformer(gas="gas", carbon="eua")
+    rule = InformationSet("11:45", WARSAW, rules=rules).with_source_rules([transformer]).resolve("fuel_gas_cost").rule
+    assert (rule.time, rule.days_before) == ("24:30", 1)
+
+
+def test_a_copy_knows_the_outputs(fake):
+    source = FuelSource(["fake_gas"], timezone=WARSAW, issue_time="11:45")
+    info = InformationSet("11:45", WARSAW).with_source_rules([source, FuelCostTransformer(gas="fuel_fake_gas")])
+    assert info.copy().resolve("fuel_gas_fuel_cost") == info.resolve("fuel_gas_fuel_cost")
+    assert info.copy().resolve("fuel_gas_fuel_cost").rule is not None
+
+
 def test_the_source_zone_guard_reaches_the_outputs(fake):
     source = FuelSource(["fake_gas"], timezone=WARSAW, issue_time="11:45")
     transformer = FuelCostTransformer(gas="fuel_fake_gas")
