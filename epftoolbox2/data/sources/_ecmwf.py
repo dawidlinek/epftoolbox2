@@ -252,6 +252,9 @@ def hourly_values(table: pd.DataFrame, lead_hours: np.ndarray, variables: Sequen
         result = np.full(len(lead_hours), np.nan)
         if series.empty:
             return result
+        # A step the run lacks is NaN, like one without a value.
+        steps = np.arange(series.index[0], series.index[-1] + 1, STEP_H)
+        series = series.reindex(series.index.union(steps))
         x, y = series.index.to_numpy(dtype=float), series.to_numpy(dtype=float)
         inside = (lead_hours >= x[0]) & (lead_hours <= x[-1]) & ~np.isnan(lead_hours)
         result[inside] = np.interp(lead_hours[inside], x, y)

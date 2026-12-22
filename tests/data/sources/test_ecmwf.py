@@ -233,9 +233,12 @@ class TestHourlyValues:
         assert out["wind_speed_10m"][0] == pytest.approx(36.0)  # km/h, like Open-Meteo
         assert out["wind_direction_10m"][0] == pytest.approx(0.0)  # from the north
 
-    def test_missing_step_is_not_bridged(self):
+    @pytest.mark.parametrize("absent", [False, True])
+    def test_missing_step_is_not_bridged(self, absent):
         table = medium_range_table(EPOCH)
-        table.loc[(table["param"] == "2t") & (table["end"] == 12), "value"] = np.nan
+        gap = (table["param"] == "2t") & (table["end"] == 12)
+        table.loc[gap, "value"] = np.nan
+        table = table[~gap] if absent else table
         out = ec.hourly_values(table, np.array([5, 7, 12, 17, 19]), ["temperature_2m"])
         assert out["temperature_2m"][0] == pytest.approx(5)
         assert np.isnan(out["temperature_2m"][1:4]).all()
