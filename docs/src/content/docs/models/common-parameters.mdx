@@ -51,7 +51,8 @@ forecast issued on D at horizon h:
   is zero or negative as `non_positive_scale`.
 - **`bounds=(low, high)`** clips the forecast after it is scaled back: in multiples of the issue row's scale with `normalise_by`
   (`(0, 1.05)` is 0 to 105 % of its capacity), in target units without (`(0, None)` keeps a load forecast from going below 0).
-  Either side may be `None`.
+  Either side may be `None`. An infinite forecast (a diverged fit, an overflow) isn't clipped to a bound: it is a
+  `non_finite_forecast` skip, as without `bounds`.
 - **`zero_when="<column>"`** makes the forecast 0, with no fit, where the issue row's value of the column is 1; a 0 forecasts as
   usual and a missing value is a `missing_test_predictors` skip. Any other value on a row of an issue day is refused before any fit
   (`ValueError`): turn the column into a 0/1 flag first. Training rows are untouched: a night hour still trains the periods that

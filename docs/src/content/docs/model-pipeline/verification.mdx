@@ -77,7 +77,7 @@ table. On each day two experiments run, and two more for the models that need th
 | `forecasts` | Forecasts compared, summed over those days |
 | `changed` | Forecasts that moved under the probe, or exist in only one of its runs, or whose [predictor function](/epftoolbox2/model-pipeline/predictor-functions/#the-issue-time-check) read a cell the probe moved |
 | `max change` | Largest move under the probe |
-| `control moved` | Forecasts that moved under the control, or exist in only one of its runs (its noise can push a forecast mapped back by `sinh` to infinity, which makes it a `non_finite_forecast` skip) (missing with `positive_control=False`) |
+| `control moved` | Forecasts that moved under the control (missing with `positive_control=False`) |
 | `rerun` | Forecasts that differ between two unperturbed runs (missing when the rerun didn't run) |
 | `co_batch` | Forecasts that moved under the co-batch probe (missing when the check didn't run) |
 | `status` | `ok`, `leak` or `inconclusive` |

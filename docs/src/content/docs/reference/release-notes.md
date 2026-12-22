@@ -224,8 +224,11 @@ an issue day it didn't sample.
   dropped its key, so a model was scored on fewer forecasts than its counts said. It is now a skip record with the new reason
   `non_finite_forecast` (`detail` holds the value), counted in `missing`, left out of `produced` and of every comparison on common keys, and retried by a resume (which
   writes the same skip again only if it changed). This holds for every model, for live forecasts and for an ensemble's mean that
-  overflows. With checks before export, a day with such a forecast still fails `finite`, live as in a backtest. `verify`'s
-  control counts a forecast made in only one of its runs as moved, as its noise can push a forecast to infinity.
+  overflows. With checks before export, a day with such a forecast still fails `finite`, live as in a backtest. `verify`
+  compares the forecasts as they come out, as before.
+  - **A list of training windows no longer stops the run** when its members' forecasts are +inf and -inf, or sum past the largest
+    float: the key is skipped like any other. Before, that one key raised in every resume.
+  - **`bounds` doesn't clip an infinite forecast.** It became a forecast at the bound; it is a skip, as without `bounds`.
   - **Results written before** load as they are, and their NaN and infinite forecasts are read as those skips: `produced` and
     `forecasts` can be lower than the same files showed before, `missing` higher (the reason's column is filled once a run
     resumes them), and MAE and RMSE only move where an infinite forecast made them infinite. Records passed to
