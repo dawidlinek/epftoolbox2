@@ -358,6 +358,7 @@ an issue day it didn't sample.
 
 ### New
 
+- **`FuelSource` and `FuelCostTransformer`: fuel, carbon and FX prices as known at the issue time, no key.** `FuelSource(series, issue_time="11:45", ...)` loads gas (THE, MIBGAS), carbon (EEX auctions via Instrat, an EUA ETC), coal, oil and FX series (see `series_catalogue()`) as `fuel_<id>` and `fuel_<id>_age`: on every row of local day D the newest observation released by `issue_time` on D, NaN after `max_age`. The columns are leak-free unshifted, with the rule `Availability.published(issue_time, 0)` in the market zone (a lead `_d+1` is refused); release models are conservative assumptions and can be overridden with `release=`. `FuelCostTransformer` adds the gas and coal marginal costs and the fuel-switch price; its outputs are judged by their inputs in the information set (`InformationSet.with_source_rules` now accepts transformers with `derived_columns()`, and `Workflow` passes its sources and transformers). Nothing existing moves. See [FuelSource](/epftoolbox2/data-sources/fuel/) and [FuelCostTransformer](/epftoolbox2/transformers/fuel-cost/).
 - **`epf model` no longer needs `--test-start` and `--test-end`.** Both are optional now, as `--validation` takes a window of its
   own: `epf model model_pipeline.yaml --data data.csv --validation previous_year` forecasts only the validation days (a validation-only
   run, the test period untouched). A run with no window at all (none of `--test-start`/`--test-end`, `--validation`) exits 1 with

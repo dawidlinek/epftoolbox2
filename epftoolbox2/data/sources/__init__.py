@@ -10,6 +10,7 @@ from .pse import PseSource
 from .energy_charts import EnergyChartsSource
 from .forecast import ForecastSource, UpstreamError
 from .archive import ArchiveSource
+from .fuel import FuelSource
 
 __all__ = [
     "DataSource",
@@ -23,4 +24,5 @@ __all__ = [
     "ForecastSource",
     "UpstreamError",
     "ArchiveSource",
+    "FuelSource",
 ]

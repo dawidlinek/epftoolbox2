@@ -1212,3 +1212,21 @@ def test_names_that_only_look_like_secrets_and_pandas_words_refuse_nothing(tmp_p
     with use_clock(FakeClock(local("2026-10-24 09:00"))):
         result = SnapshotArchive(tmp_path).record(DataPipeline(sources=[Plain(columns=["x"])], timezone=ZONE))
     assert result.exit_code == 0
+
+
+def test_a_transformer_s_output_of_archive_columns_keeps_the_archive_s_rule():
+    """`FuelCostTransformer` over a replayed column: judged by the archive's rule; a rule naming the output raises, and a pattern
+    that matches it warns and is ignored."""
+    from epftoolbox2.data.transformers import FuelCostTransformer
+
+    source = ArchiveSource("unused", "EntsoeSource", columns=["load_forecast"])
+    (column,) = source.column_names()
+    parts = [source, FuelCostTransformer(gas=column)]
+    rule = InformationSet("11:45", ZONE).with_source_rules(parts).resolve("fuel_gas_fuel_cost_d+1").rule
+    assert rule == source.availability()
+    early = {"fuel_gas_fuel_cost": Availability.published("08:00", 1)}
+    with pytest.raises(InformationSetError, match="replayed by ArchiveSource"):
+        InformationSet("11:45", ZONE, rules=early).with_source_rules(parts)
+    with pytest.warns(UserWarning, match="matches \\['fuel_gas_fuel_cost'\\], replayed by an ArchiveSource"):
+        info = InformationSet("11:45", ZONE, rules={"fuel_*": early["fuel_gas_fuel_cost"]}).with_source_rules(parts)
+    assert info.resolve("fuel_gas_fuel_cost_d+1").rule == source.availability()

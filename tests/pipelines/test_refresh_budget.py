@@ -30,6 +30,7 @@ from epftoolbox2.clock import FakeClock, use_clock
 from epftoolbox2.data import cache_manager
 from epftoolbox2.data.refresh import RefreshError, RefreshRecord, SourceRefresh, SourceTimeout
 from epftoolbox2.data.sources import EnergyChartsSource, OpenMeteoSource, PseSource, _http, _openholidays
+from epftoolbox2.data.sources._fuel._http import Http as FuelHttp
 from epftoolbox2.data.sources import energy_charts as ec
 from epftoolbox2.data.sources.base import DataSource
 from epftoolbox2.data.sources.entsoe import EntsoeApiError, EntsoeSource
@@ -364,12 +365,17 @@ def _openholidays_request(session):
     return lambda: _openholidays.get(session, "SchoolHolidays", {"countryIsoCode": "PL"})
 
 
+def _fuel_request(session):
+    return lambda: FuelHttp(session, logging.getLogger("fuel")).get("https://example.invalid/x", "THE")
+
+
 LOOPS = {
     "entsoe": (_entsoe_request, Reply(503)),
     "pse": (_pse_request, Reply(500, {"error": {"message": "boom"}})),
     "energy_charts": (_energy_charts_request, Reply(503)),
     "open_meteo": (_open_meteo_request, requests.ConnectionError("reset")),
     "openholidays": (_openholidays_request, Reply(503)),
+    "fuel": (_fuel_request, Reply(503)),
 }
 
 

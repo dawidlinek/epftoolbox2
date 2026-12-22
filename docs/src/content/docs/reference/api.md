@@ -661,6 +661,23 @@ class PseSource(DataSource):
     def output_columns(self) -> List[str]: ...
     def fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...  # [start, end), 15-minute grid
 
+class FuelSource(DataSource):
+    def __init__(
+        self,
+        series: Union[str, List[str]],  # ids of series_catalogue()
+        issue_time: str = "11:45",  # "HH:MM" in the market zone
+        timezone: Optional[str] = None,  # None = DataPipeline.timezone
+        freq: str = "1h",
+        prefix: str = "fuel",
+        age: bool = True,  # also {prefix}_{series}_age
+        max_age: Union[None, int, Dict[str, int]] = None,  # None = each series' default
+        release: Optional[Dict[str, Dict[str, Any]]] = None,  # per-series override of the release model
+    ): ...
+    def output_columns(self) -> List[str]: ...
+    def fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...  # [start, end), as known at issue_time on D
+
+def series_catalogue() -> pd.DataFrame: ...  # from epftoolbox2.data.sources.fuel
+
 class ForecastSource(DataSource):
     def __init__(self, path: Any, model: str, column: str,
                  horizon: int = 1,  # the upstream horizon read: days from issue day to target day
@@ -759,6 +776,26 @@ class DSTNormalizeTransformer(Transformer):
 
 class DailyProfileTransformer(Transformer):
     def __init__(self, columns: Union[str, List[str]], freq: str = "1h"): ...  # {column}_h00 .. _h23
+    def transform(self, df: pd.DataFrame) -> pd.DataFrame: ...
+
+class FuelCostTransformer(Transformer):
+    def __init__(
+        self,
+        gas: Optional[str] = None,  # gas price column
+        gas_unit: str = "EUR/MWh",  # "EUR/MWh" | "USD/MMBtu"
+        coal: Optional[str] = None,  # coal price column
+        coal_unit: str = "USD/t",  # "USD/t" | "EUR/t"
+        carbon: Optional[str] = None,  # EUR/tCO2 column
+        usd_rate: Optional[str] = None,  # US dollars per euro; required for a USD price
+        gas_efficiency: float = 0.50,
+        coal_efficiency: float = 0.38,
+        gas_emission_factor: float = 0.202,  # tCO2 per MWh of heat
+        coal_emission_factor: float = 0.341,
+        coal_energy: float = 6.978,  # MWh of heat per tonne
+        prefix: str = "fuel",
+    ): ...
+    def derived_columns(self) -> Dict[str, List[str]]: ...  # output column -> its input columns
+    def output_columns(self) -> List[str]: ...
     def transform(self, df: pd.DataFrame) -> pd.DataFrame: ...
 
 class DailyStatsTransformer(Transformer):

@@ -2,7 +2,8 @@
 
 `BaseModel._check_inputs` calls `check` once per model, after its own checks. It reads the information set's chained columns
 (`InformationSet.chained_inputs`, which `with_source_rules` registers) and the predictors of the model that are built from one,
-through their shifts, profiles and day aggregates (`InformationSet.chained_of`):
+through their shifts, profiles, day aggregates and the row-wise outputs a transformer computes from it (`derived_columns()`:
+`InformationSet.chained_of`):
 
 - **Coverage.** The rows the fits read (`TrainingRows`: each planned issue day's span, or with `refit` its anchor's, per horizon
   and window member, from the frame's first date; of the periods whose lists hold the predictor at that horizon, every period
@@ -61,6 +62,7 @@ class ChainedCheck:
 @dataclass
 class _Use:
     chained: ChainedInput
+    reads: str  # the name that reads the chained column: the predictor's, or for a row-wise output of it its input's
     cells: Set[Tuple[int, int]] = field(default_factory=set)  # (period, horizon)
 
     @property
@@ -91,14 +93,15 @@ def check(
         return ChainedCheck()
     information_set.refuse_rules_on_chained_columns()  # a rule added after `with_source_rules` would be ignored
     uses: Dict[str, _Use] = {}
-    resolved: Dict[str, Optional[ChainedInput]] = {}  # each name once, however many lists hold it
+    # Each name once, however many lists hold it: its upstream and the name that reads the upstream's column.
+    resolved: Dict[str, Tuple[Optional[ChainedInput], str]] = {}
     for (period, hz), names in lists.items():
         for name in names:
             if name not in resolved:
-                resolved[name] = information_set.chained_of(name)
-            chained = resolved[name]
+                resolved[name] = information_set._chained_read(name)
+            chained, reads = resolved[name]
             if chained is not None:
-                uses.setdefault(name, _Use(chained)).cells.add((int(period), int(hz)))
+                uses.setdefault(name, _Use(chained, reads)).cells.add((int(period), int(hz)))
     if not uses:
         return ChainedCheck()
 
@@ -149,7 +152,11 @@ def coverage(
     there, every period with `periods` None) hold no value of `name`, less those that can't hold one whatever the upstream does
     (`_off_the_clock`): {"read", "uncovered", "let_off", "first", "last", "run_from", "run_to"} (dates ISO, None with nothing
     uncovered). `let_off` counts the rows without a value that were left out so; `run_from` and `run_to` are the upstream issue
-    days whose forecasts the first and last uncovered rows read."""
+    days whose forecasts the first and last uncovered rows read. A row-wise output of the chained column (`use.reads` names its
+    input) is counted by its input where the frame holds it, as another input's gap is no hole of the upstream."""
+    if use.reads in data.columns:
+        name = use.reads
+    values = data[name].to_numpy(dtype=np.float64) if name in data.columns else np.full(len(data.index), np.nan)
     on = np.zeros(len(dates), dtype=bool)
     for hz in use.horizons:
         at = np.isin(dates, read_dates(rows, issue_days, [hz]))
@@ -158,16 +165,15 @@ def coverage(
         if kept is not None and hz in kept:
             at &= kept[hz]  # rows the model drops at this horizon whatever the upstream holds
         on |= at
-    values = data[name].to_numpy(dtype=np.float64) if name in data.columns else np.full(len(data.index), np.nan)
     hole = on & np.isnan(values)
-    off = _off_the_clock(data.index[hole], name, use.chained)
+    off = _off_the_clock(data.index[hole], use.reads, use.chained)
     hole[hole] = ~off
     uncovered = np.flatnonzero(hole)
     out: Dict[str, Any] = {"read": int(on.sum()), "uncovered": int(len(uncovered)), "let_off": int(off.sum())}
     out.update(first=None, last=None, run_from=None, run_to=None)
     if len(uncovered):
         first, last = int(dates[uncovered].min()), int(dates[uncovered].max())
-        back = day_shift(name, use.chained.column) - use.chained.horizon
+        back = day_shift(use.reads, use.chained.column) - use.chained.horizon
         out["first"] = datetime.date.fromordinal(first).isoformat()
         out["last"] = datetime.date.fromordinal(last).isoformat()
         out["run_from"] = datetime.date.fromordinal(first + back).isoformat()

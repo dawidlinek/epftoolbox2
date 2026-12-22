@@ -989,3 +989,72 @@ def test_a_model_reading_an_hour_mean_of_a_chained_column_runs_at_raise(df, shar
     found = entry["coverage"]["load_fc_hour_mean_d-1"]
     # 03-27 02:00 reads the hour the switch skips on 03-26, 03-28 02:00 the hour no forecast is planned for on 03-27.
     assert found["uncovered"] == 0 and found["let_off"] == 2
+
+
+# -- a transformer's row-wise output of a chained column ----------------------------------------------------------------------
+
+
+def _with_cost(data, column="load_fc", **inputs):
+    """`data` with `FuelCostTransformer`'s gas cost of `column`, lagged by local days, and the transformer."""
+    from epftoolbox2.data.transformers import FuelCostTransformer
+
+    transformer = FuelCostTransformer(gas=column, **inputs)
+    out = transformer.transform(data)
+    names = transformer.output_columns()
+    return LagTransformer(names, [-1, 1], "day").transform(out), transformer
+
+
+def test_a_row_wise_output_of_a_chained_column_has_its_upstream(shared, tmp_path):
+    """`fuel_gas_fuel_cost_d+1` of `load_fc` is known at the upstream's issue time, its rule can't be replaced, and its coverage
+    is the chained column's: the same counts, days to run and row let off at the switch."""
+    source = shared["mid"]
+    data, transformer = _with_cost(shared["mid_data"])
+    parts = [source, transformer]
+    info = INFO.with_source_rules(parts)
+    name = "fuel_gas_fuel_cost_d+1"
+    assert info.resolve(name).rule == source.availability()
+    assert info.chained_of(name).column == "load_fc" and info.chained_of("fuel_gas_fuel_cost_h05_d-1") is not None
+    early = Availability.published("08:00", 1, timezone=ZONE)
+    with pytest.raises(InformationSetError, match="nothing replaces it"):
+        InformationSet("11:45", ZONE, rules={**RULES, "fuel_gas_fuel_cost": early}).with_source_rules(parts)
+    patterned = InformationSet("11:45", ZONE, rules={**RULES, "fuel_*": early}).with_source_rules(parts)
+    assert patterned.resolve(name).rule == source.availability()
+
+    found = {}
+    for read in ("load_fc_d+1", name):
+        pipeline = downstream(PREDICTORS + [read], info, availability="warn")
+        with pytest.warns(UserWarning, match="covers the issue days 2023-03-05 to 2023-03-19"):
+            pipeline.run(data, *TEST, horizon=1, save_dir=str(tmp_path / read))
+        manifest = json.loads((tmp_path / read / "price_m.manifest.json").read_text())
+        found[read] = manifest["chained_inputs"]["load_fc"]["coverage"][read]
+    assert found[name] == found["load_fc_d+1"] and found[name]["let_off"] == 1
+
+
+def test_another_input_s_gap_is_no_hole_of_the_upstream(shared):
+    source = shared["up"]
+    data = shared["up_data"].assign(eua=70.0)
+    data.loc["2023-03-20":"2023-03-22", "eua"] = np.nan
+    data, transformer = _with_cost(data, carbon="eua")
+    rules = {**RULES, "eua": source.availability()}
+    info = InformationSet("11:45", ZONE, rules=rules).with_source_rules([source, transformer])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        report = downstream(PREDICTORS + ["fuel_gas_cost_d+1"], info).run(data, *TEST, horizon=1)
+    assert report.forecast_counts()["produced"].iloc[0] == 240
+
+
+def test_a_late_upstream_taints_a_row_wise_output_of_its_column(df, tmp_path):
+    run_upstream(df, tmp_path / "up", predictors=[*UPSTREAM, "wind"], rules=LATE_WIND)
+    source = ForecastSource(str(tmp_path / "up"), model="load_up", column="load_fc")
+    data, transformer = _with_cost(chained(df, source))
+    info = INFO.with_source_rules([source, transformer])
+    with pytest.raises(InformationSetError, match="fuel_gas_fuel_cost_d\\+1 is a forecast of load_up"):
+        downstream(PREDICTORS + ["fuel_gas_fuel_cost_d+1"], info).run(data, *TEST, horizon=1)
+
+
+def test_a_row_wise_output_of_two_upstreams_is_refused(shared):
+    from epftoolbox2.data.transformers import FuelCostTransformer
+
+    other = ForecastSource(str(shared["root"] / "mid"), model="load_up", column="other_fc")
+    with pytest.raises(InformationSetError, match="'fuel_gas_cost' is computed from"):
+        INFO.with_source_rules([shared["up"], other, FuelCostTransformer(gas="load_fc", carbon="other_fc")])
