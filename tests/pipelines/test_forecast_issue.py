@@ -642,6 +642,63 @@ def test_an_issue_row_with_a_missing_input_is_a_skip_and_never_reaches_a_model(t
     assert result.status == "skipped" and result.delivered == "naive" and result.missing == 2
 
 
+def refused_row():
+    """`DATA` with one issue row's load finite but infinite once scaled: scikit-learn's `predict` raises ValueError on it."""
+    data = DATA.copy()
+    data["load_d+1"] *= 1e-3
+    row = data.index[data.index.normalize() == pd.Timestamp(ISSUE, tz="Europe/Warsaw")][5]
+    clean = data.copy()
+    data.loc[row, "load_d+1"] = 1.7e308
+    return data, clean
+
+
+def refused_pipeline(refit=None, engine="off"):
+    ladder = FallbackEnsemble(["a", "b"], name="fb")
+    return pipeline(ols(refit=refit), ols("b", ["wind_d+{horizon}"], 14), ensembles=[ladder], engine=engine)
+
+
+@pytest.mark.parametrize("engine", ["off", "on"])
+def test_a_row_the_model_refuses_to_predict_is_the_backtest_s_fit_error(engine, tmp_path):
+    """A ValueError of the model's own predict is one key's `fit_error` skip in a backtest, with its text as `detail`; live it
+    stopped the whole call. The records are the backtest's, the skip's included, and the ladder moves on."""
+    data, _ = refused_row()
+    folder = backtest(lambda: refused_pipeline(engine=engine), tmp_path, days=[ISSUE], data=data)
+    live = tmp_path / "live"
+    result = refused_pipeline(engine=engine).forecast(data, ISSUE, live, horizon=2)
+    refused = [r for r in result.records["a"] if r["status"] != "ok"]
+    assert [(r["hour"], r["horizon"], r["status"]) for r in refused] == [(5, 1, "fit_error")]
+    assert "infinity" in refused[0]["detail"]
+    for name in ("a", "b", "fb"):
+        expected = keyed(lines(folder / f"{name}.jsonl"), ISSUE)
+        assert keyed(result.records[name]) == expected == keyed(lines(live / f"{name}.jsonl")), name
+    assert (result.status, result.missing, result.rungs) == ("fallback", 0, {"2023-03-08": 1, "2023-03-09": 0})
+
+
+@pytest.mark.parametrize("engine", ["off", "on"])
+@pytest.mark.parametrize("stored", [True, False], ids=["stored", "inline"])
+def test_a_refit_model_s_fit_that_refuses_a_row_loses_that_key_alone(stored, engine, tmp_path):
+    """The same from a refit model's stored or inline fit. Its backtest has no record to compare the key with (a refit block's
+    predict isn't caught, so the run raises), so the skip has the status and detail of the `refit=None` backtest's, and every
+    other record is that of a backtest over the frame without the refused value."""
+    data, clean = refused_row()
+    live = tmp_path / "live"
+    if stored:
+        refused_pipeline("7D", engine).refit(data, live, issue=ISSUE, horizon=2)
+    result = refused_pipeline("7D", engine).forecast(data, ISSUE, live, horizon=2, fit_missing="fit")
+    assert {entry["source"] for entry in result.models["a"]["fits"].values()} == {"stored" if stored else "inline"}
+    got = {(r["run_date"], r["hour"], r["horizon"]): r for r in result.records["a"]}
+    refused = got[(ISSUE, 5, 1)]
+    folder = backtest(lambda: refused_pipeline(engine=engine), tmp_path, days=[ISSUE], data=data)
+    (daily,) = [r for r in lines(folder / "a.jsonl") if r["status"] != "ok"]
+    assert (refused["status"], refused["detail"]) == (daily["status"], daily["detail"]) and daily[
+        "status"
+    ] == "fit_error"
+    whole = backtest(lambda: refused_pipeline("7D", engine), tmp_path / "clean", days=[ISSUE], data=clean)
+    expected, records = keyed(lines(whole / "a.jsonl"), ISSUE), keyed(result.records["a"])
+    assert set(records) == set(expected)
+    assert [key for key in expected if records[key] != expected[key]] == [(ISSUE, 5, 1)]
+
+
 def test_checks_turn_a_failing_member_day_into_check_failed_and_the_ladder_moves_on(tmp_path):
     # A naive forecast of a weekday's `is_weekend` is one value all day: `not_constant` fails each of its days, so the ladder
     # serves them from the OLS model, and the checks run before the ensembles.

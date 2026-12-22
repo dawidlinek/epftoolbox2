@@ -411,18 +411,23 @@ class UnitFit:
         extra = self.meta.get("extra")
         return Training(None, int(self.meta["newest"]), list(predictors), col_idx, None, None, None, None, None, extra)
 
-    def forecasts(self, model: Any, rows: np.ndarray, flat: bool = True) -> Union[str, List[Tuple[float, list]]]:
+    def forecasts(
+        self, model: Any, rows: np.ndarray, flat: bool = True
+    ) -> Union[str, List[Union[str, Tuple[float, list]]]]:
         """(prediction in target units, coefficients) of each raw issue row of `rows` (k, columns), as the backtest makes it: the
         engine's where it has a fit and the row isn't too far out for it (`EngineUnitFit.forecast`), the model path's for the
         others, every row through the scaler at once (`transform`, value by value) and `_predict_fitted` one row at a time, then
         the inverse. The stored `fit_error` where a row needs the model path and its fit failed, as `_fit_unit` gives it to every
-        forecast of the call. `flat=False` keeps `_predict_fitted`'s coefficients as they are, as `_fit_member` does."""
-        from ._worker import flat_coefficients
+        forecast of the call. A row `_predict_fitted` raises ValueError on is its own `fit_error` reason in the list, as
+        `_fit_member` gives a forecast whose `_fit_predict` raised one: a live call loses that key, not the issue. (`_fit_unit`
+        doesn't catch it: the run of a model with `refit` raises.) `flat=False` keeps `_predict_fitted`'s coefficients as they
+        are, as `_fit_member` does."""
+        from ._worker import SKIP_FIT_ERROR, flat_coefficients
 
         rows = np.ascontiguousarray(
             rows, dtype=np.float64
         )  # as `_fit_unit`'s: a strided row takes another product kernel
-        out: List[Optional[Tuple[float, list]]] = [None] * rows.shape[0]
+        out: List[Union[None, str, Tuple[float, list]]] = [None] * rows.shape[0]
         if self.engine is not None:
             out = [self.engine.forecast(model, rows[row : row + 1]) for row in range(rows.shape[0])]
         if all(row is not None for row in out):
@@ -432,7 +437,11 @@ class UnitFit:
         scaled = self.scaler.transform(rows)
         for row in range(rows.shape[0]):
             if out[row] is None:
-                prediction, coefs = model._predict_fitted(self.fitted, scaled[row : row + 1])
+                try:
+                    prediction, coefs = model._predict_fitted(self.fitted, scaled[row : row + 1])
+                except ValueError as exc:
+                    out[row] = f"{SKIP_FIT_ERROR}: {exc}"
+                    continue
                 coefs = flat_coefficients(coefs, model, "_predict_fitted") if flat else coefs
                 out[row] = (self.scaler.inverse(float(prediction)), coefs)
         return out
