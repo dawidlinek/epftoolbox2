@@ -34,7 +34,6 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
-
 from rich.progress import Progress
 
 from .._progress import run_progress
