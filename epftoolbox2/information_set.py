@@ -995,7 +995,7 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
             # A31 week-ahead daily values are stamped at the market's own local midnight (EntsoeSource's
             # bound zone, see `_daily_zone`), not necessarily this area's own when it is a neighbour combined into
             # another market's pipeline. The week is read in that zone, which holds on a frame in any zone (the
-            # built-in rule reads the data's); the publication instant stays 10:00 Brussels, 2 h before the gate.
+            # built-in rule reads the later of the data's and Brussels'); the publication instant stays 10:00 Brussels, 2 h before the gate.
             rule = Availability.weekly(
                 "friday",
                 "10:00",

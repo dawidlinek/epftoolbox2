@@ -71,7 +71,7 @@ Notes for changes that need something from you. The full list of changes of a re
   - **Where the built-in rule isn't exact.** West of Brussels it keeps the Brussels week where the last hour of a Sunday is Monday
     in Brussels: that hour, and a daily row of a Sunday (read at its last hour), is taken as published a week late, so on Fridays at
     noon D+9 is `not_published` in Lisbon or Dublin. East of Brussels on a frame in another zone than the market's, issued on such a
-    clock (Helsinki's hours on a frame left in UTC and issued in UTC), the first hour of a Monday can still be read a week early, as
+    clock (Helsinki's hours on a frame left in UTC and issued in UTC or on Brussels time), the first hour of a Monday can still be read a week early, as
     the Brussels week always read it. The exact week needs the source's rule (`with_source_rules`, which `Workflow` applies), or a
     rule of yours with `week_zone="data"` and the frame and the issue time in the market's zone: on Fridays at noon the TSO then has
     D+9 in Lisbon and Dublin too, all 728 forecasts of a statistic in the [week-ahead study](/epftoolbox2/model-pipeline/week-ahead/).
