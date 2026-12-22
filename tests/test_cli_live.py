@@ -764,5 +764,44 @@ def test_snapshot_exits_with_the_record_s_code(tmp_path, monkeypatch, code):
     assert cli.main(["snapshot", "data.yaml", "--archive", str(tmp_path / "archive")]) == code
 
 
+def test_snapshot_bounds_the_recording_by_the_budget_flags(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    asked = []
+    monkeypatch.setattr(
+        "epftoolbox2.data.archive.record_snapshot",
+        lambda *args, **kwargs: asked.append(kwargs) or SimpleNamespace(exit_code=0, summary=lambda: "a line"),
+    )
+    argv = ["snapshot", "data.yaml", "--archive", str(tmp_path / "archive")]
+    assert cli.main(argv) == 0
+    assert cli.main([*argv, "--budget", "10min", "--deadline", "11:55", "--timeout", "30", "--retries", "2"]) == 0
+    days = {"days_back": 3, "days_ahead": 2}
+    assert asked == [
+        {**days, "budget": None, "deadline": None, "timeout": None, "retries": None},
+        {**days, "budget": 600.0, "deadline": "11:55", "timeout": 30.0, "retries": 2},
+    ]
+    for wrong in (["--budget", "soon"], ["--timeout", "5 days"], ["--retries", "1.5"]):
+        with pytest.raises(SystemExit) as stop:
+            cli.main([*argv, *wrong])
+        assert stop.value.code == 2
+    assert len(asked) == 2
+
+
+def test_a_source_that_doesnt_fit_the_snapshot_s_budget_is_a_line_and_exit_1(tmp_path, monkeypatch, capsys):
+    from epftoolbox2.data.archive import SnapshotArchive
+    from epftoolbox2.data.sources import CalendarSource, PseSource
+    from epftoolbox2.pipelines import DataPipeline
+
+    monkeypatch.setattr("requests.Session.get", lambda *args, **kwargs: pytest.fail("a request was sent"))
+    sources = [PseSource(["kse-load"]), CalendarSource("PL")]
+    DataPipeline(sources=sources, timezone="Europe/Warsaw").save(tmp_path / "data.yaml")
+    argv = ["snapshot", str(tmp_path / "data.yaml"), "--archive", str(tmp_path / "archive"), "--budget", "0"]
+    assert cli.main(argv, clock=FakeClock(BEFORE_DEADLINE)) == 1
+    assert list(SnapshotArchive(tmp_path / "archive").catalog()["status"]) == ["skipped", "ok"]
+    assert "skipped (SourceTimeout" in " ".join(capsys.readouterr().out.split())
+    assert cli.main([*argv[:-1], "60", "--deadline", "noon"], clock=FakeClock(BEFORE_DEADLINE)) == 1
+    assert len(SnapshotArchive(tmp_path / "archive").catalog()) == 2
+
+
 def test_snapshot_exits_1_when_the_pipeline_file_is_missing(tmp_path):
     assert cli.main(["snapshot", str(tmp_path / "none.yaml"), "--archive", str(tmp_path / "archive")]) == 1
