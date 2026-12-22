@@ -887,12 +887,31 @@ def non_finite_outcome(record: Dict) -> Optional[str]:
     return None if is_finite_prediction(prediction) else f"{SKIP_NON_FINITE_FORECAST}: prediction {prediction}"
 
 
+# How many blocks (`non_finite_kept`) the current thread or task is in: a run there keeps the forecasts that are no finite
+# number as records. A depth per context, as `base._QUIET_SHORTFALL`.
+_NON_FINITE_KEPT: contextvars.ContextVar[int] = contextvars.ContextVar("epftoolbox2_non_finite_kept", default=0)
+
+
+@contextlib.contextmanager
+def non_finite_kept():
+    """Runs inside keep a forecast that is NaN or infinite as a record instead of a skip. For `verify`'s runs in memory alone,
+    which ask whether a forecast moved: noise that pushes one to infinity moved it, and noise that does it to every forecast of
+    a day must not make the run raise for having none."""
+    _NON_FINITE_KEPT.set(_NON_FINITE_KEPT.get() + 1)
+    try:
+        yield
+    finally:
+        _NON_FINITE_KEPT.set(_NON_FINITE_KEPT.get() - 1)
+
+
 def non_finite_tasks(
     records: List[Dict], first_day: datetime.date
 ) -> Tuple[List[Dict], List[Tuple[Tuple[int, int, int], str]]]:
     """`records` split into the forecasts and, for those whose prediction is no finite number, their tasks `(period, horizon,
     day)` (the day counted from `first_day`, the run's first) with their skip outcome (`non_finite_outcome`): such a record is
-    no forecast, and is counted and written as a skip record in its place."""
+    no forecast, and is counted and written as a skip record in its place. Within `non_finite_kept` all are forecasts."""
+    if _NON_FINITE_KEPT.get() > 0:
+        return records, []
     kept, skipped = [], []
     for record in records:
         outcome = non_finite_outcome(record)

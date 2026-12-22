@@ -54,6 +54,7 @@ from ._worker import (
     forecast_record,
     issue_row,
     member_rows,
+    non_finite_kept,
     task_mask,
     task_place,
     unit_rows,
@@ -727,7 +728,8 @@ def _day_forecasts(
         )
         for zone, frame in frames.items()
     }
-    refs = run_pooled(pooled, runs)
+    with non_finite_kept():  # as `_issue_day_forecasts`: an overflow under the noise is a move
+        refs = run_pooled(pooled, runs)
     return {
         zone: {(r["hour"], r["horizon"]): r["prediction"] for r in ref._results if r["run_date"] == run_day}
         for zone, ref in refs.items()
@@ -760,14 +762,7 @@ def verify_pooled(
     is on rows no fit reads, and each zone's issue row is scaled and forecast on its own. `columns[zone]` are the columns probed
     there. A day costs 2 + (number of zones) pooled runs of one day.
     """
-    from ..information_set import (
-        ControlResult,
-        ProbeResult,
-        _compare_forecasts,
-        _control_moves,
-        perturb_recent,
-        perturb_unknown,
-    )
+    from ..information_set import ControlResult, ProbeResult, _compare_forecasts, perturb_recent, perturb_unknown
     from ..verification import IssueDayCheck
 
     zones = list(frames)
@@ -811,7 +806,7 @@ def verify_pooled(
                 frames[zone], run_day, infos[zone], freq, names, day_seed
             )
             other = _day_forecasts(pooled, {**frames, zone: recent}, run_day, target, freq, horizons)
-            changed, largest_move = _control_moves(original[zone], other[zone], atol)
+            changed, largest_move, _ = _compare_forecasts(original[zone], other[zone], atol)
             controls[zone] = ControlResult(
                 run_day=run_day,
                 forecasts=len(original[zone]),

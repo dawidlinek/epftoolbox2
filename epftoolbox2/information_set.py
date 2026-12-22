@@ -2915,6 +2915,7 @@ def _issue_day_forecasts(
             run_plan = planned(first_day, last_day)
     extra = {} if run_plan is None else {"plan": run_plan}
     from .models._history import reads_history  # models import this module
+    from .models._worker import non_finite_kept
 
     # A sequence model cuts its series by the rules (`models._history`), whatever its newest target, as such a model's training
     # cut does.
@@ -2929,7 +2930,9 @@ def _issue_day_forecasts(
         extra["cut_rules"] = information_set
     read = {} if plan is None else plan.read_cells()  # the run lets go of them
     late = [] if plan is None else plan.late_reads()
-    ref = m.run(frame, test_start=first_day, test_end=last_day, target=target, freq=freq, **horizon, **extra)
+    # The noise can push a forecast mapped back (`sinh` of a VST target) to infinity: that is a move, not a missing forecast.
+    with non_finite_kept():
+        ref = m.run(frame, test_start=first_day, test_end=last_day, target=target, freq=freq, **horizon, **extra)
     issued = [r for r in ref._results if r["run_date"] == run_day]
     if zeros is not None:  # the forecasts of 0 a `zero_when` made without a fit (`models._row_target`)
         zeros.update((r["hour"], r["horizon"]) for r in issued if r.get("detail") == "zero_when")
@@ -2990,17 +2993,6 @@ def _compare_forecasts(
     diffs = {k: abs(original[k] - other[k]) for k in original.keys() & other.keys()}
     changed = sorted(k for k, d in diffs.items() if not d <= atol)
     return changed, max(diffs.values(), default=0.0), sorted(original.keys() ^ other.keys())
-
-
-def _control_moves(
-    original: Dict[Tuple[int, int], float], other: Dict[Tuple[int, int], float], atol: float
-) -> Tuple[List[Tuple[int, int]], float]:
-    """`_compare_forecasts` for a positive control: the forecasts that moved, and the largest move of those in both runs. A
-    forecast made in one run alone moved too: the perturbation decided whether it exists, which the probe reports as a change
-    (`ProbeResult.missing`). The control's noise can overflow a forecast mapped back (`sinh` of a VST target), and a forecast
-    that isn't finite is a `non_finite_forecast` skip, no record."""
-    changed, largest, only_one = _compare_forecasts(original, other, atol)
-    return sorted({*changed, *only_one}), largest
 
 
 @dataclass
@@ -3122,7 +3114,7 @@ def positive_control(
     zeros_after: set = set()
     original, *_ = _issue_day_forecasts(model, base, *common, zeros=zeros_before)
     other, *_ = _issue_day_forecasts(model, perturbed, *common, zeros=zeros_after)
-    moved, max_abs_change = _control_moves(original, other, atol)
+    moved, max_abs_change, _ = _compare_forecasts(original, other, atol)
     exempt = (zeros_before & zeros_after) - set(moved)
     return ControlResult(
         run_day=run_day,
@@ -3175,7 +3167,7 @@ def _history_control(
         if not found.get(name):
             continue  # nothing fresh to perturb: no evidence either way
         other, *_ = _issue_day_forecasts(model, perturbed, *common)
-        changed, change = _control_moves(original, other, atol)
+        changed, change, _ = _compare_forecasts(original, other, atol)
         moved.update(changed)
         both &= set(other)
         largest = max(largest, change)

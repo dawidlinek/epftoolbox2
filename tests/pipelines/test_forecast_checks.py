@@ -137,11 +137,15 @@ def wall_periods(day, freq):
     return set((stamps.hour * per_hour + stamps.minute // 15 * (per_hour > 1)).tolist())
 
 
+FORECAST = ("ok", "non_finite_forecast")  # what a fit gave, a finite number or not: what the checks see
+
+
 def failing_days(unchecked, freq, settings):
-    """The oracle: (run_date, horizon) -> the checks it fails, from the forecasts a run without checks wrote."""
+    """The oracle: (run_date, horizon) -> the checks it fails, from the forecasts a run without checks wrote, one that is no
+    finite number being a skip record there."""
     days = {}
     for (hour, horizon, run_date), record in unchecked.items():
-        if record.get("status", "ok") == "ok":
+        if record.get("status", "ok") in FORECAST:
             days.setdefault((run_date, horizon), {})[hour] = record["prediction"]
     out = {}
     for (run_date, horizon), values in days.items():
@@ -206,18 +210,19 @@ def test_each_check_turns_exactly_the_failing_member_days(tmp_path, name, settin
         assert set(after) == set(before)
         failing = failing_days(before, freq, settings)
         failed_somewhere.update(check for found in failing.values() for check in found)
-        turned = 0
+        turned = not_finite = 0
         for key, record in before.items():
             hour, horizon, run_date = key
-            if record["status"] == "ok" and (run_date, horizon) in failing:
+            if record["status"] in FORECAST and (run_date, horizon) in failing:
                 got = after[key]
                 assert got["status"] == CHECK_FAILED and got["prediction"] is None, key
                 assert [part.split(":")[0] for part in got["detail"].split("; ")] == failing[(run_date, horizon)]
                 assert got["actual"] == record["actual"] and got["revision"] == 1
                 turned += 1
+                not_finite += record["status"] == "non_finite_forecast"
             else:
                 assert after[key] == record, key  # what passed, and every other skip, as the unchecked run wrote it
-        assert counts.loc[model, "produced"] == plain_counts.loc[model, "produced"] - turned
+        assert counts.loc[model, "produced"] == plain_counts.loc[model, "produced"] - (turned - not_finite)
         assert counts.loc[model].get(CHECK_FAILED, 0) == turned
         skipped = json.loads(manifest_path(tmp_path / "checked" / f"{model}.jsonl").read_text()).get("skipped", {})
         assert skipped.get("test", {}).get(CHECK_FAILED, 0) == turned
