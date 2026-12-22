@@ -70,8 +70,16 @@ def threads_started_by_each_library():
     return started
 
 
+@pytest.fixture(scope="module", autouse=True)
+def libraries_with_a_pool():
+    """Every library at two threads or more, as a user's process has it: `tests/conftest.py` starts a pytest-xdist worker at one,
+    where a fork has no pool to start again and these tests would have nothing to catch."""
+    with threadpool_limits(limits=max(2, min(4, os.cpu_count() or 2))):
+        yield
+
+
 @pytest.fixture(scope="module")
-def helpers_start():
+def helpers_start(libraries_with_a_pool):
     started = in_process(threads_started_by_each_library)
     if not any(n for _, _, n in started):
         names = "; ".join(name for name, _, _ in started) or "no native library"
@@ -167,12 +175,12 @@ def test_spawned_workers_load_openblas_at_one_thread_under_the_hold(monkeypatch)
     """Where pools spawn their workers (Windows), the hold sets the thread variables, which a worker's OpenBLAS reads when it
     loads. Checked with a spawned process standing in for one, the hold told the pools spawn: it has every thread an unheld
     one has (an allocator's background thread, say) but OpenBLAS's helpers, one fewer than each library's count there."""
+    for name in _worker.NATIVE_THREAD_ENV_VARS:  # set in a pytest-xdist worker (`tests/conftest.py`)
+        monkeypatch.delenv(name, raising=False)
     unheld, unheld_libs = in_process(threads_and_counts_after_import, method="spawn")
     helpers = sum(n - 1 for api, layer, n in unheld_libs if api == "openblas" and layer not in ("openmp", "disabled"))
     if not helpers:
-        pytest.skip(
-            f"a spawned process's OpenBLAS starts no threads here (one CPU, or a thread variable set): {unheld_libs}"
-        )
+        pytest.skip(f"a spawned process's OpenBLAS starts no threads here (one CPU?): {unheld_libs}")
     monkeypatch.setattr(_worker, "_POOLS_SPAWN", True)
     environment = {name: os.environ.get(name) for name in _worker.NATIVE_THREAD_ENV_VARS}
     with _worker.pool_native_threads():
