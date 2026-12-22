@@ -37,6 +37,7 @@ import contextlib
 import copy
 import random
 import sys
+import warnings
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -57,7 +58,9 @@ from .information_set import (
     co_batch_items,
     frame_cut,
     is_revised,
+    known_in_advance,
     leakage_probe,
+    over_time,
     positive_control,
     vintage_of,
 )
@@ -66,6 +69,7 @@ from ._progress import one_bar, step
 from .models._cards import preflight
 from .models._engine import ENGINE_OFF, EngineAlone, check_engine
 from .models._fits import ServedAlone
+from .models._history import reads_history
 from .models._contract import wall_clock
 from .models._row_target import zero_columns
 from .results.availability import LATE
@@ -201,7 +205,7 @@ class IssueDayCheck:
     not_sampled: List[str] = field(default_factory=list)  # inputs of a predictor function on no sampled issue day
     late_in_period: List[str] = field(
         default_factory=list
-    )  # what a predictor function uses late in the whole test period
+    )  # what a predictor function, or a list with a rule that changes over time, uses late in the whole test period
     horizons: Optional[Tuple[int, ...]] = None  # the horizons verified; None is every one from 1 to `horizon`
     # Columns of a revised class (with it) a predictor function reads on a training day of a `train_on="matching"` list.
     revised_reads: Dict[str, str] = field(default_factory=dict)
@@ -385,9 +389,9 @@ class VerifyReport:
             found.append(
                 (
                     LEAK,
-                    f"{model}: leak: over the whole test period its predictor function uses {late} though its rule puts "
-                    "them after the issue time, on sampled issue days or not. No perturbation was needed to see it: the "
-                    "plan says so. report.availability() of a run lists where.",
+                    f"{model}: leak: over the whole test period it uses {late} on issue days whose issue time comes before the "
+                    "rule says they are known, sampled days or not. No perturbation was needed to see it: the rules say so. "
+                    "report.availability() of a run lists where.",
                 )
             )
         found += [(INCONCLUSIVE, f"{model}: inconclusive: {line}") for line in _blind_spots(checks)]
@@ -644,6 +648,12 @@ def verify_model(
         late_in_period = sorted(
             {row["predictor"] for row in whole.listing(target) if row["status"] == LATE and row["role"] != ROLE_TARGET}
         )
+    elif test_period is not None:
+        step = _STEP_MINUTES[freq]
+        if any(over_time(information_set._resolve_for(name, step).rule) for name in used):
+            late_in_period = _late_in_period(
+                make_model(), built, target, horizon, horizons, freq, information_set, test_period, weekdays
+            )
 
     not_from_frame = []
     columns = None
@@ -651,7 +661,11 @@ def verify_model(
         data = built = _booleans_as_numbers(data, [target, *used])
         columns = _probe_columns(data, information_set, target, used)
     else:
-        not_from_frame = _inputs_not_from_frame(data, built, features, used, information_set, seed)
+        # A tabular model's rows end at the issue day; one that reads history also reads known-ahead values up to the target day.
+        last_row_day = horizon if reads_history(checked) else 0
+        not_from_frame = _inputs_not_from_frame(
+            data, built, features, used, information_set, seed, run_days, freq, last_row_day
+        )
 
     # A forecast of D+1 may read today's published price, so a model can list its target as an input. What it reads as an
     # input is then up to the target's rule, and only what it trains on is up to the boundary (training targets end at
@@ -777,6 +791,34 @@ def verify_model(
     return checks
 
 
+def _late_in_period(model, frame, target, horizon, horizons, freq, information_set, test_period, weekdays) -> List[str]:
+    """What a model with a fixed list reads late on any issue day of `test_period`, as a run at "warn" lists it. Under rules that
+    don't change over time each issue day reads as any other, so the sampled days say it; under one that does (a one-off
+    holiday, a publication that moved) only the whole period does."""
+    start, end = resolve_date(test_period[0]), resolve_date(test_period[1])
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model._check_inputs(
+                frame,
+                target,
+                horizon,
+                freq,
+                information_set,
+                start,
+                end,
+                availability="warn",
+                horizons=horizons,
+                weekdays=weekdays,
+            )
+    except (
+        ValueError
+    ):  # a run over the whole period is refused before any fit (data that start too late, say), so reads nothing
+        return []
+    rows = model._availability_listing
+    return sorted({row["predictor"] for row in rows if row["status"] == LATE and row["role"] != ROLE_TARGET})
+
+
 def _revised_training_reads(plan: Any, information_set: InformationSet, freq: str) -> Dict[str, str]:
     """Column -> class, for each column of a revised class (`information_set.REVISED_VINTAGES`) a plan's function read through
     `ctx` on a training day of a `train_on="matching"` list (`PredictorPlan._training_cells`): with `value`, or with `published`
@@ -818,8 +860,12 @@ def _inputs_not_from_frame(
     used: Sequence[str],
     information_set: InformationSet,
     seed: int,
+    run_days: Sequence[str],
+    freq: str,
+    last_row_day: int,
 ) -> List[str]:
-    """The inputs that stay the same when every raw value changes, other than those with a static rule.
+    """The inputs that stay the same when every raw value changes, other than those known in advance on every one of
+    `run_days` (`information_set.known_in_advance`: a static rule, or a calendar's holidays with no unannounced one-off in reach).
 
     The control moving says a `rebuild` reads its argument for some input, not for every one, and an input it takes from
     elsewhere is out of the probe's reach, whatever it holds.
@@ -830,12 +876,12 @@ def _inputs_not_from_frame(
         if pd.api.types.is_numeric_dtype(noise[name]) and not pd.api.types.is_bool_dtype(noise[name]):
             noise[name] = 1e6 + rng.normal(0.0, 1e4, len(noise))
     rebuilt = features(noise)
-
-    def known_in_advance(name):
-        rule = information_set.resolve(name).rule
-        return rule is not None and rule.kind == "static"
-
-    return [name for name in used if not known_in_advance(name) and rebuilt[name].equals(built[name])]
+    return [
+        name
+        for name in used
+        if rebuilt[name].equals(built[name])
+        and not known_in_advance(information_set, name, built.index, run_days, freq, last_row_day)
+    ]
 
 
 def _merge(probe: ProbeResult, other: ProbeResult) -> ProbeResult:

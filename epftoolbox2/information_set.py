@@ -505,6 +505,19 @@ class RuleChain:
         return len(self.rules)
 
 
+@dataclass(frozen=True)
+class _CalendarRule(RuleChain):
+    """The chain of a `CalendarSource`'s holiday columns (`_calendar_holiday_rule`): regular days known years ahead, each one-off
+    day from its announcement. Every value it calls known is a calendar value known in advance, so the checks of `verify` take it as
+    they take a static rule there (`known_in_advance`, `perturb_recent`), and as any other rule on the days it calls unknown.
+
+    `zone` and `announced` (one-off date, announcement date or None) are what it was made from, for a union with another
+    calendar's (`_with_calendar_rules`)."""
+
+    zone: str = "UTC"
+    announced: Tuple[Tuple[str, Optional[str]], ...] = ()
+
+
 Rule = Union[Availability, RuleChain]
 
 
@@ -951,12 +964,114 @@ def _built_in_rules() -> Dict[str, Availability]:
     return rules
 
 
+# A regular holiday is known years ahead; the one-off days of the `holidays` package are not (see
+# `data/sources/_one_off_holidays.py`). A calendar's holiday columns get a rule over time: each one-off day is published on its
+# announcement date, every other day stays "known in advance" in the sense that the rule says it was out 10 years before.
+_ADVANCE_DAYS = 3650
+
+
+def _calendar_holiday_rule(zone: str, announced: Dict[str, Optional[str]]) -> RuleChain:
+    """The rule of a calendar's holiday columns over time: `announced` maps each one-off date (ISO) to the date it became
+    public, or None for "known only on the day itself". A one-off is known from the end of its announcement date; each other
+    day is read as published `_ADVANCE_DAYS` before, in the same zone, so no day falls between two rules' zones."""
+    advance = Availability.published(
+        "00:00", _ADVANCE_DAYS, timezone=zone, note="calendar (CalendarSource): a regular holiday, known years ahead"
+    )
+    rules: List[Availability] = []
+    previous: Optional[pd.Timestamp] = None
+    for iso in sorted(announced):
+        day = pd.Timestamp(iso)
+        if previous is None:
+            rules.append(advance.during(valid_until=(day - pd.Timedelta(days=1)).date()))
+        elif day - previous > pd.Timedelta(days=1):
+            rules.append(
+                advance.during(
+                    valid_from=(previous + pd.Timedelta(days=1)).date(), valid_until=(day - pd.Timedelta(days=1)).date()
+                )
+            )
+        when = announced[iso]
+        if when is None:
+            one = Availability.published(
+                "00:00",
+                0,
+                timezone=zone,
+                note="calendar (CalendarSource): a one-off holiday with no announcement date established, known on the day",
+            )
+        else:
+            one = Availability.published(
+                "23:59",
+                (day - pd.Timestamp(when)).days,
+                timezone=zone,
+                note=f"calendar (CalendarSource): a one-off holiday, announced by {when}, known from the end of that day",
+            )
+        rules.append(one.during(day.date(), day.date()))
+        previous = day
+    rules.append(advance.during(valid_from=(previous + pd.Timedelta(days=1)).date()))
+    return _CalendarRule(tuple(rules), zone, tuple(sorted(announced.items())))
+
+
+def _merge_announcements(
+    known: Dict[str, Optional[str]], zone: str, found: Mapping[str, Optional[str]], own_zone: str
+) -> None:
+    """Add a calendar's one-off days `found`, dates of `own_zone`, to `known`, dates of `zone`, for calendars that share a column's
+    name: one rule covers every frame, so the later announcement of a day counts, and none is the latest of all. In another zone
+    the day covers part of a neighbouring date, so that date waits for the announcement as well."""
+    for iso, when in found.items():
+        for shift in (0,) if own_zone == zone else (-1, 0, 1):
+            day = (pd.Timestamp(iso) + pd.Timedelta(days=shift)).date().isoformat()
+            # Without an announcement the day before waits for the day itself.
+            told = iso if when is None and shift < 0 else when
+            if day not in known or told is None or (known[day] is not None and told > known[day]):
+                known[day] = told
+
+
+def _with_calendar_rules(old: Mapping[str, Rule], new: Mapping[str, Rule]) -> Dict[str, Rule]:
+    """`new` source rules over `old` ones. A holiday column both have, one calendar told after another (one `with_source_rules`
+    per market), keeps the one-off days of both: replacing the first market's would read its days as regular ones."""
+    out = {**old, **new}
+    for name, before in old.items():
+        after = new.get(name)
+        if not isinstance(before, _CalendarRule) or after is None or after == before:
+            continue
+        if isinstance(after, _CalendarRule):
+            known = dict(before.announced)
+            _merge_announcements(known, before.zone, dict(after.announced), after.zone)
+            out[name] = _calendar_holiday_rule(before.zone, known)
+        elif after == _CALENDAR:  # a calendar without one-off days
+            out[name] = before
+    return out
+
+
+def _calendar_rules(sources: Iterable[Any]) -> Dict[str, Rule]:
+    """The holiday columns' rules of the CalendarSources among `sources` that have a one-off holiday (the others keep the
+    built-in static rule, which is exact for them)."""
+    from .data.sources._one_off_holidays import announcements
+    from .data.sources.calendar import CalendarSource
+
+    merged: Dict[str, Tuple[str, Dict[str, Optional[str]]]] = {}
+    for source in sources:
+        if not isinstance(source, CalendarSource) or not source.holidays:
+            continue
+        found = announcements(source.country, source.region, source._holiday_calendar)
+        if not found:
+            continue
+        prefix = getattr(source, "prefix", "") or ""
+        zone, known = merged.setdefault(prefix, (source.market_timezone, {}))
+        _merge_announcements(known, zone, found, source.market_timezone)
+    rules: Dict[str, Rule] = {}
+    for prefix, (zone, known) in merged.items():
+        chain = _calendar_holiday_rule(zone, known)
+        for name in ("is_holiday", "holiday_name", "holiday_*"):
+            rules[f"{prefix}{name}"] = chain
+    return rules
+
+
 def _capacity_rule(zone: str) -> Availability:
     """`_CAPACITY` with its dates and its 00:00 in `zone`, the market's."""
     return replace(_CAPACITY, timezone=zone)
 
 
-def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
+def source_rules(sources: Iterable[Any]) -> Dict[str, Rule]:
     """Rules for the columns a DataPipeline's sources emit, following their prefixes and column choices; and of a
     `SolarGeometryTransformer` among them, its own column names (prefixed ones included), which `Workflow` passes too."""
     from .data.sources.archive import ArchiveSource
@@ -971,7 +1086,7 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
     from .data.sources.pse import PseSource
     from .data.transformers.solar_geometry import SolarGeometryTransformer
 
-    rules: Dict[str, Availability] = {}
+    rules: Dict[str, Rule] = {}
     defaults = default_rules()
     for source in sources:
         if isinstance(source, CalendarSource) and getattr(source, "prefix", ""):
@@ -1058,6 +1173,7 @@ def source_rules(sources: Iterable[Any]) -> Dict[str, Availability]:
                 rules[f"{prefix}{name}"] = Availability.published(
                     "10:00", 1, timezone=zone, note="day-ahead forecast of the benchmark files, available on d-1"
                 )
+    rules.update(_calendar_rules(sources))
     return rules
 
 
@@ -1755,7 +1871,8 @@ class InformationSet:
         columns. `Workflow` passes its data pipeline's sources and transformers."""
         sources = list(sources)
         out = self.copy()
-        out._source_rules = {**self._source_rules, **{k: _as_rule(v) for k, v in source_rules(sources).items()}}
+        new = {k: _as_rule(v) for k, v in source_rules(sources).items()}
+        out._source_rules = _with_calendar_rules(self._source_rules, new)
         out._source_zones = {**self._source_zones, **_source_market_zones(sources)}
         told = {id(one.source) for one in self._clock_tellers}
         tellers = [_ClockTeller.of(one) for one in sources if id(one) not in told]
@@ -4138,8 +4255,9 @@ def perturb_recent(
     Only rows dated D-1 or later change: older rows are what the forecast is trained on, and an outlier there would
     move a fit whatever the forecast's own inputs are. `first_row_day=0` changes only rows dated D or later, for a model with
     `newest_target="published"`, which may train on the row of D-1. A column with a `static` rule is left alone: a calendar value
-    can't be known late, so perturbing it says nothing about the boundary. A missing value stays missing. Columns
-    without a rule are left alone and listed, as in `perturb_unknown`.
+    can't be known late, so perturbing it says nothing about the boundary. So is a `CalendarSource`'s holiday column, a one-off
+    holiday announced on D-1 included: which rows hold it depends on the calendar, not on the boundary. A missing value stays missing. Columns without a rule are left alone and
+    listed, as in `perturb_unknown`.
     """
     information_set = information_set.with_periods_of(data)
     index = data.index
@@ -4161,7 +4279,8 @@ def perturb_recent(
         if col.rule is None:
             unchecked.append(name)
             continue
-        if col.rule.kind == "static":
+        # A holiday says nothing about the boundary, one announced yesterday neither: a model needn't move with it.
+        if col.rule.kind == "static" or isinstance(col.rule, _CalendarRule):
             continue
         information_set._check_source_zone(col, index)
         # Known at the issue time on D, a row after D read at its own issue day, as in `perturb_unknown`.
@@ -4170,9 +4289,10 @@ def perturb_recent(
         # `issue_day=day` reads an `as_of` or `weather_cutoff` value at its own row's run, not at D's, which is all
         # `perturb_unknown` needs to know whether a run is out yet: here it tells yesterday's run from older ones.
         published = _available_array(col, col.rule, day, minute, step, ctx, first, issue_day=day, daily=daily)
-        delivered = _available_array(col, _DELIVERED, day, minute, step, ctx, first, daily=daily)
+        fresh = published > yesterday
+        fresh = fresh | (_available_array(col, _DELIVERED, day, minute, step, ctx, first, daily=daily) > yesterday)
         values = out[name].to_numpy(dtype=float, copy=True)
-        fresh = (day >= first_row_day) & ((published > yesterday) | (delivered > yesterday))
+        fresh = (day >= first_row_day) & fresh
         mask = known & fresh & np.isfinite(values)
         if mask.any():
             values[mask] = 1e6 + rng.normal(0.0, 1e4, int(mask.sum()))
@@ -4180,6 +4300,34 @@ def perturb_recent(
             counts[name] = int(mask.sum())
     _report_unchecked(unchecked, information_set)
     return out, counts, unchecked
+
+
+def known_in_advance(
+    information_set: InformationSet,
+    name: str,
+    index: pd.DatetimeIndex,
+    run_days: Sequence[str],
+    freq: str = "1h",
+    last_row_day: int = 0,
+) -> bool:
+    """Whether column `name` of a frame with this index holds nothing a forecast of `run_days` could know too early: its rule is
+    static, or it is a `CalendarSource`'s holiday column whose value on every row up to `last_row_day` days after each run day was
+    known at that day's issue time (read as `perturb_unknown` reads it). So a one-off holiday those rows reach before it was
+    announced makes it False, and so does any other rule, however early its values are."""
+    col = information_set.resolve(name)
+    if not isinstance(col.rule, _CalendarRule):
+        return col.rule is not None and col.rule.kind == "static"
+    daily = _daily_rows(index, freq)
+    for run_day in run_days:
+        ctx, day, minute, first = _rows_around_issue(index, run_day, information_set)
+        read = day <= last_row_day
+        day, minute, first = day[read], minute[read], first[read]
+        available = _available_array(
+            col, col.rule, day, minute, _STEP_MINUTES[freq], ctx, first, np.maximum(day, 0), daily=daily
+        )
+        if (available > ctx.issue_minute).any():
+            return False
+    return True
 
 
 class StepsReader:

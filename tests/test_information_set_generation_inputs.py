@@ -19,6 +19,7 @@ from epftoolbox2.information_set import (
     InformationSet,
     InformationSetError,
     perturb_unknown,
+    rule_elements,
     source_rules,
 )
 from epftoolbox2.pipelines import Workflow
@@ -60,12 +61,14 @@ def test_no_pattern_gives_another_series_a_solar_rule():
 
 
 def test_a_prefixed_calendar_copies_the_calendar_s_rules_alone():
-    """`CalendarSource(prefix="pl_")` gets the calendar's static rules under its prefix, not every static default: no
-    `pl_sun_elevation` or `pl_is_night`."""
+    """`CalendarSource(prefix="pl_")` gets the calendar's rules under its prefix (a list over time for the holiday columns), not
+    every static default: no `pl_sun_elevation` or `pl_is_night`."""
     rules = source_rules([CalendarSource("PL", prefix="pl_")])
     assert {"pl_is_holiday", "pl_is_monday", "pl_sunrise", "pl_holiday_*", "pl_is_[0-9]*"} <= set(rules)
     assert not any(word in key for key in rules for word in ("sun_", "night", "clear_sky", "capacity"))
-    assert all(rule.note == "calendar (CalendarSource)" for rule in rules.values())
+    assert all(
+        one.note.startswith("calendar (CalendarSource)") for rule in rules.values() for one in rule_elements(rule)
+    )
 
 
 def test_a_workflow_knows_a_prefixed_solar_transformer_s_columns(tmp_path):

@@ -231,6 +231,11 @@ class DataPipeline:
         if not isinstance(source, DataSource):
             raise TypeError("source must be a DataSource instance")
         self.sources.append(source)
+        try:
+            self._bind_component_timezones()  # now, so that rules taken from the source before a run are in this zone too
+        except ValueError:
+            self.sources.pop()
+            raise
         return self
 
     def add_transformer(self, transformer: Transformer) -> "DataPipeline":

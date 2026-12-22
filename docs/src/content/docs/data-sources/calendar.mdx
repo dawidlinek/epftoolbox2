@@ -106,6 +106,47 @@ has 23, 24 or 25 hourly rows (92, 96 or 100 at 15 minutes) depending on DST.
   convert every column of the frame to numbers, so drop these columns before modelling.
 </Aside>
 
+### One-off holidays
+
+A regular holiday is known years ahead; a one-off day (the state funeral of 2022-09-19 in the UK, Poland's 2018-11-12, a
+Hungarian bridge day a ministerial decree turns into a day off) is decided weeks or months before. `is_holiday` is 1 on them in
+every fetch, as the `holidays` package lists them, but a forecast issued before the decision could not have known it. So the
+[information set](/epftoolbox2/model-pipeline/information-set/) reads the holiday columns of a source that has one-off days
+(through `with_source_rules(data.sources)`, which `Workflow` applies) as a rule over time: each one-off date is known from the
+**end of its announcement date**, and every other date stays known in advance. `is_holiday_d+7` issued on 2018-11-05 for
+Poland is late; issued on 2018-11-08 it is not. The data are unchanged.
+
+Calendars that share a column name (one per zone of a [run over zones](/epftoolbox2/model-pipeline/zones/)) share its rule: it holds
+the one-off days of all of them, whether they are passed in one `with_source_rules` call or one after another. A market then
+waits for the other's one-off days too, which is stricter than needed; give each calendar a `prefix` where that matters.
+
+A predictor function that asks `ctx.published("is_holiday_d+{horizon}")` gets False for a one-off day not announced yet, and only for
+such a day, so the answer itself says that something is coming. Don't choose a list by it; read the value where it is known.
+
+The announcement dates are in `epftoolbox2/data/sources/_one_off_holidays.py`, one row per one-off day from 2015 with the source
+read: the date the act was published in the official gazette, or the official announcement where that is documented and came
+first. Five days have a bound instead, the latest date their source allows, so they count as known later than they were, never
+earlier:
+
+| Day | Known from the end of | Why a bound |
+|---|---|---|
+| Germany 2017-10-31 | 2016-12-30 | eleven states made it a holiday, each by its own act; all had by this date |
+| Bulgaria 2015-01-02, 2015-03-02, 2015-09-21 and 2015-12-31 | 2014-12-31 | one decision of November 2014, in a gazette issue of 2014 whose day the source doesn't give |
+
+No day of the table is without a date. A one-off day that a newer release of `holidays` lists and the table lacks counts as known
+only on the day itself: it logs a warning, and a test fails until the table has its date. A one-off day that is a regular holiday
+of the region anyway stays known in advance: 2017-10-31 in Brandenburg, Mecklenburg-Vorpommern, Saxony, Saxony-Anhalt and
+Thuringia, where 31 October is a holiday every year.
+
+Not covered, so known in advance at any lead:
+
+- a regular holiday moved to another date for one year: the UK's early May bank holiday of 2020 (to 2020-05-08) and spring bank
+  holiday of 2022 (to 2022-06-02), which the package lists among its regular days;
+- a new recurring holiday (Ireland's St Brigid's Day from 2023, Poland's Christmas Eve from 2025);
+- a Spanish region's own choice of days for one year, which the package lists as regular ones (`region="CM"` 2020-03-19, `"EX"`
+  2017-03-20, `"CL"` 2023-07-25);
+- the school-holiday columns.
+
 ### Weekday
 
 | Value | Columns | Example |
