@@ -622,11 +622,12 @@ day of 23, 24 or 25 hours. `ModelPipeline` and a model's `run` read it from the 
 transformer that ran after, live runs included; `InformationSet.for_frame(df)` does the same for a check of your own.
 It holds for shifted columns, profiles and aggregates alike.
 
-- **A frame that lost its `attrs`** (a CSV file, `pd.concat`) is read by the transformers the information set was told,
+- **A frame that lost its `attrs`** (a CSV file, `join`, `merge`, `pd.concat`) is read by the transformers the information set was told,
   `with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])`, and without either as native quarter-hours. That accepts
   values not known yet, so a column that repeats over whole hours for a week warns.
 - **Resuming.** Where the periods decide which forecasts are made or what they train on (`newest_target="published"`,
-  `known_only`, a series read by a foundation model), the manifest's `training_cut` records their lengths and a resume compares them.
+  `known_only`, a series read by a foundation model), the manifest's `training_cut` records their lengths (`native_periods`) and a
+  resume compares them. A live directory doesn't: its frame rolls on, and with it the periods in it.
 - **Other rules don't read a period's end** (`published`, `weekly`, `as_of`, the weather rules, `static`), so nothing changes for them.
 
 ---

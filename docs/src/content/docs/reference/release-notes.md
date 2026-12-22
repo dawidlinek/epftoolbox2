@@ -230,8 +230,10 @@ an issue day it didn't sample.
     `availability="raise"` run that passed can raise, `ctx.published()` can answer no, and a `newest_target="published"` model of
     such a target trains some periods one day further back. Hourly frames, natively 15-minute columns and downsampled ones
     are judged as before, to the bit.
-  - **Resuming.** `training_cut` gains `target_periods` (`periods` for the inputs of a `known_only` model or a series model), only where a
-    value was spread, so results of such a target made before don't resume: they were trained on values not known yet.
+  - **Resuming.** `training_cut` gains `native_periods`, the lengths by column, only where values were spread over the run's slots and
+    decide its forecasts: a published target, a series of a foundation model, an input of a `known_only` model that a longer
+    period can make unknown. Such results made before don't resume, as they can rest on values not known yet. A live directory
+    doesn't compare it.
   - **A frame without the record warns** when a realised column a model reads repeats one value over every whole hour for a week.
 - **A 30-minute profile's slots are judged at their own time.** `DailyProfileTransformer` names every slot but an hour's `_sNN`, and
   the information set read each as a quarter-hour, so with `freq="30min"` on hourly data `load_actual_s30` (15:00) was read as

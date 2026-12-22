@@ -74,7 +74,7 @@ After `TimezoneTransformer`, a local day has 23 hours on the spring switch day a
 
 The output records, per column, the periods its values came from, in `df.attrs`. An [information set](/epftoolbox2/model-pipeline/information-set/#values-spread-over-finer-slots) reads them there, so the issue-time check, `ctx.published()`, `newest_target="published"` and `verify` read each `realised` value at the end of its own period: a 15-minute model of an hourly series gets the hourly model's verdicts. You do nothing for it: `DataPipeline`, `Workflow`, `ModelPipeline` and every transformer of the library keep the record.
 
-`attrs` are pandas', and pandas doesn't keep them everywhere. `copy`, `loc`, `join`, `assign`, `to_parquet` and `read_parquet` do. A CSV file and `pd.concat` with a frame that has other `attrs` (or none) don't, and a column you rename or compute yourself has no record. Then give the information set the transformer that built the frame:
+`attrs` are pandas', and pandas doesn't keep them everywhere. `copy`, `loc`, `assign`, `tz_convert`, `to_parquet` and `read_parquet` do. A CSV file doesn't, nor do `join`, `merge` and `pd.concat` with a frame that has other `attrs` (or none), and a column you rename has no record. Then give the information set the transformer that built the frame:
 
 ```python
 from epftoolbox2.information_set import InformationSet
@@ -86,6 +86,8 @@ information_set = InformationSet("11:45", "Europe/Warsaw").with_source_rules(
 ```
 
 It answers with the last frame it built, for the columns the frame says nothing about. A model that reads a `realised` column which repeats one value over every whole hour (or half-hour) for a week, without a record, warns: `it looks like a 60-minute series spread over the 15min grid`. If you can't tell it the transformer, give the column a rule with the period in its delay: `realised("1h45min")` instead of `realised("1h")` for an hourly value on quarter-hours.
+
+Nothing warns about a column you compute from a spread one and a finer one (`net_h = load_15min - load_hourly`): it changes every slot, so it looks natively fine. Compute it before the resample, or give it the longer delay.
 
 A column that wasn't spread (natively 15-minute, or downsampled to hours) is judged as without a record.
 
