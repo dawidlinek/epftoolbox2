@@ -850,7 +850,8 @@ class ResidualModel(BaseModel):
         """A ManifestMismatchError, before the base runs and writes anything, where this model's results were made with
         another base, learner or warm-up start: what its manifest's `model_params`, `residual`, `unit_kind` and
         `target_transform` (a pooled learner's, `models._units.manifest_fields`) say, compared as the manifest's own check
-        would. The base's configuration digest is compared after its run, by that check."""
+        would, and where an expanding learner's base started without `warmup=` (`_started_elsewhere`). The base's configuration
+        digest is compared after its run, by that check."""
         path = manifest_path(Path(save_to))
         if not path.exists():
             return
@@ -865,6 +866,9 @@ class ResidualModel(BaseModel):
         ours = None if self.warmup is None else start.isoformat()
         if theirs != ours:
             diffs.append(f"residual.base_start: {theirs!r} (existing results) vs {ours!r} (this run)")
+        elsewhere = self._started_elsewhere(save_to, start)
+        if elsewhere is not None:
+            diffs.append(elsewhere)
         # A pooled learner's unit kind and target transform, which the manifest records outside `model_params`.
         units = unit_fields(self)
         for field in ("unit_kind", "target_transform"):
@@ -889,6 +893,22 @@ class ResidualModel(BaseModel):
                 "included. Use a different save_dir, remove the existing results, or pass allow_manifest_mismatch=True to "
                 "overwrite the manifest and resume anyway."
             )
+
+    def _started_elsewhere(self, save_to: Union[str, Path], start: datetime.date) -> Optional[str]:
+        """What refuses a resume, without `warmup=`, of results whose base started on another day than `start`, else None. An
+        expanding learner trains on every base forecast from that day on, and another version may have worked it out otherwise: up
+        to 2.3 the base's deepest lag counted from the frame's first date even where the frame held it. This model's manifest
+        records the day only with `warmup=`, so it is read from the base's own manifest, the first day of its run."""
+        path = manifest_path(self.base_path(save_to))
+        if self.warmup is not None or self.training_window != EXPANDING or not path.exists():
+            return None
+        stored = json.loads(path.read_text()).get("test_start")
+        if stored is None or stored == start.isoformat():
+            return None
+        return (
+            f"the base's first day: {stored} (existing results) vs {start} (this run), worked out from the frame without warmup=. "
+            "An expanding learner trains on the base's forecasts from that day on, so one file would hold two learners' forecasts"
+        )
 
     def _warn_about_the_base_s_masks(self, base: BaseModel) -> None:
         """A warning where the base reads its binary-column masks on its run's first day (`binary_mask="first_day"`):
