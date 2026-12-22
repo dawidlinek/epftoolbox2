@@ -850,6 +850,8 @@ def _fit_member(
         made = stored.forecasts(model, test_x, flat=False)
         if isinstance(made, str):  # the stored fit's fit_error
             return made
+        if isinstance(made[0], str):  # its model refused the issue row: the fit_error of `_fit_predict` below
+            return made[0]
         ((prediction, coefs),) = made
         if row_target is not None:
             return scaled_back(row_target, prediction, issue_scale, offset), coefs, extra, None
@@ -1261,7 +1263,11 @@ def _fit_unit(
             pred, coefs = model._predict_fitted(fitted, test_x[row : row + 1])
             predicted.append((scaler.inverse(float(pred)), flat_coefficients(coefs, model, "_predict_fitted")))
 
-    for (task, test), (prediction, coefs) in zip(forecast, predicted):
+    for (task, test), made in zip(forecast, predicted):
+        if isinstance(made, str):  # the fit_error of a row a stored fit's model refused (`UnitFit.forecasts`)
+            outcomes.append((task, made))
+            continue
+        prediction, coefs = made
         if row_target is not None:
             prediction = scaled_back(row_target, prediction, scales.get(test), offsets.get(test))
         outcomes.append((task, record_of(task, test, prediction, coefs)))

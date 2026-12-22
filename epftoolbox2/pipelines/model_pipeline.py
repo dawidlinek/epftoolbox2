@@ -2521,7 +2521,9 @@ class ModelPipeline:
                 seconds or text ("120s").
             poll, grace: How long to sleep between polls, and past a rule's publication time to wait ("5min", "30min").
             fit_missing: A refit model without a stored fit of its anchor: "previous" serves the newest older one (its age
-                recorded), "fit" fits it inline, "skip" leaves its forecasts as `no_stored_fit` skips (`refit()` first).
+                recorded); without one either, the first call into a directory `refit()` never ran on, its forecasts are
+                `no_stored_fit` skips, with a warning and a note naming the models. "fit" fits it inline, "skip" leaves its
+                forecasts as those skips. Without a `save_dir` nothing is stored, and "previous" fits inline as "fit" does.
             deliver: The model or ensemble whose forecasts decide the status, `frame()` and `export()`: the last ensemble by
                 default, else the last model.
             dry_run: Do everything and write nothing anywhere: the status and exit code the call would give.
@@ -2532,7 +2534,9 @@ class ModelPipeline:
         The statuses: `ok` (0), `fallback` (10: complete, a target day from a lower rung of a `FallbackEnsemble`), `skipped`
         (20: a planned key of the delivered model has no forecast), `late` (30), `busy` (75: another call holds `live.lock`;
         nothing written). A call whose forecasts equal the latest committed revision's writes no revision (`unchanged`, that
-        revision's status). An exception writes an `error` call line and is raised. `top=` ensembles must be frozen first
+        revision's status). Issued on a spring switch day, the time the clock skips that day is planned for no target day, so
+        those products have no forecast at status `ok` too: a warning and `notes` name them. An exception writes an `error` call
+        line and is raised. `top=` ensembles must be frozen first
         (`frozen()`)."""
         from ._live import forecast as live_forecast
 

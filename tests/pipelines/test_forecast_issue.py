@@ -239,6 +239,62 @@ def test_a_refit_model_without_a_stored_fit_serves_the_newest_older_one_or_fits_
     assert {r["status"] for r in skipped.records["a"]} == {"no_stored_fit"}
 
 
+def said(caught, match):
+    """The warnings of a call whose text has `match`."""
+    return [str(w.message) for w in caught if match in str(w.message)]
+
+
+@pytest.mark.parametrize("engine", ["off", "on"])
+def test_without_a_save_dir_previous_fits_inline_as_fit_does(engine, tmp_path):
+    """Nothing is ever stored without a live directory, so the default `fit_missing="previous"` has no older fit to look for: the
+    call forecasts the backtest's record, as `"fit"` does, where it gave a `no_stored_fit` skip for every key."""
+
+    def make():
+        return pipeline(ols(refit="7D"), engine=engine)
+
+    folder = backtest(make, tmp_path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        default = make().forecast(DATA, ISSUE, None, horizon=2)
+    assert (default.status, default.exit_code, default.missing, default.notes) == ("ok", 0, 0, [])
+    assert not said(caught, "no stored fit")
+    assert default.models["a"]["fits"]["2023-03-06"]["source"] == "inline"
+    assert keyed(default.records["a"]) == keyed(lines(folder / "a.jsonl"), ISSUE)
+    fitted = make().forecast(DATA, ISSUE, None, horizon=2, fit_missing="fit")
+    assert keyed(default.records["a"]) == keyed(fitted.records["a"])
+    assert default.models == fitted.models
+
+
+def test_the_first_call_into_a_directory_without_fits_says_why_it_skips(tmp_path):
+    """A live directory `refit` never ran on has no older fit: the refit models' forecasts stay `no_stored_fit` skips, and the call
+    says so once, naming the models and both ways out. Its dry run gives the same status and note, and a refit ends them."""
+
+    def make(*ensembles):
+        return pipeline(ols(refit="7D"), ols("b", PREDICTORS[:2], 14, refit="7D"), ols("c"), ensembles=ensembles)
+
+    live = tmp_path / "live"
+    for dry_run in (True, False):  # the dry run first: the directory doesn't exist yet
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            first = make().forecast(DATA, ISSUE, live, horizon=2, deliver="a", dry_run=dry_run)
+        assert (first.status, first.exit_code, first.missing) == ("skipped", 20, 48)
+        assert {r["status"] for name in "ab" for r in first.records[name]} == {"no_stored_fit"}
+        assert {r["status"] for r in first.records["c"]} == {"ok"}
+        assert len(first.notes) == 1 and said(caught, "no stored fit") == first.notes
+        for part in (ISSUE, "48 forecast(s) of a, 48 forecast(s) of b on", "`epf refit`", 'fit_missing="fit"'):
+            assert part in first.notes[0]
+        assert " of c" not in first.notes[0]
+    # A lower rung that serves the day doesn't hide it.
+    ladder = make(FallbackEnsemble(["a", "c"], name="fb")).forecast(DATA, ISSUE, tmp_path / "ladder", horizon=2)
+    assert (ladder.status, ladder.missing, len(ladder.notes)) == ("fallback", 0, 1)
+    # Asked for, the skips need no word; fitted inline or stored, there are none.
+    assert make().forecast(DATA, ISSUE, tmp_path / "skip", horizon=2, fit_missing="skip").notes == []
+    assert make().forecast(DATA, ISSUE, tmp_path / "fit", horizon=2, fit_missing="fit").notes == []
+    make().refit(DATA, live, issue=ISSUE, horizon=2)
+    second = make().forecast(DATA, ISSUE, live, horizon=2, deliver="a")
+    assert (second.status, second.revision, second.notes) == ("ok", 2, [])
+
+
 # --- the branches ----------------------------------------------------------------------------------------------------------
 
 
@@ -515,6 +571,29 @@ def late_when_out(ctx):
     return [*PREDICTORS, "late_d+{horizon}"] if ctx.published("late_d+{horizon}") else PREDICTORS
 
 
+def test_an_older_fit_without_today_s_list_is_named_as_no_fit_that_can_serve_it(tmp_path):
+    """The older fit that stands in for a missed refit was planned before `extra` came: it holds no unit of today's list at
+    horizon 1, so those forecasts are skips while horizon 2, whose list never has `extra`, is served from it. The note says so
+    without denying that fit."""
+
+    def make():
+        return pipeline(OLSModel(exaa_when_out, training_window=21, name="a", refit="7D"))
+
+    early = DATA.copy()
+    early.loc[early.index.normalize() == pd.Timestamp("2023-02-28", tz="Europe/Warsaw"), ["extra_d+1", "extra_d+2"]] = (
+        np.nan
+    )
+    live = tmp_path / "live"
+    make().refit(early, live, issue="2023-02-28", horizon=2)
+    result = make().forecast(DATA, ISSUE, live, horizon=2)
+    assert result.models["a"]["fits"]["2023-03-06"]["source"] == "previous"
+    assert {(r["horizon"], r["status"]) for r in result.records["a"]} == {(1, "no_stored_fit"), (2, "ok")}
+    assert len(result.notes) == 1
+    assert result.notes[0].startswith(
+        "no stored fit, the anchor's or an older one, can serve 24 forecast(s) of a on 2023-03-07"
+    )
+
+
 def test_a_revision_before_an_input_is_out_uses_the_list_without_it_and_the_last_the_backtest_s(tmp_path):
     def make():
         return pipeline(OLSModel(exaa_when_out, training_window=21, name="a"))
@@ -561,6 +640,64 @@ def test_an_issue_row_with_a_missing_input_is_a_skip_and_never_reaches_a_model(t
     naive = [r for r in result.records["naive"] if r["status"] != "ok"]
     assert {(r["hour"], r["status"]) for r in naive} == {(7, "missing_test_predictors")}
     assert result.status == "skipped" and result.delivered == "naive" and result.missing == 2
+
+
+def refused_row():
+    """`DATA` with one issue row's load finite but infinite once scaled: scikit-learn's `predict` raises ValueError on it."""
+    data = DATA.copy()
+    data["load_d+1"] *= 1e-3
+    row = data.index[data.index.normalize() == pd.Timestamp(ISSUE, tz="Europe/Warsaw")][5]
+    clean = data.copy()
+    data.loc[row, "load_d+1"] = 1.7e308
+    return data, clean
+
+
+def refused_pipeline(refit=None, engine="off", window=21):
+    ladder = FallbackEnsemble(["a", "b"], name="fb")
+    a = ols(refit=refit, window=window)
+    return pipeline(a, ols("b", ["wind_d+{horizon}"], 14), ensembles=[ladder], engine=engine)
+
+
+@pytest.mark.parametrize("engine, window", [("off", 21), ("on", 21), ("off", [14, 21])])
+def test_a_row_the_model_refuses_to_predict_is_the_backtest_s_fit_error(engine, window, tmp_path):
+    """A ValueError of the model's own predict is one key's `fit_error` skip in a backtest, with its text as `detail`; live it
+    stopped the whole call. The records are the backtest's, the skip's included, and the ladder moves on."""
+    data, _ = refused_row()
+    folder = backtest(lambda: refused_pipeline(None, engine, window), tmp_path, days=[ISSUE], data=data)
+    live = tmp_path / "live"
+    result = refused_pipeline(None, engine, window).forecast(data, ISSUE, live, horizon=2)
+    refused = [r for r in result.records["a"] if r["status"] != "ok"]
+    assert [(r["hour"], r["horizon"], r["status"]) for r in refused] == [(5, 1, "fit_error")]
+    assert "infinity" in refused[0]["detail"]
+    for name in ("a", "b", "fb"):
+        expected = keyed(lines(folder / f"{name}.jsonl"), ISSUE)
+        assert keyed(result.records[name]) == expected == keyed(lines(live / f"{name}.jsonl")), name
+    assert (result.status, result.missing, result.rungs) == ("fallback", 0, {"2023-03-08": 1, "2023-03-09": 0})
+
+
+@pytest.mark.parametrize("engine", ["off", "on"])
+@pytest.mark.parametrize("stored", [True, False], ids=["stored", "inline"])
+def test_a_refit_model_s_fit_that_refuses_a_row_loses_that_key_alone(stored, engine, tmp_path):
+    """The same from a refit model's stored or inline fit. Its backtest has no record to compare the key with (a refit block's
+    predict isn't caught, so the run raises), so the skip has the status and detail of the `refit=None` backtest's, and every
+    other record is that of a backtest over the frame without the refused value."""
+    data, clean = refused_row()
+    live = tmp_path / "live"
+    if stored:
+        refused_pipeline("7D", engine).refit(data, live, issue=ISSUE, horizon=2)
+    result = refused_pipeline("7D", engine).forecast(data, ISSUE, live, horizon=2, fit_missing="fit")
+    assert {entry["source"] for entry in result.models["a"]["fits"].values()} == {"stored" if stored else "inline"}
+    got = {(r["run_date"], r["hour"], r["horizon"]): r for r in result.records["a"]}
+    refused = got[(ISSUE, 5, 1)]
+    folder = backtest(lambda: refused_pipeline(engine=engine), tmp_path, days=[ISSUE], data=data)
+    (daily,) = [r for r in lines(folder / "a.jsonl") if r["status"] != "ok"]
+    assert (refused["status"], refused["detail"]) == (daily["status"], daily["detail"]) and daily[
+        "status"
+    ] == "fit_error"
+    whole = backtest(lambda: refused_pipeline("7D", engine), tmp_path / "clean", days=[ISSUE], data=clean)
+    expected, records = keyed(lines(whole / "a.jsonl"), ISSUE), keyed(result.records["a"])
+    assert set(records) == set(expected)
+    assert [key for key in expected if records[key] != expected[key]] == [(ISSUE, 5, 1)]
 
 
 def test_checks_turn_a_failing_member_day_into_check_failed_and_the_ladder_moves_on(tmp_path):
@@ -942,6 +1079,14 @@ def test_a_call_before_the_newest_training_target_is_out_is_refused_whatever_the
     assert LiveStore(live).committed() == {}
 
 
+def test_a_refit_model_without_a_save_dir_is_refused_too_early_as_any_fit_made_now():
+    """Issue Tuesday 14 March, called on the 7th: the anchor, Monday the 13th, trains on the price of the 12th, which isn't out.
+    The default `fit_missing="previous"` fits it inline without a live directory, held to the same rule."""
+    with use_clock(FakeClock(AT)):
+        with pytest.raises(FitTooEarlyError, match="2023-03-12"):
+            pipeline(ols(refit="7D")).forecast(DATA, "2023-03-14", None, horizon=2)
+
+
 def test_a_model_that_fits_nothing_has_no_training_target_to_wait_for(tmp_path):
     with use_clock(FakeClock(pd.Timestamp("2023-03-06 10:00", tz="UTC"))):
         result = pipeline(NaiveModel(["load_d+{horizon}"], name="g")).forecast(
@@ -1194,3 +1339,63 @@ def test_a_noop_on_a_spring_day_plans_the_keys_of_its_frame_s_zone(tmp_path):
     products = noop.table("products")
     assert len(products) == 23 and (products["status"] == "ok").all()
     pd.testing.assert_frame_equal(products, first.table("products"))
+
+
+SPRING = "2023-03-26"  # the clock goes from 02:00 to 03:00 in Warsaw
+DELIVERED = {
+    "model": (lambda: [], False, "ok"),
+    "fallback-per-day": (lambda: [FallbackEnsemble(["a", "n"], name="e")], False, "ok"),
+    "fallback-per-key": (lambda: [FallbackEnsemble(["a", "n"], per="key", name="e")], False, "ok"),
+    "fallback-lower-rung": (lambda: [FallbackEnsemble(["a", "n"], name="e")], True, "fallback"),
+    "average": (lambda: [AverageEnsemble(["a", "n"], name="e")], False, "ok"),
+}
+
+
+@pytest.mark.parametrize(
+    "freq, delivered",
+    [("1h", name) for name in DELIVERED] + [("15min", "fallback-per-day"), ("15min", "average")],
+)
+def test_a_call_on_the_spring_switch_day_names_the_products_it_has_no_forecast_for(freq, delivered, tmp_path):
+    """Issued on the switch day, the hour the clock skips is planned for no target day (no row to forecast it from), while those
+    days have it: its products are empty in the export at status ok, for a model, a fallback (whichever rung serves, `per` day or
+    key) and an average alike. The status and the exit code stay; a note and one warning name the delivery days and how many
+    products each lacks, a noop's too, whose export writes the same file."""
+    ensembles, blank, status = DELIVERED[delivered]
+    data = market(days=70, freq=freq)
+    if blank:  # rung 0 lacks one input: the next serves
+        data.loc[data.index.normalize() == pd.Timestamp(SPRING, tz="Europe/Warsaw"), "load_d+2"] = np.nan
+
+    def make():
+        models = [NaiveModel(["wind_d+1"], name="n"), ols("a", PREDICTORS, 14)]
+        return pipeline(*models, ensembles=ensembles())
+
+    slots, products = ([2], 24) if freq == "1h" else ([8, 9, 10, 11], 96)
+    live = tmp_path / "live"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = make().forecast(data, SPRING, live, horizon=2, freq=freq)
+    planned = 2 * (products - len(slots))
+    assert (result.status, result.missing, result.planned) == (status, 0, planned)
+    table = result.table("products")
+    empty = table[table["prediction"].isna()]
+    assert len(table) == 2 * products
+    assert {day: list(rows["slot"]) for day, rows in empty.groupby("target_date")} == {
+        "2023-03-27": slots,
+        "2023-03-28": slots,
+    }
+    assert len(result.notes) == 1 and said(caught, "market product(s)") == result.notes
+    count = f"{len(slots)} of {products} on"
+    assert result.notes[0].startswith(
+        f"no forecast is planned for {len(empty)} market product(s): {count} 2023-03-27, {count} 2023-03-28. "
+    )
+    assert ("02:00, 02:15, 02:30, 02:45" if freq == "15min" else "02:00") in result.notes[0]
+    noop = make().forecast(data, SPRING, live, horizon=2, freq=freq, ensure=True)
+    again = make().forecast(data, SPRING, live, horizon=2, freq=freq)
+    assert noop.noop and again.unchanged and noop.notes == again.notes == result.notes
+
+
+@pytest.mark.parametrize("issue", ["2023-03-25", "2023-03-27"])
+def test_a_call_next_to_the_spring_switch_day_has_nothing_to_name(issue):
+    """The day before aims at the switch day, whose skipped hour is no product; the day after has every hour."""
+    result = pipeline(ols(window=14)).forecast(market(days=70), issue, None, horizon=2)
+    assert result.table("products")["prediction"].notna().all() and result.notes == []

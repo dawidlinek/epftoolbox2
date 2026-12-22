@@ -576,6 +576,19 @@ an issue day it didn't sample.
   status is `ok` (0), `fallback` (10) or `skipped` (20). `ForecastResult.export(path, format, grid="products")` writes one row per
   market product, the repeated autumn hour twice. `dry_run=True` writes nothing anywhere. `verify(through="serve")` probes the live
   path. Nothing about a backtest moves. See [Live Forecasts](/epftoolbox2/operations/live/).
+- **A live call says what its status doesn't.** `ForecastResult.notes`, a warning each and `note: ...` lines of `epf forecast` name
+  two gaps. The first call into a live directory `refit` never ran on has no fit of a `refit` model to serve, nor an older one:
+  under the default `fit_missing="previous"` its forecasts are still `no_stored_fit` skips, now with the models and the way out
+  named (`epf refit`, or `fit_missing="fit"`). A call issued on the spring switch day has no forecast of the skipped hour for any
+  target day, at status `ok`: the note gives the delivery days and how many products of each are empty. Statuses, exit codes and
+  the planned keys don't move.
+- **`forecast(save_dir=None)` of a `refit` model forecasts.** Without a live directory no fit is ever stored, so
+  `fit_missing="previous"` now fits inline as `"fit"` does, the backtest's record; it skipped every key. Like any fit made now it
+  raises `FitTooEarlyError` while a training target isn't out.
+  See [What the status leaves out](/epftoolbox2/operations/live/#what-the-status-leaves-out).
+- **A row OLS, Ridge or LassoCV refuses to forecast no longer stops a live call.** A `ValueError` raised while one of them
+  forecasts from its stored or inline fit (a value that is infinite once scaled, say) is that key's `fit_error` skip with the
+  error's text as `detail`, as a backtest of a `refit=None` model records it, and a `FallbackEnsemble` moves on to its next rung.
 - **A week of live calls, end to end.** The Live Forecasts page walks through seven issue days of one pipeline: a late source, a
   missing input, an ENTSO-E outage, a missed slot behind a hung call, a crash before the commit, a failed refit, a stale fit, a
   revised and an implausible input, a dry run, deliveries and a late call, each call's status, exit code and revision, which guard

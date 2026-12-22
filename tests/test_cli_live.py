@@ -290,6 +290,36 @@ def test_forecast_gives_exit_20_when_a_planned_key_has_no_forecast(tmp_path):
     assert forecast(path) == 20
 
 
+def test_forecast_says_which_models_have_no_stored_fit_on_the_first_call(tmp_path, capsys):
+    """The first `epf forecast` of a refit model into a directory `epf refit` never ran on: exit 20, and a note saying why."""
+    main = model("main")
+    main["params"]["refit"] = "7D"
+    path = experiment_with(tmp_path, live={**LIVE, "deliver": "main"}, models=[main, model("base")])
+    assert forecast(path) == 20
+    out = capsys.readouterr().out
+    assert "status skipped, exit 20" in out
+    notes = [line for line in out.splitlines() if line.startswith("note: ")]  # one line however wide the terminal
+    assert len(notes) == 1 and "48 forecast(s) of main on" in notes[0]
+    assert "`epf refit`" in notes[0] and "`fit_missing: fit`" in notes[0]
+    assert refit(path) == 0 and forecast(path) == 0
+    assert "note: " not in capsys.readouterr().out
+
+
+def test_forecast_names_the_products_without_a_forecast_on_the_spring_switch_day(tmp_path, capsys):
+    path = experiment_with(tmp_path)
+    market_csv(tmp_path / "market.csv", days=70)
+    argv = ["forecast", str(path), "--issue", "2023-03-26", "--refresh", "never", "--as-of", "2023-03-26T11:30+02:00"]
+    for extra in ([], ["--ensure"]):  # a catch-up call too: it writes the export when the file is missing
+        assert cli.main([*argv, *extra]) == 0
+        notes = [line for line in capsys.readouterr().out.splitlines() if line.startswith("note: ")]
+        assert len(notes) == 1
+        assert notes[0].startswith(
+            "note: no forecast is planned for 2 market product(s): 1 of 24 on 2023-03-27, 1 of 24 on 2023-03-28."
+        )
+    exported = pd.read_csv(tmp_path / "out" / "2023-03-26.csv")
+    assert exported["prediction"].isna().sum() == 2
+
+
 def test_forecast_gives_exit_30_after_the_deadline_and_writes_no_revision(experiment, tmp_path):
     assert forecast(experiment, at=AFTER_DEADLINE) == 30
     store = LiveStore(tmp_path / "live")
