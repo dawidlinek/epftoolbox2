@@ -73,6 +73,7 @@ except ImportError:  # pragma: no cover - the core-only CI job has no torch
     raise MissingExtraError("the torch trainer", "torch") from None
 
 from ... import nets
+from .moving import moved
 from .optim import Adam, StackedAdam
 from .runtime import DTYPES, resolve_device, resolve_pad, resolve_stack
 
@@ -325,14 +326,14 @@ def _padded(rows: Sequence[np.ndarray], width: int) -> Tuple[np.ndarray, np.ndar
 
 def _build(module_factory: Callable[[], "torch.nn.Module"], member: _Member, device, dtype) -> "torch.nn.Module":
     """A member's module: built on the CPU with torch's generator seeded by the member (so a layer of torch's own starts the
-    same on every device), moved to the device, then its counter-based layers seeded by its stream key there (the same values
-    on every device: integer hashes and correctly rounded float steps)."""
+    same on every device), moved to the device (`moving.moved`: what shared memory still does), then its counter-based layers
+    seeded by its stream key there (the same values on every device: integer hashes and correctly rounded float steps)."""
     with torch.random.fork_rng(devices=_cuda_devices(device)):
         torch.manual_seed(_torch_seed(member.key, "build"))
         module = module_factory()
     if not isinstance(module, torch.nn.Module):
         raise TypeError(f"module_factory must return a torch.nn.Module, got {type(module).__name__}")
-    module = module.to(device=device, dtype=dtype)
+    module = moved(module, device, dtype)
     nets.seed_counters(module, member.stream)
     return module
 
@@ -976,7 +977,10 @@ class _StackFit:
         factories += [factories[0]] * (pad - len(chunk))
         first_module = _build(factories[0], slots[0], device, s["dtype"])
         check_vmappable(first_module)
-        own_code = not _counter_only(first_module)  # more than the library's layers, whose stacks need no check
+        # More than the library's layers, each with weights of its own, whose stacks need no check.
+        names = [name for name, _ in first_module.named_parameters(remove_duplicate=False)]
+        tied = len(names) > len(list(first_module.parameters())) or bool(views_of_one_memory(first_module))
+        own_code = tied or not _counter_only(first_module)
         if own_code:
             _refuse_unstackable(first_module)
         self.state_names = _state_names(first_module, list(first_module.state_dict()))

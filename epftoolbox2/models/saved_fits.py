@@ -541,6 +541,7 @@ class SavedFit:
     def _members_out(self, networks: List[Any], scaled: np.ndarray, device: str) -> np.ndarray:
         import torch
 
+        from ._torch.moving import moved
         from ._torch.runtime import torch_scope
         from ._torch.trainer import _cuda_devices, _inputs
 
@@ -561,7 +562,7 @@ class SavedFit:
         out = []
         with torch_scope(device, tf32=bool(self.runtime.get("tf32", False)), threads=1) as resolved:
             for net, seed in zip(networks, self._payload["member_seeds"]):
-                net.to(resolved)
+                moved(net, resolved)
                 parts = [np.empty((0, n_outputs))]
                 for call in calls:
                     padded = np.concatenate([call, np.repeat(call[:1], length - len(call), axis=0)])
@@ -571,7 +572,7 @@ class SavedFit:
                             torch.manual_seed(seed)
                         parts.append(net(inputs(rows)).to(torch.float64).cpu().numpy()[: len(call)])
                 out.append(np.concatenate(parts))
-                net.to("cpu")
+                moved(net, torch.device("cpu"))
         return np.stack(out)
 
     def predict(self, x: Any, device: str = "cpu") -> np.ndarray:
