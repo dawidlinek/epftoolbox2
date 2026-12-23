@@ -132,7 +132,8 @@ class TrainResult:
     `stats`: epochs trained and best early-stopping loss per member, the stack, its size, the number of stacks, steps per
     epoch, early-stopping rows, nominal rows, seconds.
 
-    `outputs_on(x)`: `predict(x)` that leaves the networks as they are, also those that move a buffer in `eval` mode.
+    `outputs_on(x)`: `predict(x)` by copies of the networks, so that nothing a module moves when it is called (a buffer, an
+    attribute, a generator of its own) reaches the forecasts made after it; None for a module that can't be copied.
     `states()`: each member's restored weights, copied to the CPU, a stack's slot taken out of the stacked tensors: the
     `state_dict` of a module the factory builds (parameters and saved buffers), which `load_state_dict` takes back, and
     the buffers a `state_dict` leaves out (`_unsaved_buffers`) as training left them.
@@ -146,7 +147,7 @@ class TrainResult:
     failed: np.ndarray
     stats: Dict[str, Any] = field(default_factory=dict)
     states: Optional[Callable[[], List[MemberState]]] = None
-    outputs_on: Optional[Callable[[np.ndarray], np.ndarray]] = None
+    outputs_on: Optional[Callable[[np.ndarray], Optional[np.ndarray]]] = None
     predict_seeds: Tuple[Optional[int], ...] = ()
     build_keys: Tuple[Tuple[int, int], ...] = ()
 
@@ -451,7 +452,7 @@ def train_members(
         "train_seconds": seconds,
     }
 
-    def predict(rows: np.ndarray) -> np.ndarray:
+    def predict(rows: np.ndarray, copied: bool = False) -> np.ndarray:
         rows = np.asarray(rows, dtype=np.float64)
         if rows.ndim == 2:
             rows = np.broadcast_to(rows, (n_members, *rows.shape))
@@ -463,17 +464,17 @@ def train_members(
         for f in fits:
             take = f.real
             block = np.array(rows[done : done + take], dtype=np.float64)
-            out.append(f.predict(torch.as_tensor(block, dtype=torch_dtype, device=resolved)))
+            out.append(f.predict(torch.as_tensor(block, dtype=torch_dtype, device=resolved), copied))
             done += take
         out = np.concatenate(out)
         out[failed] = np.nan
         return out
 
-    def outputs_on(rows: np.ndarray) -> np.ndarray:
-        with contextlib.ExitStack() as kept:
-            for f in fits:
-                kept.enter_context(f.buffers_kept())
-            return predict(rows)
+    def outputs_on(rows: np.ndarray) -> Optional[np.ndarray]:
+        try:
+            return predict(rows, copied=True)
+        except NotCopied:
+            return None
 
     def states() -> List[MemberState]:
         return [f.state(j) for f in fits for j in range(f.real)]
@@ -692,13 +693,11 @@ class _LoopFit:
         self.best_val = np.array([best_loss if s["early"] else math.nan])
         self.failed = np.array([not finite or (s["early"] and not math.isfinite(best_loss))])
 
-    def buffers_kept(self):
-        return buffers_kept(self.module)
-
-    def predict(self, rows: "torch.Tensor") -> np.ndarray:
+    def predict(self, rows: "torch.Tensor", copied: bool = False) -> np.ndarray:
+        module = _copied(self.module) if copied else self.module
         with torch.random.fork_rng(devices=self.devices), torch.no_grad():
             torch.manual_seed(self.seed)
-            return self.module(self.inputs(rows[0])).to(torch.float64).cpu().numpy()[None]
+            return module(self.inputs(rows[0])).to(torch.float64).cpu().numpy()[None]
 
     def state(self, slot: int = 0) -> MemberState:
         """The member's weights and unsaved buffers, on the CPU."""
@@ -709,13 +708,33 @@ class _LoopFit:
         )
 
 
+class NotCopied(Exception):
+    """A module that `copy.deepcopy` refuses (it keeps a tensor with its graph, a lock, an open file)."""
+
+
+def _copied(module: "torch.nn.Module") -> "torch.nn.Module":
+    """The module, whose forward can then move nothing of it: a copy, or itself if it is made of the library's own layers
+    alone, which move nothing in `eval` mode."""
+    if _counter_only(module):
+        return module
+    try:
+        return copy.deepcopy(module)
+    except Exception as exc:  # whatever the attribute that can't be copied raises
+        raise NotCopied(f"{type(module).__name__}: {exc}") from exc
+
+
+# The buffers `nets.Dropout` itself registers: a subclass may have others, which are its own. (Here, not in `nets`: that
+# file's hash is the presets' `module_hash`, so results made before an edit of it refuse to resume.)
+_DROPOUT_BUFFERS = ("rate", "seed", "step")
+
+
 def _joined(prefix: str, name: str) -> str:
     return f"{prefix}.{name}" if prefix else name
 
 
 def _is_counter(module: "torch.nn.Module", name: str) -> bool:
     """Whether the module's buffer `name` is one of `nets.Dropout`'s own, not one a subclass added."""
-    return isinstance(module, nets.Dropout) and name in nets.DROPOUT_BUFFERS
+    return isinstance(module, nets.Dropout) and name in _DROPOUT_BUFFERS
 
 
 def _unsaved_buffers(module: "torch.nn.Module") -> List[str]:
@@ -745,23 +764,24 @@ def _tied_buffers(module: "torch.nn.Module") -> Dict[str, str]:
     return tied
 
 
-@contextlib.contextmanager
-def buffers_kept(module: "torch.nn.Module"):
-    """The module's buffers as they were once the block ends, whatever a forward in it did: each the same tensor, with the
-    same values."""
-    held = [
-        (sub, name, buffer, buffer.detach().clone())
-        for sub in module.modules()
-        for name, buffer in sub._buffers.items()
-        if buffer is not None
-    ]
-    try:
-        yield
-    finally:
-        with torch.no_grad():
-            for sub, name, buffer, values in held:
-                buffer.copy_(values)
-                sub._buffers[name] = buffer
+def _refuse_parted(tied: Dict[str, str]) -> Callable:
+    """A forward hook of a stack's module: a RuntimeError once two buffers registered with one tensor (`_tied_buffers`) are
+    two, since `forward` assigned them: a stack has one tensor for both."""
+
+    def held(module, name):
+        owner, _, buffer = name.rpartition(".")
+        return module.get_submodule(owner)._buffers[buffer]
+
+    def hook(module, args, out):
+        for name, first in tied.items():
+            if held(module, name) is not held(module, first):
+                raise RuntimeError(
+                    f"{type(module).__name__}: the buffers {first!r} and {name!r} are registered with one tensor and "
+                    "forward assigns them, which a stack can't tell apart: register each with a tensor of its own "
+                    "(torch.zeros(k) twice), or train with stack='loop'"
+                )
+
+    return hook
 
 
 def _state_names(module: "torch.nn.Module", names: Sequence[str]) -> Dict[str, str]:
@@ -853,10 +873,13 @@ class _StackFit:
         ]
         inputs = s["inputs"]
 
-        def one(p, b, rows):
-            return functional_call(base, (p, b), (inputs(rows),))
+        def forward_of(module):
+            def one(p, b, rows):
+                return functional_call(module, (p, b), (inputs(rows),))
 
-        self.forward = vmap(one, in_dims=(0, 0, 0), randomness="error")
+            return vmap(one, in_dims=(0, 0, 0), randomness="error")
+
+        self.forward_of, self.forward = forward_of, forward_of(base)
 
         # Buffers a module may move while it trains (a running mean): each member's are those of its own training, as in the
         # loop, though its slot is computed until the stack's last member stops. `nets.Dropout`'s are counters, set below.
@@ -867,19 +890,12 @@ class _StackFit:
             if _is_counter(sub, name)
         }
         own = [name for name in buffers if name not in counters]
-        tied = _tied_buffers(base)
+        if _tied_buffers(base):
+            base.register_forward_hook(_refuse_parted(_tied_buffers(base)))
 
         def one_and_buffers(p, b, rows):
-            # `functional_call` leaves the buffers it ends with in `held`, also those `forward` assigned anew.
-            held = {**p, **b, **{name: b[first] for name, first in tied.items()}}
+            held = {**p, **b}  # `functional_call` leaves the buffers it ends with here, also those `forward` assigned
             out = functional_call(base, held, (inputs(rows),))
-            parted = [(first, name) for name, first in tied.items() if held[name] is not held[first]]
-            if parted:
-                raise RuntimeError(
-                    f"{type(base).__name__}: the buffers {parted[0][0]!r} and {parted[0][1]!r} are registered with one "
-                    "tensor and forward assigns them, which a stack can't tell apart: register each with a tensor of its "
-                    "own (torch.zeros(k) twice), or train with stack='loop'"
-                )
             return out, {name: held[name].detach() for name in own}
 
         moving_forward = vmap(one_and_buffers, in_dims=(0, 0, 0), randomness="error")
@@ -986,27 +1002,23 @@ class _StackFit:
         self.best_val = (best_loss.cpu().numpy() if s["early"] else np.full(S, math.nan))[: self.real]
         self.failed = failed.cpu().numpy()[: self.real]
 
-    @contextlib.contextmanager
-    def buffers_kept(self):
-        """The stack's buffers as they were once the block ends (`buffers_kept`)."""
-        held = self.buffers
-        self.buffers = {name: values.clone() for name, values in held.items()}
-        try:
-            yield
-        finally:
-            self.buffers = held
-
-    def predict(self, rows: "torch.Tensor") -> np.ndarray:
+    def predict(self, rows: "torch.Tensor", copied: bool = False) -> np.ndarray:
         """rows (real members, m, k), padded to the stack's slots with copies of the first member's."""
         if rows.shape[0] < self.slots:
             rows = torch.cat([rows, rows[:1].expand(self.slots - rows.shape[0], *rows.shape[1:])])
-        return self.run_slots(rows)[: self.real]
+        return self.run_slots(rows, copied)[: self.real]
 
-    def run_slots(self, rows: "torch.Tensor") -> np.ndarray:
+    def run_slots(self, rows: "torch.Tensor", copied: bool = False) -> np.ndarray:
         """Every slot's forecasts of its own rows, (slots, m, k) in, (slots, m, outputs) float64 out: a slot's are its own
-        whatever the other slots hold (one product per slot on the CPU, one batched product of fixed shape on a GPU)."""
+        whatever the other slots hold (one product per slot on the CPU, one batched product of fixed shape on a GPU).
+        `copied`: by a copy of the stack (`_copied`), which leaves it as it is."""
+        forward, params, buffers = self.forward, self.params, self.buffers
+        base = _copied(self.base) if copied else self.base
+        if base is not self.base:
+            forward = self.forward_of(base)
+            params, buffers = ({name: v.clone() for name, v in held.items()} for held in (params, buffers))
         with torch.no_grad(), _stack_threads(rows.device):
-            out = self.forward(self.params, self.buffers, rows.contiguous())
+            out = forward(params, buffers, rows.contiguous())
         return out.to(torch.float64).cpu().numpy()
 
     def state(self, slot: int) -> MemberState:
