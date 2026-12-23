@@ -75,13 +75,6 @@ def engine_fit(x, y, mask):
     return stats, params, _stats.ols_fit(stats, False)
 
 
-def unrefined(stats, params, row):
-    """The forecast of the normal equations' first solution, before the step (engine-1's)."""
-    M, b, _ = stats.uncentred()
-    w = _stats.cholesky_solve(M, b)
-    return params.inverse(float(params.transform(row)[0] @ w))
-
-
 def model_path(x, y, mask, rows):
     scaler = StandardScaler()
     tx, ty, tt = scaler.fit_transform(x.copy(), y.copy(), rows.copy(), scalable_mask=mask)
@@ -93,28 +86,36 @@ def far_along_weakest(x, metric, k):
     return (x.mean(axis=0) + x.std(axis=0, ddof=1) * (k * metric.vectors[:, 0] / metric.scale[0]))[None, :]
 
 
-def test_the_refinement_removes_the_factorisations_error_at_a_row_20_sds_out():
-    """Where the first solution's error is the factorisation's (columns of three factors and 3 % noise each, a row 20 training
-    sds out along the fit's weakest direction): 3.7e-9 from the model path before the step, 6e-12 after, kept by the guard. How
-    large the first error is depends on the BLAS and the processor (7e-10 on one runner), so only the gain is asserted."""
+def test_the_refinement_removes_an_error_of_the_first_solution_at_a_row_20_sds_out():
+    """Columns of three factors and 3 % noise each, a row 20 training sds out along the fit's weakest direction. How far the
+    first solution is from the model path there is the BLAS's and the processor's (3e-11 to 4e-9 by OpenBLAS kernel; the
+    refined one 3e-12 to 5e-10), so a known error is put into it: the step takes a forecast 1e-5 off to within the guard's
+    limit, and the guard keeps the row."""
     x, y = ill_conditioned(seed=31, n=120, p=80, spread=3e-2)
     mask = np.ones(x.shape[1], dtype=bool)
     stats, params, fitted = engine_fit(x, y, mask)
-    far = far_along_weakest(x, _stats.issue_metric(stats, fitted), 20.0)
+    metric = _stats.issue_metric(stats, fitted)
+    far = far_along_weakest(x, metric, 20.0)
     z = params.transform(far)
     (off,) = model_path(x, y, mask, far)
-    refined = abs(params.inverse(float(fitted.predict(z)[0])) - off)
-    assert refined <= 2e-11 and abs(unrefined(stats, params, far) - off) > 10 * refined
+    M, b, _ = stats.uncentred()
+    live, L = fitted.solve.live, fitted.solve.factor
+    weakest = metric.vectors[:, 0] / metric.scale[0]
+    wrong = _stats.cholesky_solve(M, b) + 1e-5 * weakest / (stats.yscale * float(z[0] @ weakest))
+    right, _ = _stats.refined(M, b, wrong, L, live)
+    first, second = (abs(params.inverse(float(z[0] @ w)) - off) for w in (wrong, right))
+    assert 0.9e-5 < first < 1.1e-5 and second <= _stats.OLS_SOLVE_ERROR_MAX
+    assert abs(params.inverse(float(fitted.predict(z)[0])) - off) <= _stats.OLS_SOLVE_ERROR_MAX
     assert _stats.solve_error_ok(fitted, stats, z)
     out, counts, _ = engine_on_arrays(OLSModel([], 120), x, y, mask, far)
-    assert not counts.fallbacks and abs(out[0][0] - off) <= 2e-11
+    assert not counts.fallbacks and abs(out[0][0] - off) <= _stats.OLS_SOLVE_ERROR_MAX
 
 
 def test_an_ill_conditioned_fit_keeps_a_row_10_sds_out_and_hands_back_one_20_out():
     """Columns of three factors and 1 % noise (cond(Z) about 3.6e3): at 20 training sds out along the weakest direction (inside
     OLS's bound of 30) the first solution was 1.4e-8 from the model path (engine-1's kind of miss) and the refined one is
-    still 5.8e-9, the rest the rounding of the equations' entries; the guard's estimate (9e-9) sends the row back. At 10 sds
-    the refined forecast is within 3e-9 and kept."""
+    still 5.8e-9 (2.8e-9 with another OpenBLAS kernel), the rest the rounding of the equations' entries; the guard's
+    estimate (9e-9) covers it and sends the row back. At 10 sds the refined forecast is within 3e-9 and kept."""
     x, y = ill_conditioned()
     mask = np.ones(x.shape[1], dtype=bool)
     stats, params, fitted = engine_fit(x, y, mask)
@@ -123,9 +124,7 @@ def test_an_ill_conditioned_fit_keeps_a_row_10_sds_out_and_hands_back_one_20_out
     z_far, z_mid = params.transform(far), params.transform(mid)
     assert 19.9 < _stats.issue_distance(metric, z_far) < 30
     off_far, off_mid = model_path(x, y, mask, np.vstack([far, mid]))
-    first = abs(unrefined(stats, params, far) - off_far)
     gap = abs(params.inverse(float(fitted.predict(z_far)[0])) - off_far)
-    assert first > 1e-8 and _stats.OLS_SOLVE_ERROR_MAX < gap < first / 2
     assert _stats.solve_error(fitted, stats, z_far) * stats.yscale > gap
     assert not _stats.solve_error_ok(fitted, stats, z_far) and _stats.solve_error_ok(fitted, stats, z_mid)
     assert abs(params.inverse(float(fitted.predict(z_mid)[0])) - off_mid) <= 3e-9
@@ -266,7 +265,8 @@ def test_lago_shaped_de_rows_like_the_experiment_checks_are_within_the_budget(ho
 
 def test_the_error_free_residual_is_exact_to_the_residuals_last_bits():
     """`_residual_exact` against exact rational arithmetic, on normal equations of a near-collinear pair, where b - M w cancels
-    to about 1e-13 of its terms: within 4 eps of the residual itself (a float64 residual would lose it all)."""
+    to about 1e-13 of its terms: within 4 eps of the residual itself (a float64 residual would lose it all), and the terms'
+    size times eps², what doubled precision leaves (it shows in the smallest residuals)."""
     rng = np.random.default_rng(3)
     A = rng.normal(size=(60, 8))
     A[:, 1] = A[:, 0] + 1e-4 * A[:, 1]
@@ -276,7 +276,8 @@ def test_the_error_free_residual_is_exact_to_the_residuals_last_bits():
         [float(Fraction(b[i]) - sum(Fraction(M[i, j]) * Fraction(w[j]) for j in range(8))) for i in range(8)]
     )
     got = _stats._residual_exact(M, b, w)
-    assert np.all(np.abs(got - exact) <= 4 * _stats.EPS * np.abs(exact))
+    terms = np.abs(M) @ np.abs(w) + np.abs(b)
+    assert np.all(np.abs(got - exact) <= 4 * _stats.EPS * np.abs(exact) + 4 * _stats.EPS**2 * terms)
     assert np.abs(exact).max() < 1e-10 * np.abs(M).max() * np.abs(w).max()  # what a float64 residual would lose
 
 
