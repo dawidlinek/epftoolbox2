@@ -31,6 +31,7 @@ from epftoolbox2.models.saved_fits import FORMAT  # noqa: E402
 from epftoolbox2.pipelines import ModelPipeline  # noqa: E402
 from epftoolbox2.pipelines.workflow import Workflow  # noqa: E402
 from epftoolbox2.results.manifest import manifest_path  # noqa: E402
+from tests.models.test_torch_core import CentredDropout, Counted, Lazy, Moments  # noqa: E402
 from tests.models.test_torch_model import (  # noqa: E402
     BLOCKS,
     DAY,
@@ -116,6 +117,30 @@ def in_process(monkeypatch):
     monkeypatch.setattr(_engine, "ProcessPoolExecutor", InProcessPool)
     monkeypatch.setattr(groups, "ProcessPoolExecutor", InProcessPool)
     monkeypatch.setattr(groups, "STATS", {"fallbacks": 0, "alone": 0})
+
+
+class BehindDropout(torch.nn.Module):
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.drop = CentredDropout(n_inputs)
+        self.layer = nets.Linear(n_inputs, n_outputs)
+
+    def forward(self, x):
+        return self.layer(self.drop(x))
+
+
+class Recalled(torch.nn.Module):
+    """Keeps what training moved in a plain attribute, which no file holds."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.shift = 0.0
+
+    def forward(self, x):
+        if self.training:
+            self.shift += 0.1
+        return self.layer(x) + self.shift
 
 
 class OwnFit(MLPDailyModel):
@@ -432,6 +457,93 @@ def test_a_buffer_moved_by_training_and_an_integer_key_are_the_run_s(market, tmp
         np.testing.assert_allclose(predicted, expected, rtol=1e-5, atol=1e-4)
 
 
+@pytest.mark.parametrize("early_stopping", [0.2, 0.0])
+@pytest.mark.parametrize(
+    "module, params, stack",
+    [
+        (Moments, {}, "loop"),
+        (Counted, {}, "loop"),
+        (Counted, {}, "vmap"),
+        (BehindDropout, {}, "loop"),
+        (BehindDropout, {}, "vmap"),
+        (Lazy, {}, "loop"),
+        (Lazy, {"persistent": True}, "loop"),
+    ],
+)
+def test_whatever_buffers_training_moved_a_loaded_fit_forecasts_the_stored(
+    market, tmp_path, module, params, stack, early_stopping
+):
+    """Two buffers registered with one tensor were loaded as one again, an integer buffer assigned a float was cut to an
+    integer, and the buffer of a `nets.Dropout` subclass was left out: up to 11 EUR/MWh off without a word."""
+    settings = dict(FAST, early_stopping=early_stopping)
+    model = TorchModel(
+        module=module, module_params=params, predictors=DAY, name="odd", refit="1D", stack=stack, **settings
+    )
+    stored = run_saved(model, market, tmp_path, test=("2023-03-20", "2023-03-20"), horizon=1)
+    (path,) = saved_fits(tmp_path, "odd")["path"]
+    fit = load_fit(path)
+    predicted = fit.predict(issue_row(market, fit.anchor))[0]
+    expected = [stored[("2023-03-20", period, 1)] for period in range(24)]
+    if stack == "loop":
+        assert expected == list(predicted)
+    else:
+        np.testing.assert_allclose(predicted, expected, rtol=1e-5, atol=1e-4)
+
+
+def test_a_network_that_a_file_doesn_t_give_back_is_refused(market, tmp_path, monkeypatch):
+    """What training moved outside the buffers is lost, and a module whose code changed is another: either would forecast
+    something else, so the rebuilt network must give the trained one's outputs."""
+    day = ("2023-03-20", "2023-03-20")
+    recalled = TorchModel(module=Recalled, predictors=DAY, name="recalled", refit="1D", **FAST)
+    run_saved(recalled, market, tmp_path, test=day, horizon=1)
+    (path,) = saved_fits(tmp_path, "recalled")["path"]
+    with pytest.raises(ValueError, match="doesn't give the trained one's outputs"):
+        load_fit(path)
+    assert load_fit(path, check=False).seeds == FAST["seeds"]
+
+    model = TorchModel(module=RandomFeatures, predictors=DAY, name="changed", refit="1D", **FAST)
+    run_saved(model, market, tmp_path, test=day, horizon=1)
+    (path,) = saved_fits(tmp_path, "changed")["path"]
+    load_fit(path)
+    monkeypatch.setattr(RandomFeatures, "forward", lambda self, x: self.head(torch.sin(x @ self.proj)))
+    with pytest.raises(ValueError, match="doesn't give the trained one's outputs"):
+        load_fit(path)
+
+
+def test_a_block_s_fit_isn_t_replaced_by_another_one_of_the_same_block(market, tmp_path):
+    """A run extended within a refit block fits the block again and writes its file again. After its rows or settings
+    changed that is another fit, and the file would no longer be of the forecasts stored first."""
+    later = dict(test=WEEK, horizon=1, save_dir=str(tmp_path), save_weights=True, allow_manifest_mismatch=True)
+    model = daily(refit="7D")
+    first = run_saved(model, market, tmp_path, horizon=1)
+    (path,) = saved_fits(tmp_path, "adapter")["path"]
+    before = torch.load(path, weights_only=True)
+    revised = market.copy()
+    revised.loc["2023-03-01":"2023-03-09"] *= 1.05
+    for frame_, other in ((revised, model), (market, daily(refit="7D", lr=2 * FAST["lr"]))):
+        with pytest.raises(RuntimeError, match="holds the fit that made forecasts stored already"):
+            pipeline_of([other]).run(frame_, **later)
+        assert same_payload(before, torch.load(path, weights_only=True))
+        assert forecasts(tmp_path, model) == first
+    pipeline_of([model]).run(market, **later)  # the same rows and settings: the same fit
+    assert same_payload(before, torch.load(path, weights_only=True))
+    assert len(forecasts(tmp_path, model)) > len(first)
+
+
+def test_a_period_fit_refuses_rows_of_another_period(market, tmp_path):
+    day = ("2023-03-20", "2023-03-20")
+    run_saved(hourly(refit="1D"), market, tmp_path, test=day, horizon=1)
+    (folder,) = tmp_path.glob("*.weights")
+    fit = load_fit(saved_fits(folder)["path"][5])
+    assert fit.period == 5
+    own = issue_row(market, fit.anchor, period=5)
+    assert np.isfinite(fit.predict(own)).all()
+    assert np.array_equal(fit.predict(own), fit.predict(own.tz_convert("UTC")))  # by the instant, whatever its zone
+    for rows in (issue_row(market, fit.anchor, period=6), market.loc["2023-03-20"]):
+        with pytest.raises(ValueError, match="this fit forecasts period 5"):
+            fit.predict(rows)
+
+
 def test_blocks_that_share_a_column_and_a_day_whose_last_rows_lack_one(market, tmp_path):
     """The run reads each column's last finite value of the issue day: so does the day's last row, filled from the
     earlier."""
@@ -623,6 +735,17 @@ def test_a_validation_window_s_fits_are_written_beside_the_test_s(market, tmp_pa
         fit = load_fit(path)
         predicted = fit.predict(issue_row(market, fit.anchor))[0]
         assert [stored[(fit.anchor.isoformat(), period, 1)] for period in range(24)] == list(predicted)
+
+
+def test_a_run_of_later_days_isn_t_told_the_folder_s_fits_have_no_results(market, tmp_path):
+    """They have: of the earlier days, which this run has no forecast of. The advice was to remove the folder."""
+    model = daily(refit="1D")
+    arguments = dict(horizon=1, save_dir=str(tmp_path), save_weights=True, allow_manifest_mismatch=True)
+    pipeline_of([model]).run(market, test=("2023-03-20", "2023-03-20"), **arguments)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*holds .* fits of an earlier run")
+        pipeline_of([model]).run(market, test=("2023-03-21", "2023-03-21"), **arguments)
+    assert list(saved_fits(tmp_path, "adapter")["anchor"]) == days_of(*TEST)
 
 
 def test_a_parquet_run_extended_to_more_days_adds_their_fits(market, tmp_path):

@@ -815,6 +815,13 @@ class _Store:
         none to resume."""
         return bool(self._completed)
 
+    def issue_days(self) -> Dict[int, List[str]]:
+        """The issue days (ISO dates, sorted) with a forecast on file, by horizon."""
+        days: Dict[int, set] = {}
+        for _, horizon, run_date in self._completed:
+            days.setdefault(int(horizon), set()).add(run_date)
+        return {horizon: sorted(found) for horizon, found in days.items()}
+
     def _run_date(self, day_in_test: int) -> str:
         if self.test_start is None:
             raise ValueError("ResultStore needs test_start to resolve day_in_test to a calendar date")

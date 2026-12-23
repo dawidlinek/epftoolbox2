@@ -132,6 +132,7 @@ class TrainResult:
     `stats`: epochs trained and best early-stopping loss per member, the stack, its size, the number of stacks, steps per
     epoch, early-stopping rows, nominal rows, seconds.
 
+    `outputs_on(x)`: `predict(x)` that leaves the networks as they are, also those that move a buffer in `eval` mode.
     `states()`: each member's restored weights, copied to the CPU, a stack's slot taken out of the stacked tensors: the
     `state_dict` of a module the factory builds (parameters and saved buffers), which `load_state_dict` takes back, and
     the buffers a `state_dict` leaves out (`_unsaved_buffers`) as training left them.
@@ -145,6 +146,7 @@ class TrainResult:
     failed: np.ndarray
     stats: Dict[str, Any] = field(default_factory=dict)
     states: Optional[Callable[[], List[MemberState]]] = None
+    outputs_on: Optional[Callable[[np.ndarray], np.ndarray]] = None
     predict_seeds: Tuple[Optional[int], ...] = ()
     build_keys: Tuple[Tuple[int, int], ...] = ()
 
@@ -467,6 +469,12 @@ def train_members(
         out[failed] = np.nan
         return out
 
+    def outputs_on(rows: np.ndarray) -> np.ndarray:
+        with contextlib.ExitStack() as kept:
+            for f in fits:
+                kept.enter_context(f.buffers_kept())
+            return predict(rows)
+
     def states() -> List[MemberState]:
         return [f.state(j) for f in fits for j in range(f.real)]
 
@@ -476,6 +484,7 @@ def train_members(
         failed=failed,
         stats=stats,
         states=states,
+        outputs_on=outputs_on,
         predict_seeds=tuple(f.seed for f in fits for _ in range(f.real)),
         build_keys=tuple((int(m.key), int(m.stream)) for m in planned),
     )
@@ -666,9 +675,8 @@ class _LoopFit:
                     vl = math.inf
                 if vl < best_loss:
                     best_loss, bad, best_epoch = vl, 0, epoch
-                    with torch.no_grad():
-                        for k, v in module.state_dict().items():
-                            best[k].copy_(v)
+                    # A copy of its own dtype: a buffer registered as an integer may be assigned a float in `forward`.
+                    best = {k: v.detach().clone() for k, v in module.state_dict().items()}
                 else:
                     bad += 1
                     if bad >= s["patience"]:
@@ -684,6 +692,9 @@ class _LoopFit:
         self.best_val = np.array([best_loss if s["early"] else math.nan])
         self.failed = np.array([not finite or (s["early"] and not math.isfinite(best_loss))])
 
+    def buffers_kept(self):
+        return buffers_kept(self.module)
+
     def predict(self, rows: "torch.Tensor") -> np.ndarray:
         with torch.random.fork_rng(devices=self.devices), torch.no_grad():
             torch.manual_seed(self.seed)
@@ -698,16 +709,59 @@ class _LoopFit:
         )
 
 
+def _joined(prefix: str, name: str) -> str:
+    return f"{prefix}.{name}" if prefix else name
+
+
+def _is_counter(module: "torch.nn.Module", name: str) -> bool:
+    """Whether the module's buffer `name` is one of `nets.Dropout`'s own, not one a subclass added."""
+    return isinstance(module, nets.Dropout) and name in nets.DROPOUT_BUFFERS
+
+
 def _unsaved_buffers(module: "torch.nn.Module") -> List[str]:
     """The buffers the module's `state_dict` leaves out (`persistent=False`), which it may draw when it is built or
-    change as it trains and forecast from. Not those of `nets.Dropout`: they matter in training alone, and in a stack
+    change as it trains and forecast from. Not `nets.Dropout`'s own: they matter in training alone, and in a stack
     its step counts on until the stack's last member stops, whichever models share it."""
     return [
-        f"{prefix}.{name}" if prefix else name
+        _joined(prefix, name)
         for prefix, sub in module.named_modules()
-        if not isinstance(sub, nets.Dropout)
         for name in sorted(sub._non_persistent_buffers_set)
+        if not _is_counter(sub, name)
     ]
+
+
+def _tied_buffers(module: "torch.nn.Module") -> Dict[str, str]:
+    """Each buffer that is one tensor with an earlier one (two names registered with one `torch.zeros(k)`), and that one's
+    name: a stack holds the tensor under the first alone. A module used under two names has its buffers once."""
+    first: Dict[int, str] = {}
+    tied: Dict[str, str] = {}
+    for prefix, sub in module.named_modules():
+        for name, buffer in sub._buffers.items():
+            if buffer is not None:
+                full = _joined(prefix, name)
+                earlier = first.setdefault(id(buffer), full)
+                if earlier != full:
+                    tied[full] = earlier
+    return tied
+
+
+@contextlib.contextmanager
+def buffers_kept(module: "torch.nn.Module"):
+    """The module's buffers as they were once the block ends, whatever a forward in it did: each the same tensor, with the
+    same values."""
+    held = [
+        (sub, name, buffer, buffer.detach().clone())
+        for sub in module.modules()
+        for name, buffer in sub._buffers.items()
+        if buffer is not None
+    ]
+    try:
+        yield
+    finally:
+        with torch.no_grad():
+            for sub, name, buffer, values in held:
+                buffer.copy_(values)
+                sub._buffers[name] = buffer
 
 
 def _state_names(module: "torch.nn.Module", names: Sequence[str]) -> Dict[str, str]:
@@ -806,16 +860,26 @@ class _StackFit:
 
         # Buffers a module may move while it trains (a running mean): each member's are those of its own training, as in the
         # loop, though its slot is computed until the stack's last member stops. `nets.Dropout`'s are counters, set below.
-        dropouts = {name for name, sub in base.named_modules() if isinstance(sub, nets.Dropout)}
-        own = [name for name in buffers if name.rpartition(".")[0] not in dropouts]
-        saved = set(self.state_names.values())
+        counters = {
+            _joined(prefix, name)
+            for prefix, sub in base.named_modules()
+            for name in sub._buffers
+            if _is_counter(sub, name)
+        }
+        own = [name for name in buffers if name not in counters]
+        tied = _tied_buffers(base)
 
         def one_and_buffers(p, b, rows):
-            held = {
-                **p,
-                **b,
-            }  # `functional_call` leaves the buffers it ends with here, also those `forward` assigned anew
+            # `functional_call` leaves the buffers it ends with in `held`, also those `forward` assigned anew.
+            held = {**p, **b, **{name: b[first] for name, first in tied.items()}}
             out = functional_call(base, held, (inputs(rows),))
+            parted = [(first, name) for name, first in tied.items() if held[name] is not held[first]]
+            if parted:
+                raise RuntimeError(
+                    f"{type(base).__name__}: the buffers {parted[0][0]!r} and {parted[0][1]!r} are registered with one "
+                    "tensor and forward assigns them, which a stack can't tell apart: register each with a tensor of its "
+                    "own (torch.zeros(k) twice), or train with stack='loop'"
+                )
             return out, {name: held[name].detach() for name in own}
 
         moving_forward = vmap(one_and_buffers, in_dims=(0, 0, 0), randomness="error")
@@ -832,6 +896,11 @@ class _StackFit:
 
         S = len(slots)
         trained = [name for name, p in params.items() if p.requires_grad]
+        # What training moves but the optimiser: the buffers, and a parameter without a gradient that `forward` updates (an
+        # average of weights). (where it is held, its name, whether a `state_dict` has it).
+        saved = set(self.state_names.values())
+        moving = [(buffers, name, name in saved) for name in own]
+        moving += [(params, name, True) for name, p in params.items() if not p.requires_grad]
         plist = [params[name] for name in trained]
         opt = StackedAdam(plist, [m.lr for m in slots], weight_decay=s["weight_decay"])
         fit_idx, fit_ok = _padded([m.fit for m in slots], max(len(m.fit) for m in slots))
@@ -846,9 +915,7 @@ class _StackFit:
             xv, yv = X[vi], Y[vi]
             mv = M[vi] & torch.as_tensor(val_ok, device=device)[..., None]
         best = {name: params[name].detach().clone() for name in trained}
-        best_buffers = {
-            name: buffers[name].clone() for name in own if name in saved
-        }  # what the loop's state_dict holds
+        best_moving = {name: held[name].clone() for held, name, in_state in moving if in_state}
         best_loss = torch.full((S,), math.inf, dtype=s["dtype"], device=device)
         bad = torch.zeros(S, dtype=torch.long, device=device)
         active = torch.ones(S, dtype=torch.bool, device=device)
@@ -857,7 +924,7 @@ class _StackFit:
         for epoch in range(1, s["max_epochs"] + 1):
             base.train()
             running = active
-            before = {name: buffers[name].clone() for name in own}
+            before = [held[name].clone() for held, name, _ in moving] if s["early"] else []
             epochs += active.long()
             order = _row_orders(streams, epoch, fit_idx, fit_ok)
             for step in range(shapes.steps):
@@ -883,10 +950,10 @@ class _StackFit:
                 for name in trained:
                     p = params[name]
                     best[name].copy_(torch.where(improved.view((S,) + (1,) * (p.dim() - 1)), p, best[name]))
-                for name in own:
-                    buffers[name] = where_slot(running, buffers[name], before[name])  # a stopped member's stay
-                for name in best_buffers:
-                    best_buffers[name] = where_slot(improved, buffers[name], best_buffers[name])
+                for (held, name, in_state), old in zip(moving, before):
+                    held[name] = where_slot(running, held[name], old)  # a stopped member's stay
+                    if in_state:
+                        best_moving[name] = where_slot(improved, held[name], best_moving[name])
                 bad = torch.where(improved, torch.zeros_like(bad), bad + active.long())
                 active = active & (bad < s["patience"])
             if not bool(active[: self.real].any()):
@@ -895,7 +962,9 @@ class _StackFit:
             if s["early"]:
                 for name in trained:
                     params[name].copy_(best[name])
-                buffers.update(best_buffers)
+                for held, name, in_state in moving:
+                    if in_state:
+                        held[name] = best_moving[name]
             else:
                 best_epoch = epochs.clone()
             for p in params.values():
@@ -904,12 +973,28 @@ class _StackFit:
             for p in params.values():
                 finite &= torch.isfinite(p).reshape(S, -1).all(1)
             failed = ~finite | (~torch.isfinite(best_loss) if s["early"] else torch.zeros_like(finite))
+        made = [name for name, _ in base.named_buffers() if name not in buffers]
+        if made:
+            raise RuntimeError(
+                f"{type(base).__name__}: forward made the buffer {made[0]!r}, registered as None, which a stack holds no "
+                "values of its members for: register it with a tensor of its shape, or train with stack='loop'"
+            )
         base.eval()
         self.slots = S
         self.best_epoch = best_epoch.cpu().numpy()[: self.real]
         self.epochs = epochs.cpu().numpy()[: self.real]
         self.best_val = (best_loss.cpu().numpy() if s["early"] else np.full(S, math.nan))[: self.real]
         self.failed = failed.cpu().numpy()[: self.real]
+
+    @contextlib.contextmanager
+    def buffers_kept(self):
+        """The stack's buffers as they were once the block ends (`buffers_kept`)."""
+        held = self.buffers
+        self.buffers = {name: values.clone() for name, values in held.items()}
+        try:
+            yield
+        finally:
+            self.buffers = held
 
     def predict(self, rows: "torch.Tensor") -> np.ndarray:
         """rows (real members, m, k), padded to the stack's slots with copies of the first member's."""

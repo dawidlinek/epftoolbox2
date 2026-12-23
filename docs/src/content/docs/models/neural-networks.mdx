@@ -239,6 +239,9 @@ columns and bounds, plus the model's training settings, each seed's build keys a
 (`fit.target_mask` says which it did): no value, or under `newest_target="published"` a target not yet published by the
 issue time. A loaded seed is rebuilt from its own keys, as the trainer built it, so what its module draws when it is
 built is the run's too. A plain attribute that a module of yours changes while it trains isn't kept: make it a buffer.
+A file also holds what each trained seed gave for the fit's first training rows. `load_fit` compares the rebuilt network
+with it and raises a `ValueError` when they differ by more than rounding: the module or a scaler changed since, or
+training moved something no file holds. `load_fit(path, check=False)` loads such a fit anyway.
 The file is written with `torch.save` from plain values and tensors only, so `torch.load(path, weights_only=True)` reads
 it.
 
@@ -249,6 +252,11 @@ fit's target standardisation and [per-row target](/epftoolbox2/models/common-par
 made its forecast. With `normalise_by` or `zero_when` it reads that column too, so `x` must be a DataFrame that has it.
 An `output="day"` fit returns (rows, periods) and an `output="period"` fit (rows,), in EUR/MWh (the target's unit). A
 row with a missing input is NaN.
+
+`predict` forecasts whatever rows it gets, so three things are yours to watch. A date in `fit.train_dates` is a forecast
+of a row the fit trained on, not out of sample. On the day the clocks go forward a day fit still returns 24 numbers: the
+hour that doesn't exist has no stored forecast. And an array has no dates or names, so only its width is checked: give a
+DataFrame, whose columns are read by name and whose rows a period fit refuses if they are of another period.
 
 **When it is the stored forecast to the bit.** Give it the row the run forecast from: the issue day's last row (of its
 period, for a period fit). An `output="day"` fit reads each column's last value of the issue day, so where the last rows
@@ -271,7 +279,10 @@ back-transform.
 - **A file that can't be written stops the run.** A fit's file is written before its forecasts are stored, so a stored
   forecast of a run with `save_weights=True` has its fit on disk.
 - **A resume writes only the fits it makes.** Stored forecasts are never fitted again, so their files stay as they are.
-  A fit made again after an interruption writes over its file. A run that saved no weights, resumed with
+  A fit made again after an interruption, or by a run extended within a refit block, writes over its file with the same
+  fit. If its training rows or settings changed in between (`allow_manifest_mismatch=True`), the run stops with a
+  `RuntimeError` instead: the file is of forecasts stored already, so save the new ones to another `save_dir`. A run that
+  saved no weights, resumed with
   `save_weights=True`, writes files for the forecasts still to come only, and warns. So does a run without results whose
   folder still holds an earlier run's fits: remove the folder first if the two differ.
 - **Only networks have weights.** `save_weights=True` without `save_dir`, or on a pipeline without a network, raises
@@ -282,8 +293,8 @@ back-transform.
 - **They aren't the stored fits of live operation.** `ModelPipeline.refit()` keeps the fits a daily forecast reads, and
   a neural network has none there.
 - **A class without an import path** (a notebook's or a script's) needs the class when the fit is loaded:
-  `load_fit(path, module=MyNet)`. Nothing can check that it is the class that was trained, so keep its code with
-  the results. An importable class whose source changed since the fit loads with a warning (its `module_hash`).
+  `load_fit(path, module=MyNet)`, so keep its code with the results. An importable class whose source changed since the
+  fit loads with a warning (its `module_hash`), as long as its networks still give the trained ones' outputs.
 - **Size.** A file is mostly its training rows and its weights: 728 days × 175 inputs is about 1 MB, and four
   `[256, 128]` seeds are about 1.3 MB. A year of weekly refits at seven horizons is 364 files. With `refit=None`, every
   forecast is a file of its own.
@@ -426,7 +437,9 @@ class ResidualMLP(torch.nn.Module):
 Layers from `torch.nn` work too: in a stack their initial weights come from torch's generator seeded by the member, and in the
 loop any layer works, `torch.nn.Dropout` and batch norm included. A buffer that your `forward` moves while it trains, such as a
 running mean, is each member's own in a stack as in the loop: it stops with the member's training, and one in the `state_dict`
-goes back to the best epoch's with the weights.
+goes back to the best epoch's with the weights. A stack refuses two kinds of buffer with a `RuntimeError`, which the loop
+trains: one registered as `None` that `forward` fills, and two registered with one tensor that `forward` then assigns
+(give each its own `torch.zeros(k)`).
 
 ## The trainer's rules
 

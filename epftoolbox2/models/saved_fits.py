@@ -13,6 +13,7 @@ predictor function's list. A file holds:
 - the fit's training rows as the fit read them before any scaling: their local dates, their raw inputs (the list's
   columns, in its order) and targets (each divided by its row's value with `normalise_by`), the binary-column mask and
   the scaler spec, and the target transform (each period's Invariant);
+- each seed's outputs for its first training rows, which `load_fit` compares the rebuilt networks with;
 - the unit (period, horizon, anchor, window, list hash), a per-row target's columns and bounds, the model's training
   settings and the torch and library versions.
 
@@ -33,7 +34,8 @@ plain attribute) is lost, so keep such a thing in a buffer.
 Nothing of a run changes with `save_weights`: not its forecasts, records or manifest. A fit that failed (a seed
 diverged, a `fit_error`) writes nothing, nor does a forecast made without a fit (`zero_when`). A resumed run fits only
 what isn't stored yet, so it writes the files of those fits alone; a fit made again (a block resumed partway) writes the
-same file over the old one. A model trained in a torch stack with others (`_torch.groups`) writes the files of its own
+same file over the old one, and stops the run if its training rows or settings are others now (`_refuse_another_fit`):
+the file is of forecasts stored already. A model trained in a torch stack with others (`_torch.groups`) writes the files of its own
 run. The files are written with `torch.save` and read with `torch.load(weights_only=True)`: plain values and tensors, no
 pickled objects.
 
@@ -56,7 +58,8 @@ import numpy as np
 import pandas as pd
 
 from . import _row_target
-from ._calendar import refit_from_of, rule_name
+from ._calendar import refit_anchor, refit_from_of, rule_name
+from ._contract import period_index
 
 __all__ = ["FORMAT", "WEIGHTS_SUFFIX", "SavedFit", "load_fit", "saved_fits", "weights_dir_of"]
 
@@ -64,6 +67,13 @@ FORMAT = "epftoolbox2-network-fit-2"
 # The directory of a model's files, next to its results: `<model>.weights`.
 WEIGHTS_SUFFIX = ".weights"
 FILE_SUFFIX = ".pt"
+# How far a rebuilt network's output for its fit's first training rows may be from the trained one's, relative to
+# 1 + its size in the scaled target space: rounding (another device, a stack's slot run alone), with TF32's coarser one.
+CHECK_TOLERANCE, CHECK_TOLERANCE_TF32 = 1e-3, 3e-2
+# What training gives a fit from its rows and settings: the rest of a file says which fit it is.
+_OF_THE_TRAINING = frozenset(
+    ("members", "unsaved_buffers", "best_epoch", "epochs", "check", "runtime", "target_center", "target_scale")
+)
 _NAME = re.compile(
     r"^(?P<anchor>\d{4}-\d{2}-\d{2})_h(?P<horizon>\d+)(?:_p(?P<period>\d+))?(?:_w(?P<member>\d+))?"
     r"(?:_l(?P<list_hash>[0-9a-f]+))?\.pt\Z"
@@ -108,6 +118,60 @@ def _plain(value: Any) -> Any:
     return _plain_number(value)
 
 
+def _scaled_inputs(
+    spec: Any, train_x, train_y, scalable_mask, predictors, values: np.ndarray
+) -> Tuple[Any, np.ndarray]:
+    """(the fit's scaler refitted on its training rows, the networks' inputs for the raw `values`). A day fit's scaler
+    scales its inputs alone (`train_y` None: its targets go through each period's Invariant); a period fit's
+    standardises its target too, which `SavedFit.predict` maps back."""
+    from ..scalers.registry import make_scaler
+
+    scaler = make_scaler(spec)
+    y = np.zeros(len(train_x)) if train_y is None else np.array(train_y)
+    _, _, scaled = scaler.fit_transform(
+        np.array(train_x), y, np.array(values), scalable_mask=np.array(scalable_mask), columns=list(predictors)
+    )
+    return scaler, scaled
+
+
+def _same(one: Any, other: Any) -> bool:
+    """Whether two entries of a file hold the same values (NaN equal to NaN)."""
+    import torch
+
+    if isinstance(one, torch.Tensor) and isinstance(other, torch.Tensor):
+        return one.dtype == other.dtype and np.array_equal(
+            one.numpy(), other.numpy(), equal_nan=one.is_floating_point()
+        )
+    if isinstance(one, dict) and isinstance(other, dict):
+        return one.keys() == other.keys() and all(_same(value, other[key]) for key, value in one.items())
+    if isinstance(one, (list, tuple)) and isinstance(other, (list, tuple)):
+        return len(one) == len(other) and all(map(_same, one, other))
+    return type(one) is type(other) and bool(one == other)
+
+
+def _refuse_another_fit(path: Path, payload: Dict[str, Any], save: Any, unit: Any) -> None:
+    """A RuntimeError if `path` holds the fit behind forecasts that are stored already and `payload` is another one:
+    trained on other rows or with other settings (a run extended within a refit block after its data or the model
+    changed). The file would then be of the block's new forecasts alone. The same rows and settings write the same fit
+    over it, up to the rounding of another machine."""
+    import torch
+
+    stored = save.run["stored_days"].get(int(unit.horizon), ())
+    if not path.exists() or not any(
+        (datetime.date.fromisoformat(day) if save.rule is None else refit_anchor(day, save.rule)) == unit.anchor
+        for day in stored
+    ):
+        return
+    old = torch.load(path, map_location="cpu", weights_only=True)
+    changed = [key for key in payload if key not in _OF_THE_TRAINING and not _same(old.get(key), payload[key])]
+    if changed:
+        raise RuntimeError(
+            f"{path.name} holds the fit that made forecasts stored already, and this run's fit for the same block isn't "
+            f"it ({', '.join(changed)} differ): one file can't hold both. Run into another save_dir, or without "
+            "save_weights"
+        )
+
+
 def write_fit(model: Any, fitted: Any, target: Any, context: Any) -> Path:
     """Write one fit of `model` (a `TorchModel`) to its file in the run's directory and return the path: `fitted` is the
     model's `_Fitted`, `target` its target transform (a period unit's, fitted by the model; a day unit's is the
@@ -116,7 +180,7 @@ def write_fit(model: Any, fitted: Any, target: Any, context: Any) -> Path:
     import torch
 
     from .. import __version__
-    from .torch_model import DTYPE
+    from .torch_model import DTYPE, _torch_scope_of
 
     save, unit, result = context.save, context.unit, fitted.result
     run = save.run
@@ -125,6 +189,12 @@ def write_fit(model: Any, fitted: Any, target: Any, context: Any) -> Path:
     sizes = model._block_sizes()
     row_target = save.row_target
     states = result.states()
+    check_rows = save.train_x[: int(save.call_rows or 1)]
+    _, check_inputs = _scaled_inputs(
+        save.scaler, save.train_x, None if day_unit else save.train_y, save.scalable_mask, save.predictors, check_rows
+    )
+    with _torch_scope_of(model, fitted.device):
+        check = result.outputs_on(check_inputs)
     payload: Dict[str, Any] = {
         "format": FORMAT,
         "model": run["model"],
@@ -139,6 +209,7 @@ def write_fit(model: Any, fitted: Any, target: Any, context: Any) -> Path:
         "output": "day" if day_unit else "period",
         "periods": int(run["periods"]),
         "freq": run["freq"],
+        "timezone": run["timezone"],
         "period": None if day_unit else int(unit.period),
         "horizon": int(unit.horizon),
         "anchor": unit.anchor.isoformat(),
@@ -167,6 +238,7 @@ def write_fit(model: Any, fitted: Any, target: Any, context: Any) -> Path:
         "build_keys": [list(keys) for keys in result.build_keys],
         "best_epoch": [int(epoch) for epoch in result.best_epoch],
         "epochs": [int(epoch) for epoch in result.stats["epochs"]],
+        "check": torch.from_numpy(np.array(check, dtype=np.float64)),
         "training": _plain(model._training_kwargs()),
         "runtime": {
             "torch": str(torch.__version__),
@@ -183,6 +255,7 @@ def write_fit(model: Any, fitted: Any, target: Any, context: Any) -> Path:
         unit.anchor, unit.horizon, unit.period, unit.member if save.window_list else None, context.list_hash
     )
     path = directory / name
+    _refuse_another_fit(path, payload, save, unit)
     # A name of its own in the same directory (the permissions of any file the process writes), moved into place once
     # whole.
     temporary = directory / f".{name}.{uuid.uuid4().hex}.tmp"
@@ -212,7 +285,7 @@ class SavedFit:
     (the model's training settings), `runtime` (the torch and library versions, device and stack the fit ran with),
     `members` (one `torch.nn.Module` per seed, in eval mode)."""
 
-    def __init__(self, payload: Dict[str, Any], path: Path, module: Optional[type] = None):
+    def __init__(self, payload: Dict[str, Any], path: Path, module: Optional[type] = None, check: bool = True):
         if payload.get("format") != FORMAT:
             raise ValueError(
                 f"{path}: not a saved network fit of this format ({payload.get('format')!r}, expected {FORMAT!r})"
@@ -234,6 +307,7 @@ class SavedFit:
         self.inputs = payload["inputs"]
         self.periods = payload["periods"]
         self.freq = payload["freq"]
+        self.timezone = payload["timezone"]
         self.train_dates = pd.DatetimeIndex(payload["train_dates"], name="date")
         self.train_x = payload["train_x"].numpy()
         self.train_y = payload["train_y"].numpy()
@@ -256,6 +330,8 @@ class SavedFit:
         self._scale = payload["target_scale"].numpy()
         self._module_class = self._resolve(module)
         self.members = self._build_members()
+        if check:
+            self._check_members()
 
     def __repr__(self) -> str:
         where = f"period {self.period}, " if self.period is not None else ""
@@ -324,7 +400,14 @@ class SavedFit:
                 # layers by its stream), so a plain attribute the build draws is the run's too; then its weights and
                 # buffers.
                 net = _build(factory, SimpleNamespace(key=key, stream=stream), device, dtype)
-                net.load_state_dict(state, strict=True)
+                owners = dict(net.named_modules())
+                for name, value in state.items():  # a buffer registered as None, which training's first batch made
+                    owner, _, buffer = name.rpartition(".")
+                    if owner in owners and owners[owner]._buffers.get(buffer, value) is None:
+                        owners[owner]._buffers[buffer] = value.clone()
+                # Each entry the module's own tensor, with its dtype: two buffers registered with one tensor, or one
+                # registered as an integer, may hold other values since `forward` assigned them.
+                net.load_state_dict({name: value.clone() for name, value in state.items()}, strict=True, assign=True)
                 for name, value in unsaved.items():  # as training left it, whatever shape it was built with
                     owner, _, buffer = name.rpartition(".")
                     setattr(net.get_submodule(owner), buffer, value.clone())
@@ -332,8 +415,47 @@ class SavedFit:
                 out.append(net)
         return out
 
+    def _check_members(self) -> None:
+        """A ValueError if a rebuilt network doesn't give what the trained one gave for the fit's first training rows: its
+        module changed since, or keeps what training moved outside its parameters and buffers, or the scaler changed."""
+        from ._torch.trainer import buffers_kept
+
+        expected = self._payload["check"].numpy()
+        with contextlib.ExitStack() as kept:
+            for net in self.members:
+                kept.enter_context(buffers_kept(net))
+            got = self._members_out(self._scaled(self.train_x[: expected.shape[1]])[1], "cpu")
+        allowed = CHECK_TOLERANCE_TF32 if self.runtime["tf32"] else CHECK_TOLERANCE
+        off = np.abs(got - expected) / (1.0 + np.abs(expected))
+        if not (off <= allowed).all():
+            raise ValueError(
+                f"{self.path}: the rebuilt network doesn't give the trained one's outputs (up to {np.nanmax(off):.2g} apart "
+                f"on the fit's first training rows, in scaled units): {self.module}, or the epftoolbox2 version "
+                f"({self.runtime['epftoolbox2']} trained it), changed since, or the module changes something in training that "
+                "is neither a parameter nor a buffer. Its forecasts wouldn't be the run's; load_fit(path, check=False) "
+                "loads it anyway"
+            )
+
+    def _refuse_other_periods(self, x: pd.DataFrame) -> None:
+        """A ValueError if a period fit gets a row of another period, by a time-zone-aware index's local time."""
+        if (
+            self.period is None
+            or self.timezone is None
+            or not isinstance(x.index, pd.DatetimeIndex)
+            or x.index.tz is None
+        ):
+            return
+        periods = period_index(x.index.tz_convert(self.timezone), self.freq)
+        other = np.flatnonzero(periods != self.period)
+        if other.size:
+            raise ValueError(
+                f"{self.model}: this fit forecasts period {self.period}, and the row of {x.index[other[0]]} is of period "
+                f"{int(periods[other[0]])}: give it the issue rows of its own period"
+            )
+
     def _values(self, x: Any) -> np.ndarray:
         if isinstance(x, pd.DataFrame):
+            self._refuse_other_periods(x)
             missing = [name for name in self.predictors if name not in x.columns]
             if missing:
                 raise KeyError(f"{self.model}: the frame lacks {missing[:5]}{' ...' if len(missing) > 5 else ''}")
@@ -374,16 +496,8 @@ class SavedFit:
 
     def _scaled(self, values: np.ndarray) -> Any:
         """(the fit's scaler refitted on its training rows, the networks' inputs for `values`)."""
-        from ..scalers.registry import make_scaler
-
-        scaler = make_scaler(self.scaler)
-        # A day fit's scaler scales its inputs alone (its targets go through each period's Invariant); a period fit's
-        # standardises its target too, which `predict` maps back.
-        y = np.zeros(len(self.train_x)) if self.output == "day" else self.train_y.copy()
-        _, _, scaled = scaler.fit_transform(
-            self.train_x.copy(), y, values.copy(), scalable_mask=self.scalable_mask.copy(), columns=self.predictors
-        )
-        return scaler, scaled
+        train_y = None if self.output == "day" else self.train_y
+        return _scaled_inputs(self.scaler, self.train_x, train_y, self.scalable_mask, self.predictors, values)
 
     def scale(self, x: Any) -> np.ndarray:
         """The inputs the networks get for `x` (a DataFrame with the `predictors` columns, a Series of one row, or an
@@ -477,19 +591,21 @@ class SavedFit:
         return _row_target.scaled_back(self._row_target, forecast, scale) if _row_target.usable_scale(scale) else np.nan
 
 
-def load_fit(path: Union[str, Path], module: Optional[type] = None) -> SavedFit:
+def load_fit(path: Union[str, Path], module: Optional[type] = None, check: bool = True) -> SavedFit:
     """Read one fit a run wrote with `save_weights=True` (see `saved_fits` for a model's files) and rebuild its networks
     on the CPU.
 
     `module` is the network's class for a fit whose module has no import path (a notebook's or a script's class); a fit
-    of an importable class imports it by its path, and warns when its source changed since the fit (`module_hash`)."""
+    of an importable class imports it by its path, and warns when its source changed since the fit (`module_hash`).
+    Each network is checked against the outputs the trained one gave for the fit's first training rows, and a ValueError
+    raised if they differ by more than rounding; `check=False` loads it unchecked."""
     import torch
 
     path = Path(path)
     payload = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(payload, dict):
         raise ValueError(f"{path}: not a saved network fit")
-    return SavedFit(payload, path, module)
+    return SavedFit(payload, path, module, check)
 
 
 def saved_fits(directory: Union[str, Path], model: Optional[str] = None) -> pd.DataFrame:
