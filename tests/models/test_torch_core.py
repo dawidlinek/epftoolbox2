@@ -608,11 +608,112 @@ class Viewed(torch.nn.Module):
         return self.layer(x) + self.weight.sum()
 
 
+class Forward(torch.nn.Module):
+    """A layer whose output `move(self, x)` shifts: what the module keeps in `kept`, and how it moves it, is the case's."""
+
+    def __init__(self, kept, move, prepare=lambda self: None):
+        super().__init__()
+        self.layer = nets.Linear(K, P)
+        self.register_buffer("mean", torch.zeros(K))
+        self.kept, self.move = kept(), move
+        prepare(self)
+
+    def forward(self, x):
+        return self.layer(x) + self.move(self, x)
+
+
+class Clock:
+    """An object that shows nothing of its state."""
+
+    def __init__(self):
+        self.now = 0.0
+
+
+def _tick(self, x):
+    self.kept += self.training
+    return 0.01 * self.kept
+
+
+def _cool(self, x):
+    if self.training:
+        self.kept["temperature"] *= 0.97
+    return self.kept["temperature"]
+
+
+def _clock(self, x):
+    self.kept.now += 0.01 * self.training
+    return self.kept.now
+
+
+def _draw(self, x):
+    return 0.1 * float(self.kept.normal()) if self.training else 0.0
+
+
+def _first_mean(self, x):
+    if self.training:
+        now = x.detach().mean()
+        self.kept = now if self.kept is None else 0.9 * self.kept + 0.1 * now
+    return self.kept
+
+
+def _listed_mean(self, x):
+    if self.training:
+        self.mean.mul_(0.9).add_(0.1 * x.detach().mean(-2))
+    return self.kept[0].sum()
+
+
+def _adapt(self, x):
+    if not self.training:
+        self.mean = 0.9 * self.mean + 0.1 * x.detach().mean(-2)
+    return self.mean.sum()
+
+
+def _tie(self):
+    self.other = nets.Linear(K, P)
+    self.other.weight.data = self.layer.weight.data
+
+
+def _start(self):
+    self.kept = self.layer.weight.detach()
+
+
+def _hide(self):
+    self.kept = [torch.nn.Linear(K, P)]
+
+
 UNSTACKED = {
+    "a plain tensor moved in place": (
+        lambda: Forward(lambda: torch.zeros(()), _tick),
+        "changes the plain attribute 'kept'",
+    ),
+    "a number in a dict": (lambda: Forward(lambda: {"temperature": 1.0}, _cool), "changes the plain attribute 'kept'"),
+    "a number in an object": (lambda: Forward(Clock, _clock), "changes the plain attribute 'kept'|aren't built alike"),
+    "a numpy generator": (
+        lambda: Forward(lambda: np.random.default_rng(3), _draw),
+        "changes the plain attribute 'kept'|aren't built alike",
+    ),
+    "a mean that starts as None": (lambda: Forward(lambda: None, _first_mean), "changes the plain attribute 'kept'"),
+    "a buffer read from a list": (
+        lambda: Forward(list, _listed_mean, lambda self: self.kept.append(self.mean)),
+        "'kept' holds weights, a buffer or a layer",
+    ),
+    "a buffer moved by a forecast": (lambda: Forward(list, _adapt), "changes 'mean' when it forecasts"),
+    "weights tied through .data": (
+        lambda: Forward(list, lambda self, x: self.other(x), _tie),
+        "'other.weight' is a view of 'layer.weight'",
+    ),
+    "its first weights, detached": (
+        lambda: Forward(list, lambda self, x: (self.layer.weight - self.kept).sum(), _start),
+        "'kept' holds weights, a buffer or a layer",
+    ),
+    "a layer in a list": (
+        lambda: Forward(list, lambda self, x: self.kept[0](x), _hide),
+        "'kept' holds weights, a buffer or a layer",
+    ),
     "two buffers of one tensor, assigned": (lambda: Moments(K, P), "registered with one tensor"),
     "a buffer made by forward": (lambda: Lazy(K, P), "registered as None"),
     "a buffer over a weight's memory": (Viewed, "is a view of"),
-    "weights in a list": (ByList, "aren't built alike|somewhere else"),
+    "weights in a list": (ByList, "'held' holds weights, a buffer or a layer"),
     "a function made in __init__": (ByFunction, "aren't built alike"),
     "an attribute drawn at build": (Drawn, "aren't built alike"),
     "a count of training calls": (lambda: Calls(True), "changes the plain attribute 'count'"),
@@ -640,8 +741,30 @@ def test_a_module_no_stack_computes_trains_in_a_loop(monkeypatch, factory, match
     with pytest.warns(RuntimeWarning, match=match):
         fallen = fit(keys, spans(len(keys)), factory=factory, pad_to=2)
     assert fallen.stats["stacks"] == 0
-    assert np.array_equal(fallen.predict(issue), loop.predict(issue))
+    for _ in range(2):  # a forecast may move what the next one starts from
+        assert np.array_equal(fallen.predict(issue), loop.predict(issue))
     assert fallen.stats["epochs"].tolist() == loop.stats["epochs"].tolist()
+
+
+@pytest.mark.parametrize("early_stopping", [0.2, 0.0])
+def test_a_module_with_constants_and_a_training_mean_stays_in_its_stack(recwarn, early_stopping):
+    """The refusals above are of what moves, not of plain attributes."""
+
+    def mean(self, x):
+        if self.training:
+            self.mean.mul_(0.9).add_(0.1 * x.detach().mean(-2))
+        return self.kept["scale"] * self.mean.sum() + self.kept["sizes"][0] * self.kept["grid"].sum()
+
+    def factory():
+        return Forward(lambda: {"scale": 0.5, "sizes": [1, 2], "grid": torch.ones(2), "of": Clock}, mean)
+
+    _, _, issue = data()
+    loop, stacked = (
+        fit([1, 2], spans(2), factory=factory, stack=stack, pad_to=2, early_stopping=early_stopping)
+        for stack in ("loop", "vmap")
+    )
+    assert stacked.stats["stacks"] == 1 and not [w for w in recwarn if w.category is RuntimeWarning]
+    np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=1e-4, atol=1e-4)
 
 
 def test_a_hook_over_the_module_moves_the_stack_s_own_buffers():

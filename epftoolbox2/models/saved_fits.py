@@ -64,7 +64,7 @@ from ._contract import period_index
 
 __all__ = ["FORMAT", "WEIGHTS_SUFFIX", "SavedFit", "load_fit", "saved_fits", "weights_dir_of"]
 
-FORMAT = "epftoolbox2-network-fit-3"
+FORMAT = "epftoolbox2-network-fit-4"
 # The directory of a model's files, next to its results: `<model>.weights`.
 WEIGHTS_SUFFIX = ".weights"
 FILE_SUFFIX = ".pt"
@@ -455,6 +455,7 @@ class SavedFit:
         got = self._members_out(networks, self._payload["check_rows"].numpy(), "cpu")
         allowed = CHECK_TOLERANCE_TF32 if self.runtime["tf32"] else CHECK_TOLERANCE
         off = np.abs(got - expected) / (1.0 + np.abs(expected))
+        off = np.where((got == expected) | (np.isnan(got) & np.isnan(expected)), 0.0, off)  # the run's may be no number
         if not (off <= allowed).all():
             raise ValueError(
                 f"{self.path}: the rebuilt network doesn't give the trained one's outputs (up to {np.nanmax(off):.2g} apart "
