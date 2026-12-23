@@ -668,6 +668,10 @@ def _adapt(self, x):
     return self.mean.sum()
 
 
+def _sparse_sum(self, x):
+    return torch.sparse.mm(self.mix, x.T).T.sum(-1, keepdim=True)
+
+
 def _tie(self):
     self.other = nets.Linear(K, P)
     self.other.weight.data = self.layer.weight.data
@@ -705,6 +709,10 @@ UNSTACKED = {
     "its first weights, detached": (
         lambda: Forward(list, lambda self, x: (self.layer.weight - self.kept).sum(), _start),
         "'kept' holds weights, a buffer or a layer",
+    ),
+    "a sparse buffer": (
+        lambda: Forward(list, _sparse_sum, lambda self: self.register_buffer("mix", torch.eye(K).to_sparse())),
+        "'mix' is a sparse tensor",
     ),
     "a layer in a list": (
         lambda: Forward(list, lambda self, x: self.kept[0](x), _hide),
@@ -765,6 +773,30 @@ def test_a_module_with_constants_and_a_training_mean_stays_in_its_stack(recwarn,
     )
     assert stacked.stats["stacks"] == 1 and not [w for w in recwarn if w.category is RuntimeWarning]
     np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=1e-4, atol=1e-4)
+
+
+class Steps(torch.nn.Module):
+    """Refers to its registered layers in a list and by a method of one, and holds a sparse constant and a bfloat16 one."""
+
+    def __init__(self):
+        super().__init__()
+        self.a, self.b = nets.Linear(K, 4), nets.Linear(4, P)
+        self.steps, self.last = [self.a, self.b], self.b.forward
+        self.half = torch.ones(2, dtype=torch.bfloat16)
+        self.grid = torch.eye(K).to_sparse()
+
+    def forward(self, x):
+        return self.last(torch.tanh(self.steps[0](x))) + self.half.sum().to(x.dtype)
+
+
+@pytest.mark.parametrize("keys", [[1, 2], [1]], ids=["two networks", "one"])
+def test_a_module_that_refers_to_its_own_layers_stays_in_its_stack(recwarn, keys):
+    """A layer in a list differed by its `training` flag alone, and a sparse or bfloat16 tensor stopped the run."""
+    _, _, issue = data()
+    loop, stacked = (fit(keys, spans(len(keys)), factory=Steps, stack=stack, pad_to=2) for stack in ("loop", "vmap"))
+    print([str(w.message) for w in recwarn])
+    np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=1e-4, atol=1e-4)
+    assert stacked.stats["stacks"] == 1 and not [w for w in recwarn if w.category is RuntimeWarning]
 
 
 def test_a_hook_over_the_module_moves_the_stack_s_own_buffers():

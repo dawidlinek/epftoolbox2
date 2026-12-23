@@ -918,7 +918,10 @@ def _describe(value: Any) -> Any:
     import torch
 
     if isinstance(value, torch.Tensor):
-        data = value.detach().cpu().contiguous().numpy().tobytes()
+        value = value.detach().cpu()
+        value = value if value.layout is torch.strided else value.to_dense()
+        # Its bytes: numpy has no bfloat16.
+        data = value.resolve_conj().resolve_neg().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes()
         return ("tensor", tuple(value.shape), str(value.dtype), hashlib.blake2b(data, digest_size=16).hexdigest())
     if isinstance(value, np.ndarray):  # every element (a repr shortens a large array)
         data = np.ascontiguousarray(value).tobytes() if value.dtype != object else repr(value.tolist()).encode()

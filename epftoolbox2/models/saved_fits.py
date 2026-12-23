@@ -430,7 +430,8 @@ class SavedFit:
                         continue
                     held = owners[owner]._buffers[buffer]
                     parted = name in tied and not torch.equal(value, saved.get(tied[name], value))
-                    viewed = held is not None and (name in views or 0 in held.stride())  # 0: `expand`ed
+                    strided = held is not None and held.layout is torch.strided
+                    viewed = name in views or (strided and 0 in held.stride())  # 0: `expand`ed
                     if held is None or held.dtype != value.dtype or held.shape != value.shape or parted or viewed:
                         owners[owner]._buffers[buffer] = value.clone()
                 net.load_state_dict(state, strict=True)
