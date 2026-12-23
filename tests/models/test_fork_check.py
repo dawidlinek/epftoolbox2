@@ -209,9 +209,11 @@ def test_what_a_spawned_worker_can_import(monkeypatch):
     with pytest.raises(TypeError, match=r"^__main__:Mine: .* they are spawned \(why\)"):
         check([(OLSModel, {}), (OLSModel, {"module": key})], "why")
     loss = [(OLSModel, {"loss": "__main__:my_loss"})]
-    check(loss, "why")  # pytest's main module, or a script's, runs again in a worker
     main = types.ModuleType("__main__")
-    monkeypatch.setitem(sys.modules, "__main__", main)  # a notebook's has no file
+    monkeypatch.setitem(sys.modules, "__main__", main)
+    main.__file__ = __file__  # a script, which a worker runs again
+    check(loss, "why")
+    del main.__file__  # a notebook
     check([(OLSModel, {"loss": "mae"})], "why")
     with pytest.raises(TypeError, match=r"^__main__:my_loss: "):
         check(loss, "why")
