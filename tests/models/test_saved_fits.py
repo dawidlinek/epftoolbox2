@@ -173,19 +173,71 @@ class Moving(torch.nn.Module):
         return self.layer(x) + 0.1 * float(self.rng.normal())
 
 
-class Uncopied(torch.nn.Module):
-    """Keeps its last output with its graph, which `copy.deepcopy` refuses."""
+class Keeps(torch.nn.Module):
+    """Keeps its last output, with its graph or as a stack's own kind of tensor, and has one layer under two names:
+    `copy.deepcopy` refuses it once it has been called."""
 
     def __init__(self, n_inputs, n_outputs):
         super().__init__()
         self.layer = nets.Linear(n_inputs, n_outputs)
+        self.again = self.layer
         self.last = None
 
     def forward(self, x):
-        out = self.layer(x)
+        self.last = self.again(x)
+        return self.last
+
+
+class Shared(torch.nn.Module):
+    """Buffers without memory of their own: one value expanded over the inputs, and two views of one tensor, each assigned
+    in training."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.register_buffer("scale", torch.full((1,), 0.5).expand(n_inputs), persistent=False)
+        z = torch.zeros(n_inputs, 1)
+        self.register_buffer("mean", z)
+        self.register_buffer("size", z.view(-1))
+
+    def forward(self, x):
         if self.training:
-            self.last = out
-        return out
+            now = x.detach()
+            self.mean = 0.9 * self.mean + 0.1 * now.mean(-2)[:, None]
+            self.size = 0.9 * self.size + 0.1 * now.abs().mean(-2)
+        return self.layer((x - self.mean[:, 0]) * self.scale / (1.0 + self.size))
+
+
+class Started(torch.nn.Module):
+    """A buffer over a weight's own memory, which training moves with it."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.register_buffer("weight", self.layer.weight.detach())
+
+    def forward(self, x):
+        return self.layer(x) + self.weight.sum()
+
+
+class Hooked(torch.nn.Module):
+    """A hook, a function over the module, moves a buffer at every call and keeps what `forward` reads."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.register_buffer("mean", torch.zeros(n_inputs))
+        self.features = None
+
+        def track(module, args, out):
+            self.mean.mul_(0.9).add_(0.1 * args[0].detach().mean(-2))
+            self.features = args[0]
+
+        self.layer.register_forward_hook(track)
+
+    def forward(self, x):
+        out = self.layer(x)
+        return out + 0.1 * self.features.sum(-1, keepdim=True) + self.mean.sum()
 
 
 class Centred(torch.nn.Module):
@@ -583,8 +635,8 @@ def test_a_network_that_a_file_doesn_t_give_back_is_refused(market, tmp_path, mo
 @pytest.mark.parametrize("what", ["parameter", "buffer", "attribute", "generator"])
 @pytest.mark.parametrize("stack", ["loop", "vmap"])
 def test_a_module_that_moves_as_it_forecasts_forecasts_the_same_with_its_weights_saved(market, tmp_path, stack, what):
-    """The outputs a file keeps for the check at load come from a copy: the trained network's own next call would start
-    from what theirs moved (up to 60 EUR/MWh off)."""
+    """The outputs a file keeps for the check at load are the run's own first ones: one more call of the trained network
+    would move what the next one starts from (up to 60 EUR/MWh off)."""
     model = TorchModel(
         module=Moving,
         module_params={"what": what},
@@ -600,13 +652,23 @@ def test_a_module_that_moves_as_it_forecasts_forecasts_the_same_with_its_weights
     assert len(saved_fits(tmp_path / "with", "moving")) == 1
 
 
-def test_a_module_that_can_t_be_copied_is_saved_without_the_check(market, tmp_path):
-    model = TorchModel(module=Uncopied, predictors=DAY, name="uncopied", refit="1D", stack="loop", **FAST)
-    stored = run_saved(model, market, tmp_path, test=("2023-03-20", "2023-03-20"), horizon=1)
-    (path,) = saved_fits(tmp_path, "uncopied")["path"]
-    assert torch.load(path, weights_only=True)["check"] is None
+@pytest.mark.parametrize("early_stopping", [0.2, 0.0])
+@pytest.mark.parametrize("stack", ["loop", "vmap"])
+@pytest.mark.parametrize("module", [Keeps, Shared, Started, Hooked])
+def test_a_module_that_is_hard_to_rebuild_is_checked_and_loads(market, tmp_path, module, stack, early_stopping):
+    """Each was saved without the check, or refused at load though its file was sound."""
+    settings = dict(FAST, early_stopping=early_stopping)
+    model = TorchModel(module=module, predictors=DAY, name="hard", refit="1D", stack=stack, **settings)
+    days = dict(test=("2023-03-20", "2023-03-20"), horizon=1)
+    stored = run_saved(model, market, tmp_path / "with", **days)
+    assert stored == run_saved(model, market, tmp_path / "without", save_weights=False, **days)
+    (path,) = saved_fits(tmp_path / "with", "hard")["path"]
     predicted = load_fit(path).predict(issue_row(market, datetime.date(2023, 3, 20)))[0]
-    assert [stored[("2023-03-20", period, 1)] for period in range(24)] == list(predicted)
+    expected = [stored[("2023-03-20", period, 1)] for period in range(24)]
+    if stack == "loop":
+        assert expected == list(predicted)
+    else:
+        np.testing.assert_allclose(predicted, expected, rtol=1e-5, atol=1e-4)
 
 
 @pytest.mark.parametrize(

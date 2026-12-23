@@ -513,39 +513,142 @@ def test_whatever_training_moves_ends_in_a_stack_as_in_the_loop(which, early_sto
     np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=0, atol=2e-5)
 
 
-@pytest.mark.parametrize(
-    "factory, match",
-    [(lambda: Moments(K, P), "registered with one tensor"), (lambda: Lazy(K, P), "registered as None")],
-    ids=["parted", "made"],
-)
-def test_a_stack_refuses_buffers_it_cant_hold_per_member_and_the_loop_trains_them(factory, match):
-    """Not a ValueError, which a run takes for a fit that failed."""
-    with pytest.raises(RuntimeError, match=match):
-        fit([1, 2], spans(2), factory=factory, pad_to=2)
-    assert np.isfinite(fit([1, 2], spans(2), factory=factory, stack="loop").predict(data()[2])).all()
+class ByList(torch.nn.Module):
+    """Reads its weights from a plain list, as hand-written cells do."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight = torch.nn.Parameter(0.1 * torch.randn(K, P))
+        self.bias = torch.nn.Parameter(torch.zeros(P))
+        self.held = [self.weight, self.bias]
+
+    def forward(self, x):
+        weight, bias = self.held
+        return x @ weight + bias
 
 
-@pytest.mark.parametrize("stack", ["vmap", "loop"])
-def test_asking_for_outputs_leaves_the_networks_as_they_are(stack):
-    """`outputs_on`, also of a module that moves a buffer and an attribute whenever it is called."""
+class ByFunction(torch.nn.Module):
+    """Calls its layers through a function made in `__init__`."""
 
-    class Calls(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.layer = nets.Linear(K, P)
-            self.register_buffer("calls", torch.zeros(()))
-            self.count = 0
+    def __init__(self):
+        super().__init__()
+        self.body, self.head = nets.Linear(K, 4), nets.Linear(4, P)
+        self.net = lambda x: self.head(torch.tanh(self.body(x)))
 
-        def forward(self, x):
-            self.calls.add_(1.0)
-            self.count += 1
-            return self.layer(x) + self.calls + self.count
+    def forward(self, x):
+        return self.net(x)
 
+
+class Hooked(torch.nn.Module):
+    """A hook, a function over the module, keeps a running mean that `forward` reads."""
+
+    def __init__(self):
+        super().__init__()
+        self.layer = nets.Linear(K, P)
+        self.register_buffer("mean", torch.zeros(K))
+
+        def track(module, args, out):
+            if self.training:
+                self.mean.mul_(0.9).add_(0.1 * args[0].detach().mean(-2))
+
+        self.layer.register_forward_hook(track)
+
+    def forward(self, x):
+        return self.layer(x) + self.mean.sum()
+
+
+class Drawn(torch.nn.Module):
+    """A projection drawn when it is built, kept as a plain attribute."""
+
+    def __init__(self):
+        super().__init__()
+        self.projection = torch.randn(K, 4)
+        self.layer = nets.Linear(4, P)
+
+    def forward(self, x):
+        return self.layer(x @ self.projection)
+
+
+class Calls(torch.nn.Module):
+    """Counts its calls in a plain attribute, those in training or the others."""
+
+    def __init__(self, training):
+        super().__init__()
+        self.layer = nets.Linear(K, P)
+        self.counted, self.count = training, 0
+
+    def forward(self, x):
+        self.count += self.training == self.counted
+        return self.layer(x) + 0.01 * self.count
+
+
+class Average(torch.nn.Module):
+    """A running mean in a plain tensor."""
+
+    def __init__(self):
+        super().__init__()
+        self.layer = nets.Linear(K, P)
+        self.mean = torch.zeros(K)
+
+    def forward(self, x):
+        if self.training:
+            self.mean = 0.9 * self.mean + 0.1 * x.detach().mean(-2)
+        return self.layer(x - self.mean)
+
+
+class Viewed(torch.nn.Module):
+    """A buffer over a weight's own memory, which training moves with it."""
+
+    def __init__(self):
+        super().__init__()
+        self.layer = nets.Linear(K, P)
+        self.register_buffer("weight", self.layer.weight.detach())
+
+    def forward(self, x):
+        return self.layer(x) + self.weight.sum()
+
+
+UNSTACKED = {
+    "two buffers of one tensor, assigned": (lambda: Moments(K, P), "registered with one tensor"),
+    "a buffer made by forward": (lambda: Lazy(K, P), "registered as None"),
+    "a buffer over a weight's memory": (Viewed, "is a view of"),
+    "weights in a list": (ByList, "aren't built alike|somewhere else"),
+    "a function made in __init__": (ByFunction, "aren't built alike"),
+    "an attribute drawn at build": (Drawn, "aren't built alike"),
+    "a count of training calls": (lambda: Calls(True), "changes the plain attribute 'count'"),
+    "a count of the other calls": (lambda: Calls(False), "changes the plain attribute 'count'"),
+    "a mean in a plain tensor": (Average, "changes the plain attribute 'mean'"),
+}
+
+
+@pytest.mark.parametrize("keys", [[1, 2], [1]], ids=["two networks", "one"])
+@pytest.mark.parametrize("factory, match", UNSTACKED.values(), ids=list(UNSTACKED))
+def test_a_module_no_stack_computes_trains_in_a_loop(monkeypatch, factory, match, keys):
+    """Weights in a list, or behind a function, never trained in a stack, and two seeds shared the first's projection: other
+    forecasts than the loop's by up to 16 EUR/MWh, and no word of it."""
+    monkeypatch.setattr(trainer, "_LOOPED", set())
     _, _, issue = data()
-    result = fit([1, 2], spans(2), factory=Calls, stack=stack, pad_to=2)
-    outputs = result.outputs_on(issue)
-    assert np.array_equal(outputs, result.outputs_on(issue))
-    assert np.array_equal(outputs, result.predict(issue))
+    loop = fit(keys, spans(len(keys)), factory=factory, stack="loop")
+    if len(keys) == 1 and factory in (
+        ByFunction,
+        Drawn,
+    ):  # one network, built as the stack's: a stack of one computes it
+        stacked = fit(keys, spans(1), factory=factory, pad_to=2)
+        assert stacked.stats["stacks"] == 1
+        np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=1e-4, atol=1e-4)
+        return
+    with pytest.warns(RuntimeWarning, match=match):
+        fallen = fit(keys, spans(len(keys)), factory=factory, pad_to=2)
+    assert fallen.stats["stacks"] == 0
+    assert np.array_equal(fallen.predict(issue), loop.predict(issue))
+    assert fallen.stats["epochs"].tolist() == loop.stats["epochs"].tolist()
+
+
+def test_a_hook_over_the_module_moves_the_stack_s_own_buffers():
+    """The stack's module is built as the others are: a copy's hook moved the buffers of the module it was copied from."""
+    _, _, issue = data()
+    loop, stacked = (fit([1], spans(1), factory=Hooked, stack=stack, pad_to=2) for stack in ("loop", "vmap"))
+    np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=1e-4, atol=1e-4)
 
 
 def test_without_early_stopping_every_member_trains_max_epochs_and_keeps_its_last_weights():
