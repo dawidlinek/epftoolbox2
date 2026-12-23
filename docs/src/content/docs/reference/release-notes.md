@@ -434,6 +434,9 @@ an issue day it didn't sample.
 - **A run whose spawned workers can't start stops, with the reason.** With a class defined in a notebook, after CUDA was used there,
   the workers couldn't import it, and on Linux and macOS with Python 3.11, 3.12 or 3.14.0 the run waited forever. It now raises a
   `TypeError` that names the class before a worker starts, on Windows too, and `BrokenProcessPool` when one dies as it starts.
+- **`verify(through="serve")` checks foundation and in-context models as `verify` does.** It raised for every foundation model, and for
+  `TabPFNModel` and `TabICLModel` it left out one check without saying so: that a day's forecasts stay the same when the frame ends
+  on that day. Run it again if you relied on it for those two; `verify` without `through` was right.
 - **A foundation model whose series can't be read is refused before the run**, also with `availability="none"`: a `known_ahead` or
   `past` column that isn't in the data, one without an availability rule, or a pipeline without an issue time raised only on the
   model's first call, after the models before it had trained.

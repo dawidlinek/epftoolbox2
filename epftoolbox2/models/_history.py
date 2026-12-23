@@ -118,10 +118,16 @@ class HistorySpec:
         return ROLE_PAST if name in self.past else ROLE_KNOWN_AHEAD
 
 
+def class_of(model: Any) -> type:
+    """The model's class, also of one `verify` runs through `EngineAlone` or `ServedAlone`: they pass its attributes on, and
+    `type()` of them is their own, so a hook read off it isn't there and the check that needs it is left out."""
+    return getattr(model, "_own_class", None) or type(model)
+
+
 def reads_history(model: Any) -> bool:
     """Whether a model reads series through the history accessor: its class defines `_history_spec(target)`. No core model
     does, so nothing of theirs depends on this."""
-    return callable(getattr(type(model), "_history_spec", None))
+    return callable(getattr(class_of(model), "_history_spec", None))
 
 
 def history_spec_of(model: Any, target: str) -> Optional[HistorySpec]:

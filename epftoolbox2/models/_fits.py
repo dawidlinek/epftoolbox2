@@ -1990,6 +1990,11 @@ class ServedAlone:
     def __getattr__(self, name: str) -> Any:
         return getattr(object.__getattribute__(self, "_model"), name)
 
+    @property
+    def _own_class(self) -> type:
+        """The model's class, for what reads a hook off a class (`models._history.class_of`)."""
+        return type(object.__getattribute__(self, "_model"))
+
     def run(
         self,
         data: pd.DataFrame,
