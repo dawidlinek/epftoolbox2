@@ -343,7 +343,7 @@ def _run_chunk(prepared: List[Tuple[BaseModel, _RunState]], bar: _Bar, check: bo
         n_processes = min(n_processes, _WINDOWS_MAX_WORKERS)
     refit = first._refit_block is not None
 
-    mp_context, pool_note = pool_start(first._workers_need())
+    mp_context, pool_note = pool_start(first._workers_need(), [(cls, kwargs) for *_, cls, kwargs in inputs])
     for _, state in pending:
         state.pool_note = pool_note
     with (

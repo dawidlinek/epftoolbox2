@@ -710,6 +710,8 @@ def test_after_cuda_starts_in_this_process_every_pool_spawns(hourly, monkeypatch
 
     from epftoolbox2.models import _worker
 
+    if "torch" in sys.modules and sys.modules["torch"].cuda.is_initialized():
+        pytest.skip("an earlier test's work on a real GPU: this process's pools spawn already")
     monkeypatch.setattr("epftoolbox2.models.base.ProcessPoolExecutor", CapturePool)
     monkeypatch.setattr(CapturePool, "contexts", [])
     monkeypatch.setattr(_worker, "_SPAWNS_WARNED", set())

@@ -459,7 +459,7 @@ def _run_chunk(
         n_processes = min(n_processes, _WINDOWS_MAX_WORKERS)
     refit = first._refit_block is not None
 
-    mp_context, pool_note = pool_start(first._workers_need())
+    mp_context, pool_note = pool_start(first._workers_need(), [(cls, kwargs) for *_, cls, kwargs in inputs])
     for (_, state), (_, _, config, *_) in zip(pending, inputs):
         state.pool_note = pool_note
         config.update(torch_settings(mp_context))

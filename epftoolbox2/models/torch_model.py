@@ -78,6 +78,7 @@ from ._calendar import EXPANDING, unit_seed
 from ._cards import RUN_DATA, ModelCard
 from ._units import DAY, PER_PERIOD, PERIOD
 from ._fork_check import AUTOGRAD, CUDA
+from ._spawn import UNSAVED as _UNSAVED
 from ._worker import _POOLS_SPAWN, current_fit, member_mean
 from .base import BaseModel, _block_co_batch_items, _predicts_blocks, _usable_cpu_count, count_from_env
 
@@ -133,7 +134,6 @@ TORCH_CARD = ModelCard(
 
 # A class with no import path (defined in `__main__` or in a function, or the old class of a module reloaded since) is named by
 # a key that starts with `_UNSAVED`, which no import path can, and found again in `_UNIMPORTABLE`, which only such keys read.
-_UNSAVED = "<unsaved>"
 _UNIMPORTABLE: Dict[str, type] = {}
 _UNIMPORTABLE_LOCK = threading.Lock()
 

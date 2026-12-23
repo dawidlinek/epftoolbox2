@@ -18,11 +18,11 @@
 """
 
 import contextlib
-import functools
 import json
 import os
 import subprocess
 import sys
+import warnings
 from typing import Any, Dict, Iterator, Optional, Tuple
 
 from ..._extras import MissingExtraError
@@ -46,16 +46,18 @@ _PRECISION_LEAVES = (
 
 _PROBE = r"""
 import json, sys
+out = {"available": False}
 try:
     import torch
     out = {"available": bool(torch.cuda.is_available())}
+    out["there"] = out["available"]
     if out["available"]:
         a = torch.ones(1, 1, device="cuda:%d")
         out["value"] = float((a @ a).item())
         out["name"] = torch.cuda.get_device_name(%d)
         out["capability"] = list(torch.cuda.get_device_capability(%d))
 except Exception as exc:
-    out = {"available": False, "error": f"{type(exc).__name__}: {exc}"}
+    out = {"available": False, "there": out["available"], "error": f"{type(exc).__name__}: {exc}"}
 sys.stdout.write(json.dumps(out))
 """
 
@@ -68,10 +70,20 @@ def _torch():
     return torch
 
 
-@functools.lru_cache(maxsize=None)
+# What the probe said about each CUDA device this process asked about. A forked worker has its parent's; a spawned one gets them
+# (`_worker.torch_settings`), or a probe of its own that failed for want of memory would put its fits alone on the CPU.
+_ANSWERS: Dict[int, Dict[str, Any]] = {}
+
+
 def _probe_answer(index: int) -> Dict[str, Any]:
     """What the probe subprocess says about CUDA device `index` (`_PROBE`), once per process; {"available": False, "error": ...}
-    for a torch without CUDA or a probe that failed."""
+    for a torch without CUDA or a probe that failed, with "there": True where torch sees a GPU that can't run it and "unfinished": True where the probe gave no answer."""
+    if index not in _ANSWERS:
+        _ANSWERS[index] = _ask(index)
+    return _ANSWERS[index]
+
+
+def _ask(index: int) -> Dict[str, Any]:
     torch = _torch()
     if not torch.backends.cuda.is_built():
         return {"available": False, "error": "this torch is built without CUDA"}
@@ -81,8 +93,11 @@ def _probe_answer(index: int) -> Dict[str, Any]:
             [sys.executable, "-c", code], capture_output=True, text=True, timeout=300, env=dict(os.environ)
         )
         return json.loads(done.stdout.strip().splitlines()[-1])
-    except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
-        return {"available": False, "error": f"the CUDA probe failed: {exc}"}
+    except IndexError:  # killed, by a job's memory limit for one: it wrote nothing
+        error = f"it ended with exit code {done.returncode} and no answer"
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        error = str(exc)
+    return {"available": False, "unfinished": True, "error": f"the CUDA probe failed: {error}"}
 
 
 def cuda_probe(index: int = 0) -> Tuple[bool, Optional[str], str]:
@@ -104,14 +119,32 @@ def cuda_capability(index: int = 0) -> Optional[str]:
 
 
 def resolve_device(device: Any = "auto"):
-    """The `torch.device` a fit runs on: "auto" is CUDA when `cuda_probe` passes, else the CPU; "cuda" or "cuda:N" must pass the
-    probe (else `RuntimeError` with its reason); anything else is passed to `torch.device` as given."""
+    """The `torch.device` a fit runs on: "auto" is CUDA when `cuda_probe` passes, else the CPU (with a warning, once per
+    process, where there is a GPU or the probe gave no answer: a GPU another job has filled looks the same as one torch has no
+    kernels for); "cuda" or "cuda:N" must pass the probe (else `RuntimeError` with its reason); anything else is passed to
+    `torch.device` as given."""
     torch = _torch()
     if isinstance(device, torch.device):
         device = str(device)
     name = "auto" if device is None else str(device)
     if name == "auto":
-        return torch.device("cuda:0") if cuda_probe(0)[0] else torch.device("cpu")
+        usable, _, reason = cuda_probe(0)
+        answer = _ANSWERS.get(0, {})
+        if not usable and (answer.get("there") or answer.get("unfinished")) and not answer.get("warned"):
+            what = (
+                "there is a GPU, but it can't run a matmul"
+                if answer.get("there")
+                else "whether there is a GPU isn't known"
+            )
+            answer["warned"] = True
+            warnings.warn(
+                f"device='auto': {what} ({reason[:300]}), so this process's fits run on "
+                "the CPU: slower for large networks, with slightly other numbers, and a resume on the GPU is refused. Pass "
+                "device='cuda' to stop instead",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return torch.device("cuda:0" if usable else "cpu")
     resolved = torch.device(name)
     if resolved.type == "cuda":
         index = 0 if resolved.index is None else resolved.index

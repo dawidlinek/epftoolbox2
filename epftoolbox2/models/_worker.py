@@ -31,6 +31,7 @@ from ._calendar import (
 )
 from ._fork_check import AUTOGRAD, lost_in_a_fork
 from ._parent_watch import end_with_parent
+from ._spawn import check_importable, spawn_context
 from ._row_target import (
     ZERO_WHEN,
     has_offset,
@@ -105,21 +106,25 @@ _SPAWN_CAUSES = {
 _SPAWNS_WARNED: Set[str] = set()
 
 
-def pool_start(needs: Iterable[str] = ()) -> Tuple[Any, str]:
+def pool_start(needs: Iterable[str] = (), sent: Any = None) -> Tuple[Any, str]:
     """(the multiprocessing context of a worker pool started now, how it starts as a manifest lists it, `pool_start`): every
     pool of the library starts from it. `needs` is what the pool's workers do that a fork may lose
     (`BaseModel._workers_need`). Pools fork, or spawn on Windows; where they fork, one spawns after CUDA was initialised in this
     process, or when a forked worker couldn't do what these need (`_fork_check.lost_in_a_fork`). The first pool that spawns for
     each of these reasons warns, once per process. A main script without its `if __name__ == "__main__":` is refused
-    (`_device_worker.check_main_guard`): the workers would run it again."""
+    (`_device_worker.check_main_guard`): the workers would run it again. So is a class among `sent` (the models' classes and
+    settings, as the workers get them) that spawned workers can't import (`_spawn.check_importable`)."""
     note = None
     if not _POOLS_SPAWN:
         if cuda_initialised():
             note = POOL_SPAWN_FOR_CUDA
         elif lost := lost_in_a_fork(needs):
             note = POOL_SPAWN_FOR_AUTOGRAD if AUTOGRAD in lost else POOL_SPAWN_FOR_DRIVER
-    if note is None:
+    if note is None and not _POOLS_SPAWN:
         return multiprocessing.get_context(platform_start_method()), platform_start_method()
+    if note is None:
+        check_importable(sent, "as every pool is on this platform")
+        return spawn_context(), platform_start_method()
     from ._device_worker import check_main_guard
 
     check_main_guard("a model pipeline", f"since {note.partition(': ')[2]}, the pool's workers are")
@@ -127,24 +132,27 @@ def pool_start(needs: Iterable[str] = ()) -> Tuple[Any, str]:
         _SPAWNS_WARNED.add(note)
         warnings.warn(
             f"{_SPAWN_CAUSES[note]} now spawn their workers instead of forking them: a class or setting changed in this session "
-            "after import doesn't reach them, a class defined in __main__ or a notebook cell can't be found "
-            "(BrokenProcessPool), and each such run's manifest records pool_start",
+            "after import doesn't reach them, a class defined in a notebook cell can't be found (the run is "
+            "refused), and each such run's manifest records pool_start",
             UserWarning,
             stacklevel=3,
         )
-    return multiprocessing.get_context("spawn"), note
+    check_importable(sent, f"{note.partition(': ')[2]}; start the session again to run it before that")
+    return spawn_context(), note
 
 
 def torch_settings(context: Any) -> Dict[str, Any]:
     """What a torch model's config adds for a pool from `context`: where it spawns its workers, this process's process-wide torch
-    settings (`torch_settings`: the default dtype and `foundation._torch_flags`), which a forked worker has and `_pool_init`
-    gives a spawned one. They change a fit's numbers."""
+    settings (`torch_settings`: the default dtype, `foundation._torch_flags` and what its probes of the GPUs said), which a
+    forked worker has and `_pool_init` gives a spawned one. They change a fit's numbers."""
     torch = sys.modules.get("torch")
     if context.get_start_method() != "spawn" or torch is None:
         return {}
+    from ._torch.runtime import _ANSWERS
     from .foundation import _torch_flags
 
-    return {"torch_settings": (str(torch.get_default_dtype()).removeprefix("torch."), _torch_flags())}
+    dtype = str(torch.get_default_dtype()).removeprefix("torch.")
+    return {"torch_settings": (dtype, _torch_flags(), {index: dict(answer) for index, answer in _ANSWERS.items()})}
 
 
 def take_torch_settings(config: Dict) -> None:
@@ -153,9 +161,11 @@ def take_torch_settings(config: Dict) -> None:
         return
     import torch
 
+    from ._torch.runtime import _ANSWERS
     from .foundation import _apply_torch_flags
 
-    dtype, flags = config["torch_settings"]
+    dtype, flags, answers = config["torch_settings"]
+    _ANSWERS.update(answers)
     torch.set_default_dtype(getattr(torch, dtype))
     _apply_torch_flags(flags)
 
