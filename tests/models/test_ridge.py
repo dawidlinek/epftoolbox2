@@ -43,6 +43,7 @@ SWITCH_DAYS = {"spring": "2023-03-26", "autumn": "2023-10-29"}  # the clocks cha
 PER_HOUR = {"1h": 1, "15min": 4}
 SCALE_BINARY = {"name": "standard", "params": {"scale_binary": True}}
 HAND = 1e-12  # the hand fits' tolerance on a forecast in target units (prices of about 100)
+HAND_REL = 1e-14  # and relative to it, for the larger levels (a demand of about 1300, whose last bit is 2e-13)
 
 
 class InProcessPool:
@@ -202,7 +203,11 @@ def check_against_hand(records, data, freq, names, periods, horizons, target="pr
         forecast, coefficients, _ = hand_forecast(
             data, freq, period, horizon, run_date, expanded, target=target, **hand
         )
-        assert record["prediction"] == pytest.approx(forecast, abs=HAND, rel=0), (run_date, period, horizon)
+        assert record["prediction"] == pytest.approx(forecast, abs=HAND, rel=HAND_REL), (
+            run_date,
+            period,
+            horizon,
+        )
         assert np.allclose(record["coefficients"], coefficients, atol=HAND, rtol=0), (run_date, period, horizon)
         checked += 1
     return checked
