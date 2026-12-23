@@ -22,6 +22,7 @@ from typing import Any, Set
 # How a model's settings name a class of its own that has no import path (`torch_model._class_key`), before `module:name@hash`.
 UNSAVED = "<unsaved>"
 _UNSAVED_KEYS = re.compile(re.escape(UNSAVED.encode()) + rb"([^@\x00]+)@")
+_MAIN_PATHS = re.compile(rb"__main__:[\w.]+")  # an import path into the main script, as `loss="__main__:my_loss"`
 
 
 class _MainNames(pickle.Pickler):
@@ -50,7 +51,7 @@ def check_importable(sent: Any, why: str) -> None:
     runs_again = (
         "init_main_from_name" in prepared or getattr(sys, "frozen", False) or (script and os.path.isfile(script))
     )
-    if script and not runs_again and os.path.splitext(os.path.basename(script))[0] != "ipython":
+    if script and not os.path.exists(script) and os.path.splitext(os.path.basename(script))[0] != "ipython":
         raise RuntimeError(
             f"the main script {script} isn't a file, and the pool's worker processes run it again as they start, since they "
             f"are spawned ({why}): save it to a .py file and run that"
@@ -62,7 +63,7 @@ def check_importable(sent: Any, why: str) -> None:
         return  # what can't be pickled fails in the pool's own start, with its own error
     names = {key.decode(errors="replace") for key in _UNSAVED_KEYS.findall(found.payload.getvalue())}
     if not runs_again:
-        names |= found.names
+        names |= found.names | {path.decode() for path in _MAIN_PATHS.findall(found.payload.getvalue())}
     if names:
         raise TypeError(
             f"{', '.join(sorted(names))}: this run's worker processes can't import it, since they are spawned ({why}). Define "

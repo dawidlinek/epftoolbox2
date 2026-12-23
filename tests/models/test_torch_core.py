@@ -28,6 +28,7 @@ from epftoolbox2.models._torch import finetune, runtime, trainer  # noqa: E402
 from epftoolbox2.models._torch.optim import StackedAdam  # noqa: E402
 from epftoolbox2.models._torch.trainer import MemberSpec, member_split, train_members  # noqa: E402
 from epftoolbox2.models import _worker  # noqa: E402
+from epftoolbox2.models._fork_check import AUTOGRAD, lost_in_a_fork  # noqa: E402
 from epftoolbox2.models._worker import _pool_init  # noqa: E402
 
 # Subprocesses import the library from this checkout, whatever the working directory of the test run.
@@ -1214,7 +1215,8 @@ def test_device_resolution_without_a_usable_gpu():
 def test_auto_says_when_there_is_a_gpu_it_cannot_use(monkeypatch):
     """A GPU another job has filled fails the probe as one torch has no kernels for does: "auto" trained on the CPU silently."""
     full = {"available": False, "there": True, "error": "OutOfMemoryError: CUDA out of memory"}
-    for answer, warned in ((full, True), ({"available": False, "there": False}, False), ({"available": False}, False)):
+    no_gpu, cpu_torch = {"available": False, "there": False}, {"available": False, "error": "built without CUDA"}
+    for answer, warned in ((full, True), (no_gpu, False), (cpu_torch, False)):
         monkeypatch.setattr(runtime, "_ANSWERS", {})
         monkeypatch.setattr(runtime, "_ask", lambda index, answer=answer: dict(answer))
         with warnings.catch_warnings(record=True) as seen:
@@ -1224,6 +1226,15 @@ def test_auto_says_when_there_is_a_gpu_it_cannot_use(monkeypatch):
     monkeypatch.setattr(runtime, "_ANSWERS", {0: dict(full)})
     with pytest.raises(RuntimeError, match="CUDA out of memory"):
         runtime.resolve_device("cuda")
+
+
+def test_auto_says_when_the_check_for_a_gpu_gave_no_answer(monkeypatch):
+    """Killed by a job's memory limit, the check left the run on the CPU without a word."""
+    monkeypatch.setattr(runtime, "_ANSWERS", {})
+    monkeypatch.setattr(torch.backends.cuda, "is_built", lambda: True)
+    monkeypatch.setattr(runtime, "_PROBE", "import os; os._exit(9)  # %d %d %d")
+    with pytest.warns(RuntimeWarning, match="isn't known .the CUDA probe failed: it ended with exit code 9"):
+        assert runtime.resolve_device("auto").type == "cpu"
 
 
 def _fork_fit():
@@ -1263,6 +1274,8 @@ def test_the_pool_initialiser_pins_torch_and_its_mkl_in_a_forked_worker(torch_st
     """The BLAS limits set torch's OpenMP to one thread, so `get_num_threads()` said 1 and the pin skipped the one call that
     reaches the MKL torch bundles: a forked worker kept the parent's count, other numbers, and after the parent's parallel
     work a hang on its first product."""
+    if lost_in_a_fork((AUTOGRAD,)):
+        pytest.skip("an earlier test's backward pass, where torch sees a GPU: no fork of this process can train")
     torch.set_num_threads(1)
     reference = _in_fork_pool(_fork_fit, 1)
     torch.set_num_threads(6)

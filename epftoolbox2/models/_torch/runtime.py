@@ -77,7 +77,7 @@ _ANSWERS: Dict[int, Dict[str, Any]] = {}
 
 def _probe_answer(index: int) -> Dict[str, Any]:
     """What the probe subprocess says about CUDA device `index` (`_PROBE`), once per process; {"available": False, "error": ...}
-    for a torch without CUDA or a probe that failed, with "there": True where torch sees a GPU that can't run it."""
+    for a torch without CUDA or a probe that failed, with "there": True where torch sees a GPU that can't run it and "unfinished": True where the probe gave no answer."""
     if index not in _ANSWERS:
         _ANSWERS[index] = _ask(index)
     return _ANSWERS[index]
@@ -93,8 +93,11 @@ def _ask(index: int) -> Dict[str, Any]:
             [sys.executable, "-c", code], capture_output=True, text=True, timeout=300, env=dict(os.environ)
         )
         return json.loads(done.stdout.strip().splitlines()[-1])
-    except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
-        return {"available": False, "error": f"the CUDA probe failed: {exc}"}
+    except IndexError:  # killed, by a job's memory limit for one: it wrote nothing
+        error = f"it ended with exit code {done.returncode} and no answer"
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        error = str(exc)
+    return {"available": False, "unfinished": True, "error": f"the CUDA probe failed: {error}"}
 
 
 def cuda_probe(index: int = 0) -> Tuple[bool, Optional[str], str]:
@@ -117,8 +120,9 @@ def cuda_capability(index: int = 0) -> Optional[str]:
 
 def resolve_device(device: Any = "auto"):
     """The `torch.device` a fit runs on: "auto" is CUDA when `cuda_probe` passes, else the CPU (with a warning, once per
-    process, where there is a GPU: one another job has filled looks the same as one torch has no kernels for); "cuda" or "cuda:N" must pass the
-    probe (else `RuntimeError` with its reason); anything else is passed to `torch.device` as given."""
+    process, where there is a GPU or the probe gave no answer: a GPU another job has filled looks the same as one torch has no
+    kernels for); "cuda" or "cuda:N" must pass the probe (else `RuntimeError` with its reason); anything else is passed to
+    `torch.device` as given."""
     torch = _torch()
     if isinstance(device, torch.device):
         device = str(device)
@@ -126,10 +130,15 @@ def resolve_device(device: Any = "auto"):
     if name == "auto":
         usable, _, reason = cuda_probe(0)
         answer = _ANSWERS.get(0, {})
-        if not usable and answer.get("there") and not answer.get("warned"):
+        if not usable and (answer.get("there") or answer.get("unfinished")) and not answer.get("warned"):
+            what = (
+                "there is a GPU, but it can't run a matmul"
+                if answer.get("there")
+                else "whether there is a GPU isn't known"
+            )
             answer["warned"] = True
             warnings.warn(
-                f"device='auto': there is a GPU, but it can't run a matmul ({reason[:300]}), so this process's fits run on "
+                f"device='auto': {what} ({reason[:300]}), so this process's fits run on "
                 "the CPU: slower for large networks, with slightly other numbers, and a resume on the GPU is refused. Pass "
                 "device='cuda' to stop instead",
                 RuntimeWarning,

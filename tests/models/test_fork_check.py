@@ -208,9 +208,14 @@ def test_what_a_spawned_worker_can_import(monkeypatch):
     key = "<unsaved>__main__:Mine@session-0a1b"  # a network of a notebook or a main script (`torch_model._class_key`)
     with pytest.raises(TypeError, match=r"^__main__:Mine: .* they are spawned \(why\)"):
         check([(OLSModel, {}), (OLSModel, {"module": key})], "why")
+    loss = [(OLSModel, {"loss": "__main__:my_loss"})]
+    check(loss, "why")  # pytest's main module, or a script's, runs again in a worker
     main = types.ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main)  # a notebook's has no file
+    check([(OLSModel, {"loss": "mae"})], "why")
+    with pytest.raises(TypeError, match=r"^__main__:my_loss: "):
+        check(loss, "why")
     main.__file__ = "/nowhere/<stdin>"
-    monkeypatch.setitem(sys.modules, "__main__", main)
     with pytest.raises(RuntimeError, match="isn't a file"):
         check(OLSModel, "why")
 

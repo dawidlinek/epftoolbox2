@@ -468,8 +468,8 @@ It can't see state outside the module, such as a global variable that `forward` 
   than forecasting from its untrained ones.
 - **Fixed shapes.** The steps of an epoch come from the rows of a full training window (a member with fewer rows wraps around its
   own order), the early-stopping rows are padded to their count in a full window, and a stack is padded to a fixed size with
-  dummy members. Then a member is bitwise the same alone, in a stack of 16 or 256, in any order and with other learning rates in
-  the stack, for a network made of `epftoolbox2.nets` layers and operations exact in every element (sums, products,
+  dummy members. Then, at one `pad_to`, a member is bitwise the same alone or among others, in any order and with other learning
+  rates in the stack (another `pad_to` can move its last bits: 5e-6 EUR/MWh between 16 and 64 on an RTX 3090 Ti), for a network made of `epftoolbox2.nets` layers and operations exact in every element (sums, products,
   `torch.relu`). Unpadded stacks moved forecasts by up to 7.3 EUR/MWh in the research.
 - **Loop or stack.** `stack="auto"` trains one member after another on a CPU (a pool of single-thread fits is the fast way there)
   and padded stacks on a GPU. The two do different arithmetic, so the choice is part of a model's configuration.
@@ -489,7 +489,7 @@ It can't see state outside the module, such as a global variable that `forward` 
 
 `device="auto"` uses the GPU when a 1×1 matrix product runs on it, and the CPU otherwise: a GPU torch has no kernels for fails
 that product ("no kernel image is available") and the fit runs on the CPU. So does one that another job has filled, and a
-warning says so once per process: pass `device="cuda"` to stop instead. The check runs in a short-lived subprocess, so the
+warning says so once per process, as it does when the check itself gave no answer: pass `device="cuda"` to stop instead. The check runs in a short-lived subprocess, so the
 process that starts the worker pool never initialises CUDA and its forked workers can still use the GPU. torch's version, the
 device type, dtype, `tf32`, the thread count, the stack and its size are recorded in the manifest and compared on resume, and on
 a CPU the kernels torch runs (`torch.backends.cpu.get_cpu_capability()`, such as `AVX512` or `AVX2`: torch picks the best the
@@ -593,6 +593,8 @@ Here the models of each width are one group, their 4 seeds of every weekly fit t
   (256-128, 50 epochs of 1,456-day windows) in stacks of 256 on an H100, 75 in stacks of 2,048. Alone, a fit's 4 seeds fill 4
   of its `pad_to` slots and the rest is padding; in a loop the stacks are full. Set `pad_to` for the loop (256 suits these
   networks), and keep it: it is compared when a run resumes.
+- **One small network model alone can be faster on the CPU**: a week of an `MLPHourlyModel` (2 seeds, 200-day windows, one
+  horizon) took 18 s on 16 CPU processes and 52 s on an RTX 3090 Ti, where each fit's stack holds its own 2 networks.
 - **On a CPU** a stack does one product per network, so stacking a loop buys little there: `stack="auto"` (a loop of
   single-thread fits in a pool of processes) is the fast way, and it runs each model alone.
 - **Failures stay where they were.** A network that diverged makes its own fit's forecasts `fit_error`s, as alone, and moves no

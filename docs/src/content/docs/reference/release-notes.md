@@ -435,7 +435,7 @@ an issue day it didn't sample.
   the workers couldn't import it, and on Linux and macOS with Python 3.11, 3.12 or 3.14.0 the run waited forever. It now raises a
   `TypeError` that names the class before a worker starts, on Windows too, and `BrokenProcessPool` when one dies as it starts.
 - **`device="auto"` warns when it can't use the GPU that is there**, for example one that another job has filled: the networks ran
-  on the CPU without a word. And every worker of a run has the device its parent found: a spawned worker, as on Windows, looked for
+  on the CPU without a word. It warns too when its check gave no answer (killed by a job's memory limit, say). And every worker of a run has the device its parent found: a spawned worker, as on Windows, looked for
   itself, and trained on the CPU among others on the GPU if its own check failed.
 - **pandas 3.** Its time stamps count in microseconds by default, and three places read them as nanoseconds. `ForecastSource`
   returned every value at an instant in 1970, so a chained column was empty; `FuelSource` gave an age of 0 days for every value, so
