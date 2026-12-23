@@ -206,6 +206,7 @@ Set a model's `scaler` parameter to `"asinh"`, `"mlog"`, `"poly"` or `"npit"` to
 | `save_format` | str | `"jsonl"` | `"parquet"` writes each model's results as a directory of Parquet parts. See [Parquet results](/epftoolbox2/model-pipeline/caching/#parquet-results) |
 | `save_coefficients` | bool | `True` | `False` writes each record's `coefficients` as `[]`; the manifest records it and a resume with the other setting raises |
 | `validation_every` | int | `1` | Issue on every k-th day of a fixed `validation=(start, end)` window alone; the test window is never thinned. See [Fewer validation days](/epftoolbox2/model-pipeline/hyperparameter-search/#fewer-validation-days-validation_every) |
+| `save_weights` | bool | `False` | `True` writes each neural network's trained fits to `<save_dir>/<name>.weights/`; no forecast, record or manifest changes. See [Trained weights](/epftoolbox2/models/neural-networks/#trained-weights) |
 
 Model names must be unique: they name the result files in `save_dir`.
 

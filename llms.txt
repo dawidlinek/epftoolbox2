@@ -146,7 +146,7 @@ Rules to know before using the library:
 - [Gradient-Boosted Trees](docs/src/content/docs/models/trees.mdx): `LightGBMModel`, `XGBoostModel`, `CatBoostModel`: pooled or per-period trees, `target_transform`, one extra per package
 - [PooledModel](docs/src/content/docs/models/pooled.md): `PooledModel`: one fit over the zones of a multi-market run, `over=("zone", "horizon")`
 - [Scalers and VSTs](docs/src/content/docs/models/scalers.mdx): standard scaling, variance-stabilising transformations (asinh, mlog, poly, N-PIT) and binary columns
-- [Neural Networks](docs/src/content/docs/models/neural-networks.mdx): `TorchModel`, `MLPHourlyModel`, `MLPDailyModel`, `epftoolbox2.nets`, the trainer's rules and torch stacks (`[torch]` extra)
+- [Neural Networks](docs/src/content/docs/models/neural-networks.mdx): `TorchModel`, `MLPHourlyModel`, `MLPDailyModel`, `epftoolbox2.nets`, the trainer's rules, trained weights on disk (`save_weights=True`, `load_fit`) and torch stacks (`[torch]` extra)
 - [Foundation Models](docs/src/content/docs/models/foundation-models.mdx): `T0Model`, `ChronosModel`, `PatchTSTFMModel`, `TimestralModel`, `TimesFMModel`: context, extras, weights and licences
 - [In-Context Models](docs/src/content/docs/models/in-context.mdx): `TabPFNModel` and `TabICLModel`: in-context tabular regressors, extras, weights and limits
 - [Licences and Weights](docs/src/content/docs/models/licences-and-weights.mdx): model cards, the pre-flight, `epf weights fetch`, contamination verdicts and `report.provenance()`

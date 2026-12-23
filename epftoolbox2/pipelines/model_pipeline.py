@@ -647,6 +647,7 @@ class ModelPipeline:
         save_format: str = DEFAULT_SAVE_FORMAT,
         save_coefficients: bool = True,
         validation_every: int = 1,
+        save_weights: bool = False,
     ) -> EvaluationReport:
         """Run every model, compute the ensembles from what they stored, then (unless `forecast_only`) run the evaluators
         and exporters. An exporter that fails doesn't stop the run: the others still export, one warning names each that failed
@@ -677,6 +678,13 @@ class ModelPipeline:
         caching). A model with results in the other format in `save_dir` raises before any fit; `epf results convert` turns
         one into the other exactly. `save_coefficients=False` writes each record's `coefficients` as `[]` and no other key
         differs; the manifest records it, and a resume with the other setting raises `ManifestMismatchError`.
+
+        `save_weights=True` (with `save_dir`) writes each fit of a neural network (`TorchModel`, `MLPHourlyModel`,
+        `MLPDailyModel`) that trained to `<save_dir>/<name>.weights/`: every seed's weights, the fit's training rows,
+        scaler and target transform, one file per fit, which `epftoolbox2.models.load_fit` reads back and forecasts
+        from. The other models write nothing, and nothing a run stores changes (forecasts, records, manifests); a
+        pipeline without a network raises. A resumed run writes the files of the fits it makes (see the docs page Neural
+        Networks).
 
         `test=(start, end)` is the test period, the same as `test_start` and `test_end` (passing both raises). With
         `validation`, each model forecasts the days of both windows in one run, into one results file, and nothing between
@@ -740,9 +748,11 @@ class ModelPipeline:
                 save_format=save_format,
                 save_coefficients=save_coefficients,
                 validation_every=validation_every,
+                save_weights=save_weights,
             )
         if not self.models:
             raise ValueError("At least one model is required")
+        self._check_save_weights(save_weights, save_dir)
         self._refuse_pooled("run")
         if save_dir and read_zone_index(save_dir) is not None:
             raise ValueError(
@@ -864,6 +874,7 @@ class ModelPipeline:
                 checked=checks.pop(model.name),  # held no longer than the model's run
                 **({} if save_coefficients else {"save_coefficients": False}),
                 **({} if self.checks is None else {"checks": self.checks}),  # step 8f
+                **({"save_weights": True} if save_weights and model._saves_weights else {}),
             )
 
         ran: Dict[str, ModelResultRef] = {}
@@ -928,6 +939,23 @@ class ModelPipeline:
         frame's zone, and told the periods its values came from where a `ResampleTransformer` spread them; else itself."""
         return None if self.information_set is None else self.information_set.for_frame(data)
 
+    def _check_save_weights(self, save_weights: bool, save_dir: Optional[str]) -> None:
+        """`save_weights=True` needs `save_dir` (the files go next to the results), a model with trained weights to
+        write (`BaseModel._saves_weights`), and every such model one whose fits can be written (`_check_saves_weights`):
+        a ValueError before anything runs."""
+        if not save_weights:
+            return
+        if not save_dir:
+            raise ValueError("save_weights=True writes each network's fits next to its results: give save_dir")
+        networks = [model for model in self.models if getattr(model, "_saves_weights", False)]
+        if not networks:
+            raise ValueError(
+                "save_weights=True writes a neural network's trained weights, and none of the models "
+                f"{[model.name for model in self.models]} is one (TorchModel, MLPHourlyModel, MLPDailyModel)"
+            )
+        for model in networks:
+            model._check_saves_weights()
+
     def _refuse_pooled(self, action: str) -> None:
         """A `PooledModel` is fitted over the zones of `run(data={zone: frame})`: on one frame it raises before anything runs."""
         pooled = [model.name for model in self.models if isinstance(model, PooledModel)]
@@ -977,12 +1005,14 @@ class ModelPipeline:
         save_format: str,
         save_coefficients: bool,
         validation_every: int = 1,
+        save_weights: bool = False,
     ) -> PanelReport:
         """`run` over several zones (see `run`): each zone's frame checked and run as `run` checks and runs one frame, every
         model's and zone's check before any fit, then each plain model per zone, each `PooledModel` over all of them
         (`models._pooled.run_pooled`), the ensembles per zone, and one report per zone."""
         if not self.models:
             raise ValueError("At least one model is required")
+        self._check_save_weights(save_weights, save_dir)
         zones = self._check_zones(frames)
         horizon, horizons = resolve_horizons(horizon, horizons, 7)
         weekdays = resolve_issue_days(issue_days)
@@ -1188,6 +1218,7 @@ class ModelPipeline:
                 checked=checks[key] if keep else checks.pop(key),  # held no longer than the model's run
                 **({} if save_coefficients else {"save_coefficients": False}),
                 **({} if self.checks is None else {"checks": self.checks}),  # step 8f
+                **({"save_weights": True} if save_weights and model._saves_weights else {}),
             )
 
         refs: Dict[str, Dict[str, ModelResultRef]] = {zone: {} for zone in zones}

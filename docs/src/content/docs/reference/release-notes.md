@@ -1023,6 +1023,15 @@ an issue day it didn't sample.
   that never had a finite loss there counts as failed), TF32 off and torch's threads set for each fit and put back after it,
   torch's threads (and its bundled MKL's) pinned in each worker process, one per worker where the pool forks. Nothing of the core imports torch, and no
   record, manifest or table of a core model moves. See [Neural Networks](/epftoolbox2/models/neural-networks/).
+- **A network's trained weights: `run(save_dir=..., save_weights=True)` and `load_fit`.** Each fit of a `TorchModel`,
+  `MLPHourlyModel` or `MLPDailyModel` that trained is written to
+  `<save_dir>/<name>.weights/<anchor>_h<horizon>[_p<period>]...pt`: every seed's weights, the fit's training rows
+  (dates, raw inputs and targets), its scaler and target transform. `epftoolbox2.models.load_fit(path)` rebuilds the
+  seeds, and `SavedFit.predict(x)` forecasts as the run did: to the bit from the rows the run predicted in one call for
+  a fit trained in a loop (the default on a CPU), up to float32 rounding for one trained in a vmap stack.
+  `saved_fits(save_dir, model)` lists a model's files. Nothing a run stores changes, manifests included. In a `Workflow`
+  the key is `model_pipeline.save_weights: true`. See
+  [Trained weights](/epftoolbox2/models/neural-networks/#trained-weights).
 - **`verify` checks determinism and what else is in a forecast's call.** `ModelPipeline.verify(..., rerun=None, co_batch=None,
   device=None)`: the rerun runs each sampled issue day twice first, each run from other seeds of the global generators, and a
   forecast that differs at all makes the model `inconclusive` (`nondeterministic`), never `ok`; on such a day a move under the

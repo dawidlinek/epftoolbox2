@@ -199,6 +199,9 @@ report = pipeline.run(
   and compares it on resume: a run into such results with the default raises `ManifestMismatchError` (and the other way round),
   since the file would mix records with and without coefficients that nobody could tell apart; `allow_manifest_mismatch=True`
   resumes anyway. A study of 10,000 models over a year of hourly forecasts with 140 coefficients a record is 271 GB of JSONL.
+- **Weights.** A neural network run with `save_weights=True` also writes each fit to `<model>.weights/` next to its
+  results, in either format, which the manifest doesn't record: see
+  [Trained weights](/epftoolbox2/models/neural-networks/#trained-weights).
 
 Three commands work on a `save_dir` (`--model NAME` for one model):
 

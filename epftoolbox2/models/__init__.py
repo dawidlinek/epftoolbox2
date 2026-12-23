@@ -23,6 +23,7 @@ from .timesfm import TimesFMModel
 # The in-context families: their packages are imported by a worker's first fit, never here.
 from .tabpfn import TabPFNModel
 from .tabicl import TabICLModel
+from .saved_fits import SavedFit, load_fit, saved_fits
 
 __all__ = [
     "BaseModel",
@@ -50,6 +51,9 @@ __all__ = [
     "TimesFMModel",
     "TabPFNModel",
     "TabICLModel",
+    "SavedFit",
+    "load_fit",
+    "saved_fits",
     "PredictorContext",
     "PredictorPlan",
     "Use",

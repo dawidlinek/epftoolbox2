@@ -25,7 +25,9 @@ model's own inputs, in a thread of its own, up to the model's fit: `TorchModel._
 rows, steps per epoch, batch), by learning rate (a stack trains until its last member stops), each with its own rows (its
 unit's arrays, gathered from the stack's blocks), seed streams, learning rate and dropout rate, padded with dummies; then the
 units go on, and their predictions are served the same way, each in its stack (`_predict`). Records go to each model's store
-as the job comes back.
+as the job comes back. A run with `save_weights=True` writes each fit's file between the two, in the session's own
+thread (`_Ticket.call`): the call's members out of their stacks' slots (`_StackedResult.states`), as the model's own run
+writes them.
 
 **Why the bits hold.** A member's numbers depend on its own inputs, key, learning rate, buffers and on the stack's shapes alone
 (`trainer` module docstring): on the CPU each slot's products are its own (`nets._per_slot_linear`, one thread), on a GPU one
@@ -615,12 +617,13 @@ class _Aborted(BaseException):
     (`except ValueError`, `except Exception`) let it through to the session, which raises the failure itself."""
 
 
-_FIT, _PREDICT = "fit", "predict"
+_FIT, _PREDICT, _CALL = "fit", "predict", "call"
 
 
 class _Request:
-    """A unit's call to its session, waiting in its thread until the session served it: a fit (`payload` the call) or a
-    prediction (`payload` (the fit's `_StackedResult`, the rows)); `order` sorts a round's fits (`_Ticket.order`)."""
+    """A unit's call to its session, waiting in its thread until the session served it: a fit (`payload` the call), a
+    prediction (`payload` (the fit's `_StackedResult`, the rows)) or a function to run in the session's thread
+    (`payload`); `order` sorts a round's fits (`_Ticket.order`)."""
 
     __slots__ = ("kind", "order", "payload", "result", "error", "done", "solo")
 
@@ -667,16 +670,34 @@ class _Ticket:
         )
         return self.session.ask(_Request(_FIT, self.order, payload))
 
+    def call(self, function: Any) -> Any:
+        """`function()`, run in the session's own thread, the only one that runs torch: what `TorchModel._save_fit`
+        writes a fit's weights with."""
+        return self.session.ask(_Request(_CALL, self.order, function))
+
 
 class _StackedResult:
     """A call's members in their stacks (`slots`: (stack, slot) per member), or a call trained alone (`solo`, the trainer's
-    `TrainResult`): what `TorchModel` reads of a `TrainResult` (`predict`, `failed`, `best_epoch`, `stats`), its predictions
-    asked of the session."""
+    `TrainResult`): what `TorchModel` reads of a `TrainResult` (`predict`, `failed`, `best_epoch`, `stats`, and to save
+    the fit's weights `states`, `predict_seeds`, `build_keys`), its predictions asked of the session."""
 
     stacked = True
 
     def __init__(
-        self, session, slots, failed, best_epoch, stats, n_inputs, n_outputs, device, dtype, tf32, solo=None, place=0
+        self,
+        session,
+        slots,
+        failed,
+        best_epoch,
+        stats,
+        n_inputs,
+        n_outputs,
+        device,
+        dtype,
+        tf32,
+        solo=None,
+        place=0,
+        build_keys=(),
     ):
         self.session = session
         self.place = place
@@ -692,10 +713,17 @@ class _StackedResult:
         self.dtype = dtype
         self.tf32 = tf32
         self.solo = solo
+        self.predict_seeds = (None,) * len(failed) if solo is None else solo.predict_seeds
+        self.build_keys = tuple(build_keys) if solo is None else solo.build_keys
 
     @property
     def n_members(self) -> int:
         return len(self.failed)
+
+    def states(self) -> List[Any]:
+        """Each member's weights (`TrainResult.states`), from its slot. In the session's
+        thread only (`_Ticket.call`)."""
+        return self.solo.states() if self.solo is not None else [fit.state(slot) for fit, slot in self.slots]
 
     def predict(self, rows: np.ndarray) -> np.ndarray:
         ticket = stack_session()
@@ -854,6 +882,12 @@ class _Session:
             _train(self, fits)
         if predicts:
             _predict(predicts)
+        for request in batch:
+            if request.kind == _CALL:
+                try:
+                    request.result = request.payload()
+                except Exception as exc:
+                    request.error = exc
 
 
 def _rank(what: Any, unit_tasks: Optional[List[tuple]]) -> tuple:
@@ -1128,6 +1162,7 @@ def _train(session: _Session, requests: List[_Request]) -> None:
                 dtype,
                 bool(model.tf32),
                 place=call["place"],
+                build_keys=[(int(m.key), int(m.stream)) for m in prepared.members],
             )
             if session.check and _sampled(call["members"]):
                 _check_alone(session, result, call, model, trainer, torch_scope, THREADS_PER_FIT)

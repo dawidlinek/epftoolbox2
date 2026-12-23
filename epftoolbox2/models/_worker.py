@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
 import contextlib
 import contextvars
 import datetime
@@ -159,12 +159,79 @@ class FitContext(NamedTuple):
     the member's training window as the model has it (an int or `"expanding"`), the hash of the unit's predictor list
     (`config["list_hashes"]`, a predictor function's; None for a fixed list), which, unlike the list id, a plan numbering its
     lists by first appearance gives the same whatever days the run holds, and the day id of each training row the call gets,
-    in row order (a period's repeated autumn hour gives its date two rows)."""
+    in row order (a period's repeated autumn hour gives its date two rows). `save` is what a run with
+    `save_weights=True` hands the fit to write its weights with (`FitSave`), None otherwise."""
 
     unit: FitUnit
     window: Any
     list_hash: Optional[str] = None
     row_days: Optional[np.ndarray] = None
+    save: Optional["FitSave"] = None
+
+
+class FitSave(NamedTuple):
+    """What a fit of a run with `save_weights=True` needs to write its file (`models.saved_fits`) beside its weights.
+
+    `run` is the run's part (`config["weights"]`, `BaseModel._worker_inputs`): the directory, the model's name and
+    `newest_target` (a worker's model is rebuilt without them), the date of day id 0, the data's frequency and the
+    periods of a day. The rest is the fit's own: the list's names; its training rows' inputs and targets as it got them,
+    before any scaling (a day unit's targets (rows, P), NaN in a slot it didn't train on; a period unit's (rows,), each
+    the learner's target of a per-row target); the binary-column mask and the scaler spec; its refit rule, resolved
+    (None without `refit`); whether the model has a list of training windows; a day unit's target transform, the slots
+    that trained (`target_mask`) and the rows of one of its calls (`call_rows`); and a per-row target's columns at the
+    unit's horizon and bounds (`row_target`). A loaded fit refits the scaler on the training rows, which a fit's scaling
+    is a function of, so it scales new inputs value by value as the run did."""
+
+    run: Dict[str, Any]
+    predictors: List[str]
+    train_x: np.ndarray
+    train_y: np.ndarray
+    scalable_mask: np.ndarray
+    scaler: Any
+    rule: Optional[str]
+    window_list: bool
+    target: Any = None
+    target_mask: Optional[np.ndarray] = None
+    call_rows: Optional[int] = None
+    row_target: Optional[Dict[str, Any]] = None
+
+
+def fit_save(
+    cfg: Dict,
+    unit: FitUnit,
+    predictors: Sequence[str],
+    train_x: np.ndarray,
+    train_y: np.ndarray,
+    scalable_mask: np.ndarray,
+    target: Any = None,
+    target_mask: Optional[np.ndarray] = None,
+) -> Optional[FitSave]:
+    """The `FitSave` of a fit when the run saves weights (`config["weights"]`), None otherwise (nothing is built).
+    `target` and `target_mask` are a day unit's."""
+    run = cfg.get("weights")
+    if run is None:
+        return None
+    refit = cfg.get("refit")
+    rule = None if refit is None else refit["rules"][unit.member]
+    row_target = cfg.get("row_target")
+    if row_target is not None:
+        columns = {key: row_target[key] and row_target[key][unit.horizon] for key in ("scale", "zero")}
+        row_target = {"bounds": row_target["bounds"], **columns}
+    day = target is not None
+    return FitSave(
+        run=run,
+        predictors=list(predictors),
+        train_x=np.array(train_x, dtype=np.float64),
+        train_y=np.where(target_mask, train_y, np.nan) if day else np.array(train_y, dtype=np.float64),
+        scalable_mask=np.array(scalable_mask, dtype=bool),
+        scaler=cfg.get("scaler", "standard"),
+        rule=rule,
+        window_list=cfg.get("members") is not None,
+        target=target,
+        target_mask=np.array(target_mask, dtype=bool) if day else None,
+        call_rows=nominal_block_length(rule) if day else None,
+        row_target=row_target,
+    )
 
 
 # The fit in progress in this thread (`fit_scope`), None outside one: a context variable, so each task thread of a pool's
@@ -178,10 +245,16 @@ def current_fit() -> Optional[FitContext]:
 
 
 @contextlib.contextmanager
-def fit_scope(unit: FitUnit, window: Any, list_hash: Optional[str] = None, row_days: Optional[np.ndarray] = None):
-    """Make `FitContext(unit, window, list_hash, row_days)` the fit in progress around a model's fit call, and put back what
-    was there after."""
-    token = _FIT.set(FitContext(unit, window, list_hash, row_days))
+def fit_scope(
+    unit: FitUnit,
+    window: Any,
+    list_hash: Optional[str] = None,
+    row_days: Optional[np.ndarray] = None,
+    save: Optional[FitSave] = None,
+):
+    """Make `FitContext(unit, window, list_hash, row_days, save)` the fit in progress around a model's fit call, and put
+    back what was there after."""
+    token = _FIT.set(FitContext(unit, window, list_hash, row_days, save))
     try:
         yield
     finally:
@@ -865,6 +938,8 @@ def _fit_member(
             ((prediction, coefs),) = fitted
             return prediction, coefs, extra, None
 
+    unit = member_unit(cfg, hour, hz, day, list_id, member)
+    save = fit_save(cfg, unit, predictors, train_x, train_y, scalable_mask)
     scaler = make_scaler(cfg.get("scaler", "standard"))
     train_x, train_y, test_x = scaler.fit_transform(
         train_x.copy(),
@@ -873,9 +948,8 @@ def _fit_member(
         scalable_mask=scalable_mask,
         columns=predictors,
     )
-    unit = member_unit(cfg, hour, hz, day, list_id, member)
     try:
-        with fit_scope(unit, member, _unit_list_hash(cfg, list_id), training.row_days):
+        with fit_scope(unit, member, _unit_list_hash(cfg, list_id), training.row_days, save):
             pred, coefs = model._fit_predict(train_x, train_y, test_x)
     except ValueError as exc:
         # scikit-learn raises ValueError on degenerate input (e.g. fewer rows than CV folds); counted, not fatal.
@@ -1244,6 +1318,7 @@ def _fit_unit(
         # The whole unit, or the rows the engine left to the model path (each row's forecast is its own: scaled value by
         # value, one row at a time), on the model path; a fit it refuses is every row's fit_error, as without the engine.
         from_engine = predicted
+        save = fit_save(cfg, unit, predictors, train_x, train_y, scalable_mask)
         scaler = make_scaler(cfg.get("scaler", "standard"))
         train_x, train_y, test_x = scaler.fit_transform(
             train_x.copy(),
@@ -1253,7 +1328,7 @@ def _fit_unit(
             columns=predictors,
         )
         try:
-            with fit_scope(unit, _window_of(cfg, unit), _unit_list_hash(cfg, unit.list_id), training.row_days):
+            with fit_scope(unit, _window_of(cfg, unit), _unit_list_hash(cfg, unit.list_id), training.row_days, save):
                 fitted = model._fit_model(train_x, train_y)
         except ValueError as exc:
             return outcomes + [(task, f"{SKIP_FIT_ERROR}: {exc}") for task, _ in forecast]
@@ -1718,8 +1793,9 @@ def _fit_day_unit(
     target = target_of(cfg["units"]["target_transform"]).fit(train_y, valid)
     fit_y = np.where(valid, target.transform(train_y), np.nan)
     row_days = np.arange(first, last + 1, dtype=np.int64)[keep]  # one row per date
+    save = fit_save(cfg, unit, predictors, train_x, train_y, scalable_mask, target, valid)
     try:
-        with fit_scope(unit, _window_of(cfg, unit), _unit_list_hash(cfg, unit.list_id), row_days):
+        with fit_scope(unit, _window_of(cfg, unit), _unit_list_hash(cfg, unit.list_id), row_days, save):
             fitted = model._fit_days(fit_x, fit_y, valid.copy())
     except ValueError as exc:
         return outcomes + [(task, f"{SKIP_FIT_ERROR}: {exc}") for task, _, _ in forecast]

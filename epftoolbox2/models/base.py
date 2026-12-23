@@ -578,6 +578,8 @@ class _RunState:
     pool_note: Optional[str] = None
     # Step 8f: the run's checks before export (`run(checks=...)`), which `_collect` passes every job through; None without them.
     check_gate: Optional[CheckGate] = None
+    # Where each fit's weights go (`run(save_weights=True)`, `models.saved_fits`), None when the run saves none.
+    weights_dir: Optional[str] = None
 
     def skip(self, task: tuple, outcome: str, example: str, sink: Optional[_Sink], overrule: bool = False) -> None:
         """Count a task with no forecast under its reason (`outcome` before any ": detail"), in its window too, keep `example` if
@@ -663,6 +665,9 @@ class BaseModel(ABC):
     # `"day"`, local dates as rows and the P periods of the target day as outputs (`_fit_days`, `_predict_days`); `"pooled"`, the
     # (date, period) rows of every period and one output (`_fit_model`, `_predict_block`). Day and pooled units need `refit`.
     _unit_kind: str = PERIOD
+    # True for a family with trained weights to write (`TorchModel`): `run(save_weights=True)` writes each of its fits
+    # next to its results (`models.saved_fits`). Any other model refuses `save_weights=True`.
+    _saves_weights: bool = False
 
     @property
     def card(self) -> Optional[ModelCard]:
@@ -1016,6 +1021,7 @@ class BaseModel(ABC):
         checked: Optional["_Checked"] = None,
         save_coefficients: bool = True,
         checks: Optional["ForecastChecks"] = None,
+        save_weights: bool = False,
     ) -> ModelResultRef:
         """Forecast every period and horizon the clock has on each day in [test_start, test_end] and on its target day.
 
@@ -1044,9 +1050,10 @@ class BaseModel(ABC):
         With `save_to`, a manifest is written next to the results (see epftoolbox2.results.manifest) and,
         if one is already there, compared to this run's configuration before anything is resumed. `save_to` names the format:
         `<name>.jsonl`, or `<name>.parquet` for a directory of Parquet parts (`results.store.open_store`); `save_coefficients=False`
-        writes `coefficients` as `[]` there.
-        `allow_manifest_mismatch` overwrites a disagreeing manifest instead of raising; `require_manifest`
-        raises instead of warning when `save_to` has results but no manifest.
+        writes `coefficients` as `[]` there. `save_weights=True` (a model with trained weights, `TorchModel`, only)
+        writes each fit that trained to `<name>.weights/` next to them (`models.saved_fits`); it changes no forecast,
+        record or manifest. `allow_manifest_mismatch` overwrites a disagreeing manifest instead of raising;
+        `require_manifest` raises instead of warning when `save_to` has results but no manifest.
 
         `plan` is what `ModelPipeline` built for a predictor function of `ctx` before any model ran, for this data,
         test period, horizon and freq; without it the run builds its own. A model with fixed lists has none. If a list has
@@ -1102,12 +1109,61 @@ class BaseModel(ABC):
             checked,
             save_coefficients=save_coefficients,
             checks=checks,
+            save_weights=save_weights,
         )
         try:
             self._execute(state)
             return self._finish_run(state)
         finally:
             state.close()
+
+    def _weights_dir(self, save_to: Optional[str], save_weights: bool) -> Optional[str]:
+        """Where `run(save_weights=True)` writes this model's fits (`<name>.weights` next to `save_to`), None without
+        it; a ValueError for a model whose weights can't be saved or a run without `save_to`, before anything else of
+        the run."""
+        if not save_weights:
+            return None
+        self._check_saves_weights()
+        if not save_to:
+            raise ValueError(
+                f"{self.name}: save_weights=True writes each fit next to the model's results: give save_dir (save_to)"
+            )
+        from .saved_fits import weights_dir_of
+
+        return str(weights_dir_of(save_to))
+
+    def _check_saves_weights(self) -> None:
+        """A ValueError for a model `save_weights=True` can't write the fits of: one with no trained weights."""
+        if not self._saves_weights:
+            raise ValueError(
+                f"{self.name}: save_weights=True writes a neural network's trained weights, and "
+                f"{type(self).__name__} has none (TorchModel, MLPHourlyModel and MLPDailyModel have)"
+            )
+
+    def _warn_about_weights(self, weights_dir: Optional[str], stored: int) -> None:
+        """Warn where the files of `save_weights=True` won't be those of the results beside them, `stored` forecasts on
+        file as the run starts: none, though the directory holds fits (an earlier run's, whose results were removed); or
+        some, though it holds none (a run that saved no weights: what is stored isn't fitted again)."""
+        if weights_dir is None:
+            return
+        from .saved_fits import saved_fits
+
+        held = len(saved_fits(weights_dir))
+        if held and not stored:
+            warnings.warn(
+                f"{self.name}: {weights_dir} holds {held} fits of an earlier run, and {self.name} has no results here. "
+                "This run writes over those of its own units and leaves the others, so the folder may mix two "
+                "configurations: remove it first to keep this run's fits alone.",
+                UserWarning,
+                stacklevel=outside_stacklevel(),
+            )
+        elif stored and not held:
+            warnings.warn(
+                f"{self.name}: {stored} forecasts are stored already, by a run that saved no weights, and a stored "
+                "forecast isn't fitted again: save_weights=True writes the fits of the forecasts still to come only.",
+                UserWarning,
+                stacklevel=outside_stacklevel(),
+            )
 
     def _prepare_run(
         self,
@@ -1136,6 +1192,7 @@ class BaseModel(ABC):
         writer: Optional[StoreWriter] = None,
         fit_path: Optional[str] = None,
         checks: Optional["ForecastChecks"] = None,
+        save_weights: bool = False,
     ) -> "_RunState":
         """Everything of `run` before the pool, for its arguments: the windows, the plan (or its check), the inputs' check
         (`checked` if it was found for this run, else `_check_inputs`), the period frames (`periods` if given: read once by
@@ -1147,6 +1204,7 @@ class BaseModel(ABC):
 
         Called by `run`: each stacklevel here counts `run`'s frame, so a warning is attributed where it was when `run` was one
         function (to the caller of `run`, mostly)."""
+        weights_dir = self._weights_dir(save_to, save_weights)
         self._set_freq(freq)
         check_level(availability)
         data = without_filled_tail(data, target)  # before the plan and the checks, which are of this very frame
@@ -1425,6 +1483,7 @@ class BaseModel(ABC):
             pending = store.get_missing(all_tasks) if store else all_tasks
             if store:
                 warn_about_versions(manifest, store.path, self.name, adds=bool(pending))
+            self._warn_about_weights(weights_dir, len(all_tasks) - len(pending))
             unpublished = self._unpublished(data, rules, freq, expanded, plan, test_days, run_days, pending)
 
             state = _RunState(
@@ -1461,6 +1520,7 @@ class BaseModel(ABC):
                 window_skipped={} if windows is None else {name: Counter() for name, _ in windows.periods},
                 skip_examples={},
                 skip_record=self._skip_records(store, first_day, run_positions, plan, expanded),
+                weights_dir=weights_dir,
             )
             if checks is not None:  # step 8f: each job's forecasts through the checks (`_collect`)
                 state.check_gate = CheckGate(checks, freq, data.index.tz, first_day)
@@ -2009,6 +2069,17 @@ class BaseModel(ABC):
             config["fixed_list_hashes"] = {key: list_hash(names) for key, names in expanded_preds.items()}
         if state.run_positions is not None:
             config["run_days"] = state.run_positions
+        if state.weights_dir is not None:
+            # Each fit that trains writes its file there (`_worker.fit_save`, `models.saved_fits`): what a worker's fit
+            # doesn't know.
+            config["weights"] = {
+                "dir": state.weights_dir,
+                "model": self.name,
+                "newest_target": self.newest_target,
+                "first_ordinal": self._first_ordinal,
+                "freq": self._freq,
+                "periods": self._periods_per_day,
+            }
         if self._fits_nothing:
             config["fits"] = False  # each task reads its issue row alone (`_worker._row_value`)
         units = units_config(self, self._periods_per_day)

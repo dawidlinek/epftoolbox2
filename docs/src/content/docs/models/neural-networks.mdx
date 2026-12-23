@@ -200,6 +200,94 @@ such a model still runs. `MLPHourlyModel` and `MLPDailyModel` save their archite
 version, so a resume after either changed refuses, and loading its file doesn't warn. Without torch installed, every one of them
 builds, saves and loads, and `run()` names the extra to install before any model fits.
 
+### Trained weights
+
+`save()` saves a model's configuration. `run(save_dir=..., save_weights=True)` also keeps what each fit learned: one
+file per fit that trained, in `<save_dir>/<name>.weights/`, next to the model's results. `load_fit` reads one back and
+forecasts from it.
+
+```python
+from epftoolbox2.models import MLPDailyModel, load_fit, saved_fits
+from epftoolbox2.pipelines import ModelPipeline
+from epftoolbox2.presets import lear_predictors
+
+model = MLPDailyModel(lear_predictors(["load_forecast"]), refit="1D", seeds=4, name="mlp")
+pipeline = ModelPipeline().add_model(model)
+pipeline.run(df, test=("2026-11-10", "2026-11-10"), horizon=1, save_dir="results", save_weights=True)
+
+fits = saved_fits("results", "mlp")  # path, anchor, horizon, period, window, list_hash: one row per file
+fit = load_fit(fits["path"][0])  # results/mlp.weights/2026-11-10_h1.pt
+fit.members  # the 4 seeds' torch.nn.Module, weights restored, in eval mode
+fit.train_dates  # the local dates of the rows it trained on (to 2026-11-08 for horizon 1)
+forecast = fit.predict(df.loc["2026-11-10"].iloc[[-1]])  # (1, 24) in EUR/MWh: the mean of the seeds, as the run's
+```
+
+A file is named `<anchor>_h<horizon>[_p<period>][_w<window>][_l<list hash>].pt`:
+
+- `anchor` is the fit's refit day: with `refit="1D"` the issue day itself, with `"7D"` the Monday on or before it, with
+  `"once"` its `refit_from`, with `refit=None` (`output="period"`) the issue day of the one forecast the fit makes.
+- `_p` is the period of an `output="period"` fit (`MLPHourlyModel`); an `output="day"` fit has none.
+- `_w` is the index of the fit's training window when `training_window` is a list; the forecast is the mean of the
+  windows' fits.
+- `_l` is the hash of a predictor function's list.
+
+A file holds every seed's weights (its `state_dict` at the best early-stopping epoch) and the buffers a `state_dict`
+leaves out (`persistent=False`), the module's import path, `module_params` and `module_hash`, the fit's training rows as
+it read them before any scaling (their local dates, raw inputs and raw targets, the targets divided by the row's scale
+with `normalise_by`), the binary-column mask, the scaler spec, each period's target Invariant and a per-row target's
+columns and bounds, plus the model's training settings, each seed's build keys and the torch and library versions. A day fit's targets are NaN in every slot it didn't train on
+(`fit.target_mask` says which it did): no value, or under `newest_target="published"` a target not yet published by the
+issue time. A loaded seed is rebuilt from its own keys, as the trainer built it, so what its module draws when it is
+built is the run's too. A plain attribute that a module of yours changes while it trains isn't kept: make it a buffer.
+The file is written with `torch.save` from plain values and tensors only, so `torch.load(path, weights_only=True)` reads
+it.
+
+`SavedFit.predict(x)` takes a DataFrame with the fit's `predictors` columns, or an array in their order. It refits the
+scaler on the stored training rows, which a fit's scaling depends on alone, and applies it value by value. Then it runs
+each seed, maps each seed's output back with its period's Invariant, averages the seeds, and undoes an `output="period"`
+fit's target standardisation and [per-row target](/epftoolbox2/models/common-parameters/#generation-targets), as the run
+made its forecast. With `normalise_by` or `zero_when` it reads that column too, so `x` must be a DataFrame that has it.
+An `output="day"` fit returns (rows, periods) and an `output="period"` fit (rows,), in EUR/MWh (the target's unit). A
+row with a missing input is NaN.
+
+**When it is the stored forecast to the bit.** Give it the row the run forecast from: the issue day's last row (of its
+period, for a period fit). An `output="day"` fit reads each column's last value of the issue day, so where the last rows
+of the day lack a column, fill it from the day's earlier ones: `df.loc[day].ffill().iloc[[-1]]`. On the device and torch
+version that trained it, a fit trained in a loop (`stack="loop"`, the default on a CPU) returns the stored forecast to
+the bit. A run predicts an `output="day"` fit's whole block in one call, so give `predict` the issue rows of the block
+together, in date order: Monday's to Sunday's with `refit="7D"`, one row with `"1D"`, 7 days at a time from `refit_from`
+with `"once"`. An `output="period"` fit takes its rows one at a time. Anything else agrees up to float32 rounding: one
+row of a block alone, a seed trained in a vmap stack (`predict` runs each seed by itself), another device.
+`fit.scale(x)` gives the scaled inputs the networks see, and `fit.predict_members(x)` each seed's output before any
+back-transform.
+
+- **Nothing a run stores changes.** Forecasts, records and manifests are the same with and without `save_weights`, and
+  the manifest doesn't record it.
+- **A fit that failed writes nothing.** A diverged seed is a `fit_error`, and its fit has no file.
+- **Every way of running writes the same files.** Models trained together in
+  [torch stacks](#many-networks-at-once-torch-stacks) write the files of their own runs, the fits of a `validation=`
+  window are written beside the test window's, a run over several zones writes each zone's in its folder, and an array
+  task writes those of its own models.
+- **A file that can't be written stops the run.** A fit's file is written before its forecasts are stored, so a stored
+  forecast of a run with `save_weights=True` has its fit on disk.
+- **A resume writes only the fits it makes.** Stored forecasts are never fitted again, so their files stay as they are.
+  A fit made again after an interruption writes over its file. A run that saved no weights, resumed with
+  `save_weights=True`, writes files for the forecasts still to come only, and warns. So does a run without results whose
+  folder still holds an earlier run's fits: remove the folder first if the two differ.
+- **Only networks have weights.** `save_weights=True` without `save_dir`, or on a pipeline without a network, raises
+  before anything runs. The pipeline's other models write nothing, a `ResidualModel` with a network inside it included.
+  In a `Workflow` the key is `model_pipeline.save_weights: true`.
+- **A subclass with a fit of its own raises.** A file holds what `TorchModel` trains and forecasts from, so a subclass
+  that defines its own fit or prediction method is refused before anything runs.
+- **They aren't the stored fits of live operation.** `ModelPipeline.refit()` keeps the fits a daily forecast reads, and
+  a neural network has none there.
+- **A class without an import path** (a notebook's or a script's) needs the class when the fit is loaded:
+  `load_fit(path, module=MyNet)`. Nothing can check that it is the class that was trained, so keep its code with
+  the results. An importable class whose source changed since the fit loads with a warning (its `module_hash`).
+- **Size.** A file is mostly its training rows and its weights: 728 days × 175 inputs is about 1 MB, and four
+  `[256, 128]` seeds are about 1.3 MB. A year of weekly refits at seven horizons is 364 files. With `refit=None`, every
+  forecast is a file of its own.
+
 ## MLPHourlyModel and MLPDailyModel
 
 ```python
