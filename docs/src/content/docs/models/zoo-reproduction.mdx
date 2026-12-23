@@ -132,8 +132,9 @@ the leaderboard's validation picked). The hybrid's rows are with scikit-learn 1.
 
 On the research's own refit days (the epoch moved to its block starts) a test year of DE_LU on an H100 with torch 2.15 and CUDA
 13.2 gave TabPFN 19.5806 against the stored 19.5806 and TabICL 19.9159 against 19.9165 (8,760 forecasts each); on the library's
-Mondays, with torch 2.14.1 and CUDA 12.6, TabPFN is −0.09 % and TabICL −0.62 % from the stored. Both the calendar and the GPU
-stack changed between the two runs, so the move is consistent with the calendar but not attributed to it. The yearly t0-alpha fine-tune is the library's
+Mondays, with torch 2.14.1 and CUDA 12.6, TabPFN is −0.09 % and TabICL −0.62 % from the stored. For TabICL the refit calendar is
+the reason: run on one GPU stack from each weekday, it gives the stored forecasts on the research's
+([below](#what-wasnt-reproduced-and-why)). For TabPFN the two weren't separated. The yearly t0-alpha fine-tune is the library's
 default; the stored member re-fine-tuned every month on both markets' windows pooled, so the two are compared, not gated: over
 the two years they are within 1.5 % in both markets, the yearly one 1.30 % behind on DE_LU's test year and level on AT's.
 
@@ -152,13 +153,18 @@ the two years they are within 1.5 % in both markets, the yearly one 1.30 % behin
   3.0e-3 from the library and 0.046 from the stored value. What else differs from the research's run (the driver, the kernels CUDA picks) wasn't found. TabICL's stored
   file is regenerated: the research's code is within 1.7e-6 of the library, and both within the files' rounding of it.
 - **TabICLv2 over DE_LU's test year.** −0.62 % against the 0.5 % tolerance (the library better; DM p 0.030), −0.23 % on the
-  validation year and −0.10 % on AT's test year. On the research's own refit days the adapter is within the files' rounding
-  (B1, the research's environment), and a whole DE_LU test year on those days was within 0.004 % of the stored MAE, but that year
-  ran on torch 2.15 with CUDA 13.2 and the B2 run on torch 2.14.1 with CUDA 12.6: between the two both the refit calendar (the
-  research's 7-day blocks from each year's first issue day, a Tuesday, against the library's Mondays) and the GPU stack changed.
-  The gap is consistent with the calendar, which moves every one of the year's 53 contexts, but only one other calendar was
-  tried and the two changes weren't separated. A follow-up would run the year from each of the 7 weekdays with `refit_from=` on
-  one environment and see how far the MAE moves with the weekday alone.
+  validation year and −0.10 % on AT's test year. The refit calendar is the reason: the research refitted on Tuesdays, the library
+  refits on Mondays. The year was run seven times on one environment (an H100, torch 2.14.1 with CUDA 12.6, tabicl 2.2.0) with
+  `refit_from=` moving the weekly refit to each weekday and nothing else changed, 8,760 forecasts each on identical keys:
+
+  | Refit on | Mon | Tue | Wed | Thu | Fri | Sat | Sun |
+  |---|---|---|---|---|---|---|---|
+  | MAE | 19.7929 | 19.9165 | 19.9571 | 19.9825 | 19.8943 | 19.8257 | 19.7867 |
+  | Against the stored 19.9165 | −0.62 % | −0.00 % | +0.20 % | +0.33 % | −0.11 % | −0.46 % | −0.65 % |
+
+  On Tuesdays every forecast is within 7.3e-5 EUR/MWh of the stored one. The weekday alone moves this year's MAE over a range of
+  0.98 %, about twice the tolerance, so a difference of this size between two models refitted weekly can be their calendars'. The
+  gate is left as it was set. This is one market and one year: it doesn't show that one weekday is better than another.
 - **LEAR + boosted residuals over the year.** −0.55 % (DE_LU) and +1.72 % (AT) on the test year against the 0.5 % tolerance with
   scikit-learn 1.8.0, and −0.85 % / +0.58 % with the research's 1.9.1, on the research's warm-up. On the research's own
   rows the library equals the research script to the bit, so the gap comes from what B2 changes. For DE_LU the diagnostics of that
