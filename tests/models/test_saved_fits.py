@@ -603,6 +603,34 @@ def test_a_buffer_moved_by_training_and_an_integer_key_are_the_run_s(market, tmp
         np.testing.assert_allclose(predicted, expected, rtol=1e-5, atol=1e-4)
 
 
+class Spectrum(torch.nn.Module):
+    """A running mean of the inputs' spectrum: `forward` makes a float buffer complex."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.register_buffer("spectrum", torch.zeros(n_inputs // 2 + 1))
+
+    def forward(self, x):
+        if self.training:
+            self.spectrum = 0.9 * self.spectrum + 0.1 * torch.fft.rfft(x.detach()).mean(-2)
+        return self.layer(x - torch.fft.irfft(self.spectrum, n=x.shape[-1]))
+
+
+class DoubleMean(torch.nn.Module):
+    """A running mean kept in double precision in a buffer built in single."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.register_buffer("mean", torch.zeros(n_inputs))
+
+    def forward(self, x):
+        if self.training:
+            self.mean = 0.9 * self.mean.double() + 0.1 * x.detach().double().mean(-2)
+        return self.layer((x - self.mean).float())
+
+
 @pytest.mark.parametrize("early_stopping", [0.2, 0.0])
 @pytest.mark.parametrize(
     "module, params, stack",
@@ -614,6 +642,8 @@ def test_a_buffer_moved_by_training_and_an_integer_key_are_the_run_s(market, tmp
         (BehindDropout, {}, "vmap"),
         (Lazy, {}, "loop"),
         (Lazy, {"persistent": True}, "loop"),
+        (Spectrum, {}, "loop"),
+        (DoubleMean, {}, "loop"),
     ],
 )
 def test_whatever_buffers_training_moved_a_loaded_fit_forecasts_the_stored(

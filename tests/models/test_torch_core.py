@@ -13,6 +13,7 @@ import multiprocessing
 import subprocess
 import sys
 import textwrap
+import warnings
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -754,6 +755,188 @@ def test_a_module_no_stack_computes_trains_in_a_loop(monkeypatch, factory, match
     assert fallen.stats["epochs"].tolist() == loop.stats["epochs"].tolist()
 
 
+def _turn(self):
+    self.other = nets.Linear(P, K)
+    self.other.weight.data = self.layer.weight.data.T
+
+
+def _count(self):
+    """A step count and a scale it drives, read through a list; the count has a second name."""
+    count = torch.zeros(())
+    self.register_buffer("count", count)
+    self.register_buffer("steps", count)
+    self.kept = [self.count, {"steps": self.steps}]
+
+
+def _counted(self, x):
+    if self.training:
+        self.count += 1
+    return self.kept[0] * x[..., :1] / 100 + self.kept[1]["steps"] / 50 + self.steps / 50
+
+
+# Modules whose tensors share memory, which `Module.to` parts: (the extra term, what sets it up).
+SHARING = {
+    "weights tied through .data": (lambda self, x: self.other(x), _tie),
+    "a transposed view of the weights": (lambda self, x: torch.tanh(x) @ self.other.weight.T, _turn),
+    "a buffer read from a list": (_listed_mean, lambda self: setattr(self, "kept", [self.mean])),
+    "a count with two names, read from a list": (_counted, _count),
+}
+
+
+def _sharing(name, built=torch.float32):
+    """The module, built with weights and buffers of dtype `built`."""
+    extra, setup = SHARING[name]
+
+    def factory():
+        torch.set_default_dtype(built)
+        try:
+            return Forward(list, extra, setup)
+        finally:
+            torch.set_default_dtype(torch.float32)
+
+    return factory
+
+
+@pytest.mark.parametrize("name", SHARING)
+def test_what_shares_memory_still_does_after_a_move(name):
+    """A move to float64 parts tensors as one to a GPU does: the weights then trained apart, and a list kept the buffer as it was
+    built, up to 13 scaled units from the module that is built in float64, which moves nothing. Moved together, equal to it."""
+    _, _, issue = data()
+    settings = dict(stack="loop", max_epochs=6, early_stopping=0.0, dtype="float64")
+    built, moved = (
+        fit([1, 2], spans(2), factory=_sharing(name, dtype), **settings) for dtype in (torch.float64, torch.float32)
+    )
+    assert np.array_equal(moved.predict(issue), built.predict(issue))
+    trainer._LOOPED.clear()
+    with pytest.warns(RuntimeWarning, match="is a view of|holds weights, a buffer or a layer"):
+        fallen = fit([1, 2], spans(2), factory=_sharing(name), **{**settings, "stack": "vmap"})
+    assert np.array_equal(fallen.predict(issue), built.predict(issue))
+
+
+class Reader(torch.nn.Module):
+    """Reads another layer's weight, registered here as a buffer."""
+
+    def __init__(self, weight):
+        super().__init__()
+        self.register_buffer("weight", weight)
+
+    def forward(self, x):
+        return torch.tanh(x) @ self.weight.T
+
+
+def test_moved_keeps_a_weight_registered_as_a_buffer_and_views_of_another_dtype():
+    """A layer moved before the weight's own kept a copy of it as it was built, and a mask read from a byte buffer came back as
+    bytes, of which `~` is true everywhere."""
+    from epftoolbox2.models._torch.moving import moved
+
+    layer = nets.Linear(K, P)
+    net = torch.nn.Module()
+    net.read, net.layer = Reader(layer.weight), layer
+    net.register_buffer("flags", torch.tensor([1, 0, 1], dtype=torch.uint8))
+    net.register_buffer("keep", net.flags.view(torch.bool))
+    net.kept = [net.flags]
+    values = torch.tensor([1.5, 2.5, -1.0])
+    net.register_buffer("values", values)
+    net.register_buffer("bits", values.view(torch.int32))
+    bits = net.bits.tolist()
+    moved(net, torch.device("cpu"), torch.float64)
+    assert net.read.weight is net.layer.weight and net.layer.weight.dtype == torch.float64
+    assert net.keep.tolist() == [True, False, True] and (~net.keep).tolist() == [False, True, False]
+    net.flags[1] = 1
+    assert net.keep.tolist() == [True, True, True] and net.kept[0] is net.flags
+    assert net.values.tolist() == [1.5, 2.5, -1.0] and net.bits.tolist() == bits and net.bits.dtype == torch.int32
+    before = {name: value.dtype for name, value in net.state_dict().items()}
+    net.kept.append(net.layer.weight)
+    moved(net, torch.device("meta"))  # a device without a dtype casts nothing; torch makes new parameters for this one
+    assert {name: value.dtype for name, value in net.state_dict().items()} == before
+    assert {value.device.type for value in net.state_dict().values()} == {"meta"}
+    assert net.read.weight is net.layer.weight is net.kept[1] and isinstance(net.layer.weight, torch.nn.Parameter)
+
+
+@pytest.mark.parametrize("part", [0, 1], ids=["its first row", "its second"])
+@pytest.mark.parametrize("first", ["part", "whole"])
+def test_moved_keeps_buffers_over_one_numpy_array_together(part, first):
+    """Each `torch.from_numpy` makes a storage of its own over the array's memory: the move read past the end of a part, or took
+    one that starts elsewhere for another memory."""
+    from epftoolbox2.models._torch.moving import moved
+
+    stats = np.arange(8.0).reshape(2, 4)
+    tensors = {"part": torch.from_numpy(stats[part]), "whole": torch.from_numpy(stats)}
+    net = torch.nn.Module()
+    for name in (first, *(name for name in tensors if name != first)):
+        net.register_buffer(name, tensors[name])
+    net.kept = [torch.from_numpy(stats[:, 1:3].copy()), torch.from_numpy(stats)[:, 2]]
+    moved(net, torch.device("cpu"), torch.float32)
+    assert np.array_equal(net.whole.numpy(), stats) and np.array_equal(net.part.numpy(), stats[part])
+    assert net.kept[1].tolist() == [2.0, 6.0] and net.kept[0].dtype == torch.float64  # one of its own stays
+    net.part.fill_(-1.0)
+    assert net.whole[part].tolist() == [-1.0] * 4 and net.whole[1 - part].tolist() == stats[1 - part].tolist()
+    assert net.kept[1][part] == -1.0
+
+
+def test_one_weight_of_two_library_layers_starts_as_the_module_builds_it():
+    """On a GPU a stack of library layers alone drew the shared weight as the first layer's, a module as the last one's."""
+
+    def factory():
+        net = torch.nn.Sequential(nets.Linear(K, K), nets.Activation("relu"), nets.Linear(K, K), nets.Linear(K, P))
+        net[2].weight = net[0].weight
+        return net
+
+    _, _, issue = data()
+    with runtime.torch_scope("cpu", threads=1):
+        loop, stacked = (fit([1, 2], spans(2), factory=factory, stack=s, pad_to=2) for s in ("loop", "vmap"))
+    assert stacked.stats["stacks"] == 1
+    np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=1e-4, atol=1e-4)
+
+
+def test_library_layers_tied_through_data_train_in_a_loop():
+    """A stack of the library's layers alone went unchecked, and untied them."""
+
+    def factory():
+        net = torch.nn.Sequential(nets.Linear(K, K), nets.Activation("relu"), nets.Linear(K, K), nets.Linear(K, P))
+        net[2].weight.data = net[0].weight.data
+        return net
+
+    trainer._LOOPED.clear()
+    _, _, issue = data()
+    with runtime.torch_scope(
+        "cpu", threads=1
+    ):  # as a worker's, and a stack's: a product's bits move with the thread count
+        loop = fit([1, 2], spans(2), factory=factory, stack="loop")
+        with pytest.warns(RuntimeWarning, match="is a view of"):
+            fallen = fit([1, 2], spans(2), factory=factory, pad_to=2)
+        assert np.array_equal(fallen.predict(issue), loop.predict(issue))
+
+
+def test_moved_changes_nothing_but_where_the_tensors_are():
+    """Every way to hold a shared tensor, there and back: the objects that `Module.to` keeps are kept, a free plain tensor stays,
+    and two halves of one memory, which share no value, get memories of their own."""
+    from epftoolbox2.models._torch.moving import moved
+
+    net = Forward(list, _counted, _count)
+    _tie(net)
+    net.row, net.free = net.layer.weight.data[1], torch.ones(2)
+    halves = torch.arange(6.0)
+    net.register_buffer("low", halves[:3])
+    net.register_buffer("high", halves[3:])
+    net.register_buffer("wide", torch.arange(3.0).expand(4, 3))
+    net.kept.append((net.count, net.kept))  # a list that holds itself
+    weight, before = net.layer.weight, {k: v.clone() for k, v in net.state_dict().items()}
+    assert moved(net, torch.device("cpu"), torch.float32) is net and net.kept[0] is net.count  # nothing to move
+    for dtype in (torch.float64, torch.float32):
+        assert moved(net, torch.device("cpu"), dtype) is net
+        assert {v.dtype for v in net.state_dict().values()} == {dtype}
+        assert all(torch.equal(v, before[k].to(dtype)) for k, v in net.state_dict().items())
+        assert net.layer.weight is weight and net.free.dtype == torch.float32
+        assert net.count is net.steps is net.kept[0] is net.kept[1]["steps"] is net.kept[2][0]
+        assert net.kept[2][1] is net.kept
+        with torch.no_grad():
+            net.layer.weight[1, 0] += 1
+        assert net.other.weight[1, 0] == net.row[0] == net.layer.weight[1, 0]
+        assert net.low.untyped_storage().data_ptr() != net.high.untyped_storage().data_ptr()
+        before = {k: v.clone() for k, v in net.state_dict().items()}
+
+
 @pytest.mark.parametrize("early_stopping", [0.2, 0.0])
 def test_a_module_with_constants_and_a_training_mean_stays_in_its_stack(recwarn, early_stopping):
     """The refusals above are of what moves, not of plain attributes."""
@@ -1241,6 +1424,23 @@ def _gpu():
     if not runtime.cuda_probe(0)[0]:
         pytest.skip("needs a usable CUDA device")
     return torch.device("cuda:0")
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize("stack", ["loop", "vmap"])
+@pytest.mark.parametrize("name", SHARING)
+def test_on_gpu_what_shares_memory_trains_as_on_the_cpu(name, stack, torch_state):
+    """`Module.to` parted it: the GPU trained another model, by up to 13 scaled units, without a word."""
+    _gpu()
+    trainer._LOOPED.clear()
+    _, _, issue = data()
+    settings = dict(factory=_sharing(name), max_epochs=6, early_stopping=0.0, dtype="float64")
+    cpu = fit([1, 2], spans(2), stack="loop", **settings).predict(issue)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # no stack computes these: a loop, which says so
+        gpu = fit([1, 2], spans(2), stack=stack, device="cuda", **settings).predict(issue)
+    np.testing.assert_allclose(gpu, cpu, atol=1e-9)
 
 
 @pytest.mark.gpu
