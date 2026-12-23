@@ -33,19 +33,21 @@ pytestmark = pytest.mark.skipif(
     not os.path.isdir("/proc/self/task"), reason="counts a process's threads in /proc (Linux)"
 )
 
-# A thread's /proc entry can outlive its join by a moment, so the first count in a process waits up to this long for the
-# count to come down. A helper that was started sleeps on, so with helpers the count never comes down.
+# A thread's /proc entry can outlive its join by a moment (one of the job before, too), so a count waits up to this long to
+# come down. A helper that was started sleeps on, so with helpers it never does, and the process's later counts don't wait.
 SETTLE_SECONDS = 2.0
-_settled_in = set()
+_never_settled_in = set()
 
 
 def os_threads(allowed: int = 1) -> int:
-    """This process's OS threads, the first time in a process after waiting up to SETTLE_SECONDS for at most `allowed`."""
-    deadline = time.monotonic() + (0.0 if os.getpid() in _settled_in else SETTLE_SECONDS)
-    _settled_in.add(os.getpid())
+    """This process's OS threads, after waiting up to SETTLE_SECONDS for at most `allowed`, unless that failed before."""
+    deadline = time.monotonic() + (0.0 if os.getpid() in _never_settled_in else SETTLE_SECONDS)
     while True:
         threads = len(os.listdir("/proc/self/task"))
-        if threads <= allowed or time.monotonic() >= deadline:
+        if threads <= allowed:
+            return threads
+        if time.monotonic() >= deadline:
+            _never_settled_in.add(os.getpid())
             return threads
         time.sleep(0.01)
 
