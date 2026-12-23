@@ -803,6 +803,33 @@ class _StackFit:
             return functional_call(base, (p, b), (inputs(rows),))
 
         self.forward = vmap(one, in_dims=(0, 0, 0), randomness="error")
+
+        # Buffers a module may move while it trains (a running mean): each member's are those of its own training, as in the
+        # loop, though its slot is computed until the stack's last member stops. `nets.Dropout`'s are counters, set below.
+        dropouts = {name for name, sub in base.named_modules() if isinstance(sub, nets.Dropout)}
+        own = [name for name in buffers if name.rpartition(".")[0] not in dropouts]
+        saved = set(self.state_names.values())
+
+        def one_and_buffers(p, b, rows):
+            held = {
+                **p,
+                **b,
+            }  # `functional_call` leaves the buffers it ends with here, also those `forward` assigned anew
+            out = functional_call(base, held, (inputs(rows),))
+            return out, {name: held[name].detach() for name in own}
+
+        moving_forward = vmap(one_and_buffers, in_dims=(0, 0, 0), randomness="error")
+
+        def trained_forward(rows):
+            if not own:
+                return self.forward(params, buffers, rows)
+            out, moved = moving_forward(params, buffers, rows)
+            buffers.update(moved)
+            return out
+
+        def where_slot(mask, new, old):
+            return torch.where(mask.view((-1,) + (1,) * (new.dim() - 1)), new, old)
+
         S = len(slots)
         trained = [name for name, p in params.items() if p.requires_grad]
         plist = [params[name] for name in trained]
@@ -819,6 +846,9 @@ class _StackFit:
             xv, yv = X[vi], Y[vi]
             mv = M[vi] & torch.as_tensor(val_ok, device=device)[..., None]
         best = {name: params[name].detach().clone() for name in trained}
+        best_buffers = {
+            name: buffers[name].clone() for name in own if name in saved
+        }  # what the loop's state_dict holds
         best_loss = torch.full((S,), math.inf, dtype=s["dtype"], device=device)
         bad = torch.zeros(S, dtype=torch.long, device=device)
         active = torch.ones(S, dtype=torch.bool, device=device)
@@ -826,6 +856,8 @@ class _StackFit:
         best_epoch = torch.zeros(S, dtype=torch.long, device=device)
         for epoch in range(1, s["max_epochs"] + 1):
             base.train()
+            running = active
+            before = {name: buffers[name].clone() for name in own}
             epochs += active.long()
             order = _row_orders(streams, epoch, fit_idx, fit_ok)
             for step in range(shapes.steps):
@@ -833,7 +865,7 @@ class _StackFit:
                 idx = torch.gather(fit_idx, 1, pos)
                 for name in step_buffers:
                     buffers[name].fill_(epoch * _EPOCH_TAG + step + 1)
-                out = self.forward(params, buffers, X[idx])
+                out = trained_forward(X[idx])
                 per = _member_loss(s["loss_fn"], out, Y[idx], M[idx])
                 loss = torch.where(active & torch.isfinite(per), per, torch.zeros_like(per)).sum()
                 opt.zero_grad()
@@ -843,7 +875,7 @@ class _StackFit:
                 continue
             base.eval()
             with torch.no_grad():
-                vl = _member_loss(s["loss_fn"], self.forward(params, buffers, xv), yv, mv)
+                vl = _member_loss(s["loss_fn"], trained_forward(xv), yv, mv)
                 vl = torch.where(torch.isfinite(vl), vl, torch.full_like(vl, math.inf))
                 improved = (vl < best_loss) & active
                 best_loss = torch.where(improved, vl, best_loss)
@@ -851,6 +883,10 @@ class _StackFit:
                 for name in trained:
                     p = params[name]
                     best[name].copy_(torch.where(improved.view((S,) + (1,) * (p.dim() - 1)), p, best[name]))
+                for name in own:
+                    buffers[name] = where_slot(running, buffers[name], before[name])  # a stopped member's stay
+                for name in best_buffers:
+                    best_buffers[name] = where_slot(improved, buffers[name], best_buffers[name])
                 bad = torch.where(improved, torch.zeros_like(bad), bad + active.long())
                 active = active & (bad < s["patience"])
             if not bool(active[: self.real].any()):
@@ -859,6 +895,7 @@ class _StackFit:
             if s["early"]:
                 for name in trained:
                     params[name].copy_(best[name])
+                buffers.update(best_buffers)
             else:
                 best_epoch = epochs.clone()
             for p in params.values():
