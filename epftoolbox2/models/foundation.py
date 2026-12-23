@@ -832,6 +832,14 @@ class FoundationModel(BaseModel):
             )
         return expanded
 
+    def _check_series(self, data: pd.DataFrame, target: str, freq: str) -> None:
+        """What the first call would raise whatever its issue day (no information set, or a series that isn't in the frame, isn't
+        numeric or has no rule), raised before the pipeline's models run: `availability="none"` checks nothing else of them."""
+        try:
+            history_batches(self._history_spec(target), data, [], self._history_rules, freq, arrays=False)
+        except ValueError as error:
+            raise type(error)(f"{self.name}: {error}") from None
+
     def _call_jobs(self, tasks: Iterable[tuple], first_day: datetime.date) -> Dict[datetime.date, List[tuple]]:
         """The run's calls: the tasks of each block of `_call_rule` (a fine-tune's anchor, or a zero-shot block of
         `batch_size` days), in the order of `tasks`."""

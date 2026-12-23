@@ -434,6 +434,9 @@ an issue day it didn't sample.
 - **A run whose spawned workers can't start stops, with the reason.** With a class defined in a notebook, after CUDA was used there,
   the workers couldn't import it, and on Linux and macOS with Python 3.11, 3.12 or 3.14.0 the run waited forever. It now raises a
   `TypeError` that names the class before a worker starts, on Windows too, and `BrokenProcessPool` when one dies as it starts.
+- **A foundation model whose series can't be read is refused before the run**, also with `availability="none"`: a `known_ahead` or
+  `past` column that isn't in the data, one without an availability rule, or a pipeline without an issue time raised only on the
+  model's first call, after the models before it had trained.
 - **`device="auto"` warns when it can't use the GPU that is there**, for example one that another job has filled: the networks ran
   on the CPU without a word. It warns too when its check gave no answer (killed by a job's memory limit, say). And every worker of a run has the device its parent found: a spawned worker, as on Windows, looked for
   itself, and trained on the CPU among others on the GPU if its own check failed.
