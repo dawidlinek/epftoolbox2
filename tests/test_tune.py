@@ -23,6 +23,7 @@ from threadpoolctl import threadpool_limits
 
 from epftoolbox2 import cli
 from epftoolbox2._extras import MissingExtraError
+from epftoolbox2.data.transformers import ImputeTransformer
 from epftoolbox2.evaluators import MAEEvaluator
 from epftoolbox2.information_set import Availability, InformationSet
 from epftoolbox2.models import OLSModel
@@ -817,6 +818,22 @@ def test_a_journal_of_other_data_is_refused(df, monkeypatch, tmp_path):
     changed.iloc[100, 0] += 1.0
     with pytest.raises(ValueError, match="data_hash"):
         fake_search(n_trials=5, storage=journal).run(changed, horizon=1, validation=V)
+
+
+def test_a_journal_is_of_the_data_without_a_filled_target(df, monkeypatch, tmp_path):
+    """The trials read a filled price as missing (`_imputed.without_filled`), so the journal's hash is of that frame: one scored
+    against filled prices, whose hash was of the filled frame, isn't resumed."""
+    monkeypatch.setattr(BayesSearch, "_score", fake_score)
+    hole = df.index[100:103]
+    raw = df.copy()
+    raw.loc[hole, "price"] = np.nan
+    filled = ImputeTransformer("price").transform(raw)
+    fake_search(n_trials=5, storage=tmp_path / "s.journal").run(filled, horizon=1, validation=V)
+    unmarked = filled.assign(price_imputed=0)  # the same numbers, taken for prices
+    with pytest.raises(ValueError, match="data_hash"):
+        fake_search(n_trials=5, storage=tmp_path / "s.journal").run(unmarked, horizon=1, validation=V)
+    empty = filled.assign(price=raw["price"], price_imputed=0)  # what the trials read
+    fake_search(n_trials=5, storage=tmp_path / "s.journal").run(empty, horizon=1, validation=V)
 
 
 def test_the_engine_is_the_pipeline_s_default_and_a_journal_keeps_its_own(df, monkeypatch, tmp_path):

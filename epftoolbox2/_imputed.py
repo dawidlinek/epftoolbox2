@@ -4,8 +4,7 @@
 written to `price_filled` has `price_filled_imputed`), so the flag of any column is found from the column's name alone.
 
 A filled value stands in for one that isn't there. As an input that is what the transformer is for. As a target it is not an
-actual, and after the column's last real value nothing says there will ever be one near it: these are the rows a live frame has
-ahead of its data. `without_filled_tail` gives the frame a run reads, with those cells of the target missing again.
+actual, wherever it lies: `without_filled` gives the frame a run reads, with those cells of the target missing again.
 """
 
 import re
@@ -61,7 +60,8 @@ def filled_cells(frame: pd.DataFrame, column: Any) -> np.ndarray:
 
 def filled_tail(frame: pd.DataFrame, column: Any) -> np.ndarray:
     """Which rows of `column` hold a filled value (`filled_cells`) after its last real one, by the rows' instants, whatever
-    their order; every filled one if the frame holds no real value."""
+    their order; every filled one if the frame holds no real value. Only a wait for an input asks this (`_live.lacking_cells`):
+    a hole with real values after it is one the publisher left, which no wait fills."""
     filled = filled_cells(frame, column)
     if not filled.any():
         return filled
@@ -69,27 +69,27 @@ def filled_tail(frame: pd.DataFrame, column: Any) -> np.ndarray:
     return filled & np.asarray(frame.index > frame.index[real].max()) if real.any() else filled
 
 
-def without_filled_tail(data: Any, target: Any) -> Any:
-    """`data` as a run of `target` reads it: the target's filled values after its last real one are missing, and no longer
-    flagged. So they are no actual, no training target and no input under the target's own name, as if they had not been
-    filled. Filled values with a real one after them stay, and so do other columns, `price_d-1` made from the filled price
-    among them.
+def without_filled(data: Any, target: Any) -> Any:
+    """`data` as a run of `target` reads it: the target's filled values are missing, and no longer flagged. So they are no actual,
+    no training target and no input under the target's own name, as if they had not been filled. That holds inside a gap as
+    after the last real value: a run on a day inside a gap can't know whether a real value will follow. Other columns stay,
+    `price_d-1` made from the filled price among them.
 
     A dict of frames gives a dict of them. What needs no change is returned itself, not a copy, so a second call gives the
     same object: a run's plan, checks and period frames are told apart by the frame they were made from."""
     if isinstance(data, Mapping):
-        taken = {zone: without_filled_tail(frame, target) for zone, frame in data.items()}
+        taken = {zone: without_filled(frame, target) for zone, frame in data.items()}
         return taken if any(taken[zone] is not frame for zone, frame in data.items()) else data
     # Anything the run refuses (no frame, no such column, no DatetimeIndex, a column twice) is left for its checks to name.
     if not isinstance(data, pd.DataFrame) or not isinstance(data.index, pd.DatetimeIndex) or target not in data.columns:
         return data
     if isinstance(data[target], pd.DataFrame):
         return data
-    tail = filled_tail(data, target)
-    if not tail.any():
+    filled = filled_cells(data, target)
+    if not filled.any():
         return data
     flag = imputed_flag(data, target)
     out = data.copy(deep=False)  # its two columns are replaced below, the others shared and never written
-    out[target] = data[target].mask(tail)
-    out[flag] = data[flag].mask(tail, False if pd.api.types.is_bool_dtype(data[flag]) else 0)
+    out[target] = data[target].mask(filled)
+    out[flag] = data[flag].mask(filled, False if pd.api.types.is_bool_dtype(data[flag]) else 0)
     return out

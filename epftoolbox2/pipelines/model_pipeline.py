@@ -15,7 +15,7 @@ import pandas as pd
 from .._clock import current_clock, one_now
 from .._date_utils import resolve_date, resolve_span
 from .._files import atomic_write
-from .._imputed import without_filled_tail
+from .._imputed import without_filled
 from ..information_set import DATA_ZONE, InformationSet, InformationSetError, check_level
 from ..models._contract import day_not_in_data
 from ..models._calendar import (
@@ -719,8 +719,8 @@ class ModelPipeline:
                 "deadlines), run forecast_only=True without save_dir, or run a backtest (no forecast_only) into save_dir."
             )
         refuse_live_directory(save_dir, "run()")  # a live directory's revisions are written by the live calls
-        # The frame every plan, check, hash, run and report below is of: no target filled after its last real value.
-        data = without_filled_tail(data, target)
+        # The frame every plan, check, hash, run and report below is of: no filled target.
+        data = without_filled(data, target)
         if isinstance(data, Mapping):
             return self._run_zones(
                 data,
@@ -1521,7 +1521,7 @@ class ModelPipeline:
         freq = self._stored_freq(save_dir, paths, freq) or freq or "1h"
         self._check_evaluators_for(freq)
         if data is not None:  # the rows a run's report has, whose target is the results'
-            data = without_filled_tail(data, self._stored_target(Path(save_dir)))
+            data = without_filled(data, self._stored_target(Path(save_dir)))
         if not forecast_only:
             self._check_source_columns(data, required=True)
         if horizon is None and horizons is None:
@@ -2168,8 +2168,8 @@ class ModelPipeline:
         self._check_model_names()
         chosen = self._select_models(models)
         preflight(_carded(chosen))  # the extras, runtime packages and weights of the models verified, first
-        if rebuild is None:  # with it, `verify_model` takes the target's filled tail out of each frame it builds
-            data = without_filled_tail(data, target)
+        if rebuild is None:  # with it, `verify_model` takes the target's filled cells out of each frame it builds
+            data = without_filled(data, target)
         if isinstance(data, Mapping):
             if through != "run":
                 raise ValueError("verify(through='serve') checks the live path of one frame: forecast() takes one")
@@ -2367,7 +2367,7 @@ class ModelPipeline:
         if isinstance(chosen, ResidualModel):
             self._resolve_bases()  # a base="name" before the copy: the copy keeps what it names
         chosen = copy.deepcopy(chosen)  # planning leaves state on a model; this is only a look
-        data = without_filled_tail(data, target)  # as a run reads it
+        data = without_filled(data, target)  # as a run reads it
         if test is not None:
             test = (resolve_date(test[0]), resolve_date(test[1]))
         info = self._information_set_for(data)
@@ -2646,7 +2646,7 @@ class ModelPipeline:
         self._refuse_pooled("refit")
         if not isinstance(data, pd.DataFrame):
             raise TypeError(f"refit takes the data as a DataFrame, got {type(data).__name__}")
-        data = without_filled_tail(data, target)  # as the forecast served from these fits reads it
+        data = without_filled(data, target)  # as the forecast served from these fits reads it
         selected = self._select_models(models)
         self._check_model_names(save_dir)
         self._check_availability()

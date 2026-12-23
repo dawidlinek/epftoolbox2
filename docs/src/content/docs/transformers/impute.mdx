@@ -59,24 +59,26 @@ row of the frame, so **give a `limit` for a column whose rows run ahead of its d
 
 ## A filled target is no actual
 
-A filled value is an input, never something to score a forecast against. A run reads the target's cells that were filled
-**after its last real value** as missing: they are no `actual`, no training target, and no value of a predictor or `ctx.value()`
+A filled value is an input, never something to score a forecast against. A run reads **every filled cell of the target** as
+missing, inside a gap as well as after the last real value: they are no `actual`, no training target, and no value of a predictor or `ctx.value()`
 under the target's own name. This holds for every model, for zones, `forecast()`, stored fits, `verify()`, `explain()` and
 `monitor()`, and gives the numbers of the frame that was never imputed. Features made from the filled column, such as a
 `price_d-1` lagged after the imputer, keep the filled values and give forecasts; those without an actual aren't scored.
 
 The run finds these cells by the flag column `{target}_imputed`. The flag of a series is named after the column it is written to, so
 this works for any `suffix`: with `suffix="_filled"` and `target="price_filled"` the flag is `price_filled_imputed`. A column of that
-name that doesn't hold numbers from 0 to 1 is not taken for a flag. With `flag=False` nothing marks the cells, and
-`transform` warns, naming each column it filled after its last real value.
+name that doesn't hold numbers from 0 to 1 is not taken for a flag. With `flag=False` nothing marks the cells, a run uses them as
+real prices, and `transform` warns, naming each column it filled. A target made from a filled column, such as a daily
+`price_day_mean`, has no flag either: make it from the series you didn't fill.
 
-A filled target **with a real value after it** is used as before: it trains and it is scored against. So for a target
-the live frame and the backtest frame still differ inside such a gap: a run on the day has the cell missing, a later backtest of
-that day trains on the filled value. Keep the target's real gaps by imputing into a copy (`suffix`, as under
-[Pipeline order](#pipeline-order)).
+So a run on a day inside a gap and a later backtest of that day train on the same rows. The foundation models, which read the
+target's own history, have the gap in their context as missing values, which they mask or interpolate as on the raw frame. The
+run reads the target's flag column as 0 throughout, as if nothing had been filled, so don't use `{target}_imputed` as a predictor;
+a lag of it made in the data pipeline (`{target}_imputed_d-1`) keeps its values.
 
-An input's filled tail isn't taken for a publication either: `forecast(wait_for=...)` goes on waiting for the value itself,
-`ctx.published()` answers False, and `quality.json` counts the cell in `missing` as well as in `imputed`. Each looks for the flag of
+A filled input isn't taken for a publication either: `ctx.published()` answers False, `forecast(wait_for=...)` goes on waiting
+for a value filled after the column's last real one (a hole with real values after it is one the publisher left, so it isn't
+waited for), and `quality.json` counts the cell in `missing` as well as in `imputed`. Each looks for the flag of
 the column it is asked about, which for `load_forecast_d+1` is `load_forecast_d+1_imputed`, or `load_forecast_imputed_d+1` if you
 lag the flag with its column.
 

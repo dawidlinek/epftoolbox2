@@ -82,16 +82,26 @@ Full details follow.
   - **What moves:** a model with an input made from an imputed column forecasts on rows after that column's last real value, where it
     was skipped (`missing_test_predictors`), so its `planned` stays and its `missing` falls. Where those forecasts have an actual (a
     load that ended before the price did) they are scored, and the MAE is over more keys.
-  - **What doesn't:** a run reads the *target's* cells filled after its last real value as missing, as before: no actual, no
-    training target, no value under the target's own name. So a price imputed past its end leaves the forecasts' values, the
-    keys scored and the MAE as they were, in backtests, zones, live forecasts, stored fits, `verify` and `monitor`. The flag column
-    `{target}_imputed` tells the run which cells those are; `flag=False` leaves it blind, and the transformer then warns.
+  - **What doesn't:** a price imputed past its end leaves the forecasts' values, the keys scored and the MAE as they were, in
+    backtests, zones, live forecasts, stored fits, `verify` and `monitor` (see the next entry).
   - **Live:** `wait_for` and `ctx.published()` don't take such a filled value for one that is in. In `quality.json` a filled cell
     counts in `missing` as well as in `imputed`, and `last_valid` is the last value that wasn't filled.
   - `previous_day` and `previous_week` on a frame without some days' rows looked back as many steps as the frame has days, so rows
     after a cell could decide whether it was filled. They look back to the frame's first day.
 
   See [ImputeTransformer](/epftoolbox2/transformers/impute/).
+- **A filled target is never trained on or scored against.** A target cell an `ImputeTransformer` filled counted as a real price once
+  a real one followed it in the frame. So forecasts were scored against invented values, and a run on a day inside a gap, which
+  has nothing real after it yet, trained on other rows than a later backtest of the same day (on synthetic data all 24 forecasts
+  of such a day differed, by up to 6.2 EUR/MWh). A run now reads every filled target cell as missing: no actual, no training
+  target, no value under the target's own name. `ctx.published()` answers False for every filled input for the same reason.
+  - **What moves:** runs whose target was filled in place inside a gap: they train on fewer rows and score fewer forecasts, and the
+    foundation models have the gap in their context as missing values. Also runs whose predictor function asks `ctx.published()`
+    about an input filled inside a gap. Columns made from the filled target, such as `price_d-1`, keep the filled values.
+  - **Resuming.** Results that trained on such cells or were scored against them raise `ManifestMismatchError`, also where the gap
+    comes after the last issue day. Use a new `save_dir`.
+  - The flag column `{target}_imputed` marks the cells. With `flag=False` a run can't tell them and uses them as before, and the
+    transformer now warns about every column it fills, where it warned only about one filled after its last real value.
 - **A one-off holiday is known only from its announcement.** With a `CalendarSource` among the sources of the information set
   (`with_source_rules`, which `Workflow` applies), the holiday columns (`is_holiday`, `holiday_name`, `holiday_*`) were `static`, so
   `is_holiday_d+7` issued on 2018-11-05 read Poland's 2018-11-12 (act of 2018-11-07) and `is_holiday_d+10` issued on 2022-09-09 the

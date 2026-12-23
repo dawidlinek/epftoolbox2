@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from epftoolbox2._imputed import without_filled_tail
+from epftoolbox2._imputed import without_filled
 from epftoolbox2.data.transformers import (
     ImputeTransformer,
     LagTransformer,
@@ -80,27 +80,29 @@ class TestForwardFill:
         assert_same(out["price"], [NAN, 1, 1, 3, 3, 3])
         assert out["price_imputed"].tolist() == [0, 0, 1, 0, 1, 1]
 
-    def test_a_filled_tail_is_flagged_and_a_run_reads_no_actual_there(self):
-        """Filling the tail must not invent actuals for rows that are still in the future: each such cell is flagged, and what a
+    def test_filled_cells_are_flagged_and_a_run_reads_no_actual_there(self):
+        """Filling must not invent actuals, for rows still in the future or inside a gap: each filled cell is flagged, and what a
         run of `price` reads has none of them (every way into a run: `tests/test_imputed_target.py`)."""
         raw = hourly([NAN, 1, NAN, 3, NAN, NAN])
         out = ImputeTransformer(columns="price", limit=None).transform(raw)
-        read = without_filled_tail(out, "price")
-        assert_same(read["price"], [NAN, 1, 1, 3, NAN, NAN])
-        assert read["price_imputed"].tolist() == [0, 0, 1, 0, 0, 0]
+        read = without_filled(out, "price")
+        assert_same(read["price"], [NAN, 1, NAN, 3, NAN, NAN])
+        assert read["price_imputed"].tolist() == [0, 0, 0, 0, 0, 0]
 
-    def test_a_tail_filled_without_a_flag_warns_naming_the_columns(self):
+    def test_values_filled_without_a_flag_warn_naming_the_columns(self):
         """Nothing tells a run that such a value is no actual."""
         df = hourly([1, NAN, 3, NAN, NAN]).assign(load=[1.0, NAN, 3.0, 4.0, 5.0], wind=[1.0, 2.0, 3.0, 4.0, NAN])
-        with pytest.warns(UserWarning, match=r"2 value\(s\) of 'price', 1 value\(s\) of 'wind' after") as caught:
+        with pytest.warns(
+            UserWarning, match=r"3 value\(s\) of 'price', 1 value\(s\) of 'load', 1 value\(s\) of 'wind', and"
+        ) as caught:
             ImputeTransformer(columns=["price", "load", "wind"], flag=False).transform(df)
         assert len(caught) == 1 and caught[0].filename == __file__
-        with pytest.warns(UserWarning, match=r"1 value\(s\) of 'price_f'"):
+        with pytest.warns(UserWarning, match=r"2 value\(s\) of 'price_f'"):
             ImputeTransformer(columns="price", limit=1, flag=False, suffix="_f").transform(df)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             ImputeTransformer(columns=["price", "wind"]).transform(df)  # flagged
-            ImputeTransformer(columns="load", flag=False).transform(df)  # a gap inside
+            ImputeTransformer(columns="load", flag=False).transform(df.dropna(subset="load"))  # nothing to fill
             ImputeTransformer(columns="price", flag=False).transform(hourly([NAN, NAN]))
 
     def test_a_trailing_gap_is_filled_up_to_the_limit(self):
