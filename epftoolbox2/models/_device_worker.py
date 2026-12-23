@@ -1,7 +1,7 @@
 """A spawned process that hosts a run's GPU work, so the process that runs the pipeline never initialises CUDA.
 
 A process that has initialised CUDA can't fork a worker that uses CUDA ("Cannot re-initialize CUDA in forked subprocess"), and
-once it has, every later worker pool must spawn instead of fork (`_worker.pool_context`, the safety net), which loses whatever a
+once it has, every later worker pool must spawn instead of fork (`_worker.pool_start`, the safety net), which loses whatever a
 session changed on a class after importing it and can't run a class defined in `__main__` or a notebook. So a family whose
 calls run on a GPU in the pipeline's own process (a foundation model; an in-context model run in this process) hosts its
 objects in one spawned child per process instead:
@@ -26,7 +26,7 @@ traceback as a note. Its life:
   child and pipe are never used from a fork (`os.register_at_fork`).
 
 Spawning re-runs the main script in the child unless it is guarded, so `host` refuses to start the child from a script without
-an `if __name__ == "__main__":` block (`_check_main_guard`), before spawning.
+an `if __name__ == "__main__":` block (`check_main_guard`), before spawning.
 """
 
 from __future__ import annotations
@@ -138,7 +138,7 @@ def _serve(connection: Any, parent: int, pdeathsig: bool) -> None:
 # --- the parent -------------------------------------------------------------------------------------------------------
 
 
-def _check_main_guard() -> None:
+def check_main_guard(what: str = "GPU work", child: str = "the GPU host process is") -> None:
     """Refuse to spawn from a main script without an `if __name__ == "__main__":` block: spawning re-runs the script's body
     in the child (as `__mp_main__`), which would run the pipeline there again and fail as it starts its own child."""
     from multiprocessing import spawn
@@ -168,7 +168,7 @@ def _check_main_guard() -> None:
         ):
             return
     raise RuntimeError(
-        f'{path} runs GPU work without an `if __name__ == "__main__":` block: the GPU host process is spawned, and spawning '
+        f'{path} runs {what} without an `if __name__ == "__main__":` block: {child} spawned, and spawning '
         "re-runs the main script's body in it, which would run the pipeline there again. Put the script's work under "
         '`if __name__ == "__main__":` (or in a function called there).'
     )
@@ -243,7 +243,7 @@ class DeviceProcess:
             self._forget()
 
     def _start(self) -> None:
-        _check_main_guard()
+        check_main_guard()
         context = multiprocessing.get_context("spawn")
         ours, theirs = context.Pipe(duplex=True)
         process = context.Process(

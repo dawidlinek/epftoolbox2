@@ -100,8 +100,8 @@ from .context import (
     warn_never_published_in,
 )
 from ._worker import (
-    pool_context,
-    pool_start_note,
+    pool_start,
+    torch_settings,
     NOT_PLANNED,
     SKIP_MISSING_TEST_ROW,
     SKIP_NOT_PUBLISHED,
@@ -2018,10 +2018,11 @@ class BaseModel(ABC):
             n_processes = min(n_processes, _WINDOWS_MAX_WORKERS)
         model_cls, model_kwargs = self._worker_model()
 
-        mp_context = pool_context()
-        state.pool_note = pool_start_note(mp_context)
+        mp_context, state.pool_note = pool_start(self._workers_need())
+        if "torch_threads" in config:
+            config.update(torch_settings(mp_context))
         with (
-            pool_native_threads(),  # the workers inherit one OpenBLAS thread, so they start none
+            pool_native_threads(mp_context.get_start_method() == "spawn"),  # the workers start no OpenBLAS thread
             ProcessPoolExecutor(
                 max_workers=n_processes,
                 mp_context=mp_context,
@@ -3651,6 +3652,11 @@ class BaseModel(ABC):
         """
         threads = count_from_env("THREADS_PER_PROCESS") or 1
         return threads, count_from_env("MAX_PROCESSES") or max(1, _usable_cpu_count() // threads)
+
+    def _workers_need(self) -> Tuple[str, ...]:
+        """What the fits do that a forked worker may be unable to, after what this process did (`_fork_check`): `"cuda"`, to use
+        a GPU, and `"autograd"`, to train with torch. Nothing here."""
+        return ()
 
     def _cleanup(self) -> None:
         self._release()

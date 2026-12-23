@@ -283,6 +283,8 @@ REAL_TIME_WAITS = {
     ("results/store.py", "timed wait: self._cond.wait(_TICK_SECONDS)"),
     ("models/_parent_watch.py", "timed wait: idle.wait(1.0)"),
     ("models/_device_worker.py", "timed wait: self._process.join(timeout=10)"),
+    # a forked child's answer, whether a worker could use the GPU or train
+    ("models/_fork_check.py", "timed wait: connection.wait([answer], timeout=_TIMEOUT)"),
     ("models/_device_worker.py", "timed wait: process.join(timeout=10)"),
     # A refresh's wait for another process's cache lock, cut to the time the refresh has left (step 8b)
     ("data/cache_manager.py", "timed wait: lock.acquire(timeout=left)"),

@@ -434,6 +434,9 @@ class ShapeModel(BaseModel):
         """The learner's: the run's pool fits the learner (a tree of `threads` threads per fit takes fewer processes)."""
         return self.learner._executor_config()
 
+    def _workers_need(self) -> Tuple[str, ...]:
+        return self.learner._workers_need()
+
     def _preflight(self, seen: Optional[Dict] = None) -> List[Any]:
         return self.learner._preflight(seen)
 

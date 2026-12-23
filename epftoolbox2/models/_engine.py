@@ -42,7 +42,7 @@ from ..results.ref import ModelResultRef
 from ..results.store import StoreWriter
 from ._calendar import resolve_horizons
 from ._engine_worker import EngineCounts, EngineTaskFailed, _engine_init, fit_path_of, run_job, tolerance_of
-from ._worker import pool_context, pool_native_threads, pool_start_note
+from ._worker import pool_native_threads, pool_start
 from .base import (
     _FRAME_READERS,
     _MASK_READERS,
@@ -343,11 +343,11 @@ def _run_chunk(prepared: List[Tuple[BaseModel, _RunState]], bar: _Bar, check: bo
         n_processes = min(n_processes, _WINDOWS_MAX_WORKERS)
     refit = first._refit_block is not None
 
-    mp_context = pool_context()
+    mp_context, pool_note = pool_start(first._workers_need())
     for _, state in pending:
-        state.pool_note = pool_start_note(mp_context)
+        state.pool_note = pool_note
     with (
-        pool_native_threads(),  # the workers inherit one OpenBLAS thread, so they start none
+        pool_native_threads(mp_context.get_start_method() == "spawn"),  # the workers start no OpenBLAS thread
         ProcessPoolExecutor(
             max_workers=n_processes, mp_context=mp_context, initializer=_engine_init, initargs=(hour_arrays, inputs)
         ) as pool,

@@ -77,6 +77,7 @@ from . import _row_target
 from ._calendar import EXPANDING, unit_seed
 from ._cards import RUN_DATA, ModelCard
 from ._units import DAY, PER_PERIOD, PERIOD
+from ._fork_check import AUTOGRAD, CUDA
 from ._worker import _POOLS_SPAWN, current_fit, member_mean
 from .base import BaseModel, _block_co_batch_items, _predicts_blocks, _usable_cpu_count, count_from_env
 
@@ -790,6 +791,11 @@ class TorchModel(BaseModel):
         from ._torch.runtime import resolve_device
 
         return 1, 1 if resolve_device(self.device).type == "cuda" else max(1, _usable_cpu_count())
+
+    def _workers_need(self) -> Tuple[str, ...]:
+        from ._torch.runtime import resolve_device
+
+        return (AUTOGRAD, CUDA) if resolve_device(self.device).type == "cuda" else (AUTOGRAD,)
 
     def _worker_inputs(self, state: Any, threads_per_process: int) -> Tuple[Dict, Dict]:
         """BaseModel's, with torch pinned to one thread in each worker (`_worker._pool_init`), after a check in this process,

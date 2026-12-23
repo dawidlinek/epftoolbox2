@@ -20,7 +20,7 @@ import epftoolbox2
 from epftoolbox2.models import OLSModel, _parent_watch, _worker
 from epftoolbox2.models._engine_worker import _engine_init
 from epftoolbox2.models._parent_watch import end_with_parent
-from epftoolbox2.models._worker import pool_context
+from epftoolbox2.models._worker import pool_start
 from epftoolbox2.pipelines import ModelPipeline
 from tests.synthetic import PREDICTORS, make_market_data
 
@@ -138,7 +138,7 @@ def test_every_process_pool_of_the_package_watches_its_parent_first_of_all():
 def test_the_workers_of_a_pool_that_shuts_down_exit_normally(monkeypatch, polling):
     if polling:
         monkeypatch.setattr(_parent_watch, "_PRCTL", None)
-    with ProcessPoolExecutor(2, mp_context=pool_context(), initializer=_engine_init, initargs=({}, [])) as pool:
+    with ProcessPoolExecutor(2, mp_context=pool_start()[0], initializer=_engine_init, initargs=({}, [])) as pool:
         assert sum(pool.map(abs, range(-50, 0))) == 1275
         workers = list(pool._processes.values())
         started = time.monotonic()

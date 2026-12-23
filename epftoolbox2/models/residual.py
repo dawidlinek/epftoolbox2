@@ -417,6 +417,9 @@ class ResidualModel(BaseModel):
         XGBoost on a GPU one). The base runs with its own, as a plain run."""
         return self.learner._executor_config()
 
+    def _workers_need(self) -> Tuple[str, ...]:
+        return self.learner._workers_need()
+
     def _preflight(self, seen: Optional[Dict] = None) -> List[Any]:
         """The learner's and the base's: the run fits both."""
         base = self.base if isinstance(self.base, BaseModel) else self._named_base

@@ -174,7 +174,7 @@ _PROVENANCE_FIELDS += ("stack_check",)
 # reason, merged over the runs of the results file.
 _PROVENANCE_FIELDS += ("fine_tunes",)
 # `pool_start`: the start methods of the worker pools the file's records were made under, in the order the runs first used
-# them, where any wasn't the platform's way: "spawn: CUDA was initialised ..." where pools fork (`models._worker.pool_context`'s
+# them, where any wasn't the platform's way: "spawn: CUDA was initialised ..." where pools fork (`models._worker.pool_start`'s
 # safety net), and "fork" for the runs before or after it that forked. Carried over on resume.
 _PROVENANCE_FIELDS += ("pool_start",)
 # `gpu_host`: where a foundation model's backend ran in the spawned GPU host process (`models._device_worker`), what the last
@@ -1115,7 +1115,7 @@ def _platform_start() -> str:
 
 
 def record_pool_start(path: Path, manifest: Manifest, note: str) -> None:
-    """Add how a run's pool started (`models._worker.pool_start_note`: "fork", "spawn", or `POOL_SPAWN_FOR_CUDA`) to the start
+    """Add how a run's pool started (`models._worker.pool_start`: "fork", "spawn", or why it spawned, `POOL_SPAWN_FOR_...`) to the start
     methods its manifest's provenance lists (`pool_start`), which the file's earlier runs' carried over (`check_manifest`)."""
     methods = list(manifest.pool_start or [])
     if note not in methods:

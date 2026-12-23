@@ -68,8 +68,9 @@ from .._calendar import resolve_horizons
 from .._engine import _BASE_READERS, _Bar, _close, _close_writer, _release, engine_chunks, engine_limits, mask_readers
 from .._parent_watch import end_with_parent
 from .._worker import (
-    pool_context,
-    pool_start_note,
+    pool_start,
+    take_torch_settings,
+    torch_settings,
     _POOLS_SPAWN,
     TaskFailed,
     TaskInputs,
@@ -118,6 +119,7 @@ _KEPT = (
     "_worker_inputs",
     "_worker_model",
     "_executor_config",
+    "_workers_need",
     "_fit_rows",
     "_members_out",
     "_fit_days",
@@ -457,11 +459,12 @@ def _run_chunk(
         n_processes = min(n_processes, _WINDOWS_MAX_WORKERS)
     refit = first._refit_block is not None
 
-    mp_context = pool_context()
-    for _, state in pending:
-        state.pool_note = pool_start_note(mp_context)
+    mp_context, pool_note = pool_start(first._workers_need())
+    for (_, state), (_, _, config, *_) in zip(pending, inputs):
+        state.pool_note = pool_note
+        config.update(torch_settings(mp_context))
     with (
-        pool_native_threads(),  # the workers inherit one OpenBLAS thread, so they start none
+        pool_native_threads(mp_context.get_start_method() == "spawn"),  # the workers start no OpenBLAS thread
         ProcessPoolExecutor(
             max_workers=n_processes, mp_context=mp_context, initializer=_stack_init, initargs=(hour_arrays, inputs)
         ) as pool,
@@ -545,6 +548,8 @@ def _stack_init(hour_arrays: Dict, models: Sequence[tuple]) -> None:
     from .runtime import pin_torch_threads
 
     end_with_parent()
+    for _, _, config, *_ in models[:1]:  # one process's, so every model's alike
+        take_torch_settings(config)
     pin_torch_threads(THREADS_PER_FIT, forked=not _POOLS_SPAWN)
     _limit_native_threads()
     pin_torch_threads(THREADS_PER_FIT, forked=not _POOLS_SPAWN)

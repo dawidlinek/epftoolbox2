@@ -712,7 +712,7 @@ def test_after_cuda_starts_in_this_process_every_pool_spawns(hourly, monkeypatch
 
     monkeypatch.setattr("epftoolbox2.models.base.ProcessPoolExecutor", CapturePool)
     monkeypatch.setattr(CapturePool, "contexts", [])
-    monkeypatch.setattr(_worker, "_CUDA_WARNED", False)
+    monkeypatch.setattr(_worker, "_SPAWNS_WARNED", set())
     an_ols_run(hourly, tmp_path / "before")
     assert "pool_start" not in json.loads((tmp_path / "before" / "ols.manifest.json").read_text())
     initialised = types.SimpleNamespace(cuda=types.SimpleNamespace(is_initialized=lambda: True))
