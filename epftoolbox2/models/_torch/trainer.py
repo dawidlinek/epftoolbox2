@@ -55,6 +55,7 @@ import contextlib
 import hashlib
 import importlib
 import math
+import pickle
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -231,16 +232,15 @@ def check_vmappable(module: "torch.nn.Module") -> None:
 
 
 def views_of_one_memory(module: "torch.nn.Module") -> List[Tuple[str, str]]:
-    """Each buffer that is another tensor over the memory of a parameter or an earlier buffer (a view, a `detach()`), and
-    that entry's name. Two names of one tensor (`_tied_buffers`) aren't."""
+    """Each parameter or buffer that is another tensor over the memory of an earlier one (a view, a `detach()`, weights tied
+    through `.data`), and that one's name. Two names of one tensor (a layer used twice, `_tied_buffers`) aren't."""
     first: Dict[int, str] = {}
     views = []
-    for kind, entries in (("parameter", module.named_parameters()), ("buffer", module.named_buffers())):
-        for name, tensor in entries:
-            if tensor.numel():
-                earlier = first.setdefault(tensor.untyped_storage().data_ptr(), name)
-                if earlier != name and kind == "buffer":
-                    views.append((name, earlier))
+    for name, tensor in (*module.named_parameters(), *module.named_buffers()):
+        if tensor.numel():
+            earlier = first.setdefault(tensor.untyped_storage().data_ptr(), name)
+            if earlier != name:
+                views.append((name, earlier))
     return views
 
 
@@ -739,33 +739,91 @@ class _LoopFit:
 
 
 def _plain_state(module: "torch.nn.Module") -> Dict[str, Any]:
-    """The numbers, strings and tensors a module and its layers keep as plain attributes."""
+    """What a module and its layers keep as plain attributes, each as a value that differs once its content does."""
+    from .groups import _MODULE_INTERNALS
+
     return {
-        _joined(name, attr): value
+        _joined(name, attr): _content(value)
         for name, sub in module.named_modules()
         for attr, value in vars(sub).items()
-        if attr != "training" and isinstance(value, (bool, int, float, str, torch.Tensor))
+        if attr != "training" and attr not in _MODULE_INTERNALS
     }
 
 
-def _refuse_unstacked(module: "torch.nn.Module", state: Dict[str, Any]) -> None:
-    """`NotStackable` when a stack's module, after a step, shows that it isn't run with each slot's own tensors: a gradient
-    went to the tensors it was built with (`forward` reads them from a plain list, say), or `forward` moved a number or a
-    tensor kept as a plain attribute (`state`: `_plain_state` before the step), of which a stack has one for every slot."""
+def _content(value: Any) -> Any:
+    from .groups import _describe
+
+    if isinstance(value, torch.Tensor):
+        # What `forward` stores under vmap is a tensor of the stack's, dead after the call.
+        return "a stack's" if torch._C._functorch.is_functorch_wrapped_tensor(value) else _describe(value)
+    if isinstance(value, dict):
+        return ("dict", tuple((repr(key), _content(v)) for key, v in value.items()))
+    if isinstance(value, (list, tuple)):
+        return (type(value).__name__, tuple(_content(v) for v in value))
+    if isinstance(value, torch.Generator):
+        return _describe(value.get_state())
+    try:  # an object's state, that of a numpy generator too, which its repr doesn't show
+        return hashlib.blake2b(pickle.dumps(value), digest_size=16).hexdigest()
+    except Exception:  # a function made in `__init__`, a lock
+        return repr(value)
+
+
+def _held_elsewhere(module: "torch.nn.Module") -> Optional[str]:
+    """The name of a plain attribute that holds, itself or in a container, the memory of a parameter or a buffer of the
+    module, or a layer it doesn't register; None without one."""
+    from .groups import _MODULE_INTERNALS
+
+    own = {v.untyped_storage().data_ptr() for v in (*module.parameters(), *module.buffers()) if v.numel()}
+    layers = {id(sub) for sub in module.modules()}
+
+    def held(value):
+        if isinstance(value, torch.Tensor):
+            return value.numel() > 0 and value.untyped_storage().data_ptr() in own
+        if isinstance(value, torch.nn.Module):
+            return id(value) not in layers
+        if isinstance(value, dict):
+            return any(held(v) for v in value.values())
+        return isinstance(value, (list, tuple, set)) and any(held(v) for v in value)
+
+    for name, sub in module.named_modules():
+        for attr, value in vars(sub).items():
+            if attr not in _MODULE_INTERNALS and held(value):
+                return _joined(name, attr)
+    return None
+
+
+def _refuse_unstackable(module: "torch.nn.Module") -> None:
+    """`NotStackable` for a module, as built, with weights, buffers or layers that a stack can't replace by each network's."""
+    name, views, elsewhere = type(module).__name__, views_of_one_memory(module), _held_elsewhere(module)
+    if views:
+        raise NotStackable(
+            f"{name}: {views[0][0]!r} is a view of {views[0][1]!r}, which a stack gives memory of its own (for a buffer, "
+            ".clone() makes it one of its own)"
+        )
+    if elsewhere is not None:
+        raise NotStackable(
+            f"{name}: the plain attribute {elsewhere!r} holds weights, a buffer or a layer of the module, where a stack can't "
+            "put each network's"
+        )
+
+
+def _refuse_moved(module: "torch.nn.Module", state: Dict[str, Any]) -> None:
+    """`NotStackable` when a stack's module shows, after a call, that it isn't run with each slot's own state: a gradient went
+    to the tensors it was built with, or `forward` moved a plain attribute (`state`: `_plain_state` before the call), of
+    which a stack has one for every slot, moved by every slot's rows until the last one stops."""
     name = type(module).__name__
     if any(p.grad is not None for p in module.parameters()):
         raise NotStackable(
-            f"{name}: forward reads weights from somewhere else than the module's attributes (a plain list of them, say), "
-            "where a stack can't put each network's"
+            f"{name}: forward reads weights from somewhere else than the module's attributes, where a stack can't put each "
+            "network's"
         )
     now = _plain_state(module)
-    for attr, old in state.items():
-        new = now.get(attr)
-        if new is not old and (isinstance(old, torch.Tensor) or isinstance(new, torch.Tensor) or new != old):
-            raise NotStackable(
-                f"{name}: forward changes the plain attribute {attr!r}, which a stack has once for all its networks (a buffer "
-                "is each network's own)"
-            )
+    moved = [attr for attr in {**state, **now} if now.get(attr) != state.get(attr)]
+    if moved:
+        raise NotStackable(
+            f"{name}: forward changes the plain attribute {moved[0]!r}, which a stack has once for all its networks (a buffer is "
+            "each network's own)"
+        )
 
 
 # The buffers `nets.Dropout` itself registers: a subclass may have others, which are its own. (Here, not in `nets`: that
@@ -893,12 +951,9 @@ class _StackFit:
         factories += [factories[0]] * (pad - len(chunk))
         first_module = _build(factories[0], slots[0], device, s["dtype"])
         check_vmappable(first_module)
-        views = views_of_one_memory(first_module)
-        if views:
-            raise NotStackable(
-                f"{type(first_module).__name__}: the buffer {views[0][0]!r} is a view of {views[0][1]!r}, which a stack gives "
-                "memory of its own (.clone() makes it a buffer of its own)"
-            )
+        own_code = not _counter_only(first_module)  # more than the library's layers, whose stacks need no check
+        if own_code:
+            _refuse_unstackable(first_module)
         self.state_names = _state_names(first_module, list(first_module.state_dict()))
         self.unsaved_names = _state_names(first_module, _unsaved_buffers(first_module))
         # Built, not copied from `first_module`: a copy's functions made in `__init__` (a lambda, a hook) would still read
@@ -907,7 +962,7 @@ class _StackFit:
         for sub in base.modules():
             if isinstance(sub, (nets.Linear, nets.Activation)):
                 sub.stacked = True
-        if device.type != "cpu" and _counter_only(first_module):  # on a CPU slot by slot is faster (each in cache)
+        if device.type != "cpu" and not own_code:  # on a CPU slot by slot is faster (each in cache)
             params, buffers = _stacked_counters(first_module, factories, slots, device, s["dtype"])
         else:
             modules = [first_module] + [
@@ -991,7 +1046,7 @@ class _StackFit:
         active = torch.ones(S, dtype=torch.bool, device=device)
         epochs = torch.zeros(S, dtype=torch.long, device=device)
         best_epoch = torch.zeros(S, dtype=torch.long, device=device)
-        plain = _plain_state(base)
+        plain = _plain_state(base) if own_code else {}
         for epoch in range(1, s["max_epochs"] + 1):
             base.train()
             running = active
@@ -1008,8 +1063,8 @@ class _StackFit:
                 loss = torch.where(active & torch.isfinite(per), per, torch.zeros_like(per)).sum()
                 opt.zero_grad()
                 loss.backward()
-                if epoch == 1 and step == 0:
-                    _refuse_unstacked(base, plain)
+                if own_code and epoch == 1 and step == 0:
+                    _refuse_moved(base, plain)
                 opt.step(active)
             if not s["early"]:
                 continue
@@ -1046,14 +1101,26 @@ class _StackFit:
             for p in params.values():
                 finite &= torch.isfinite(p).reshape(S, -1).all(1)
             failed = ~finite | (~torch.isfinite(best_loss) if s["early"] else torch.zeros_like(finite))
-        _refuse_unstacked(base, plain)  # again: what only the early-stopping rows' forward moves
+        base.eval()
+        if own_code:
+            # One call as a forecast's, on copies: what it moves would be moved for every slot whenever one is asked.
+            held = [{name: v.clone() for name, v in tensors.items()} for tensors in (params, buffers)]
+            with torch.no_grad():
+                _, moved = moving_forward(*held, X[: shapes.batch].expand(S, -1, -1))
+            _refuse_moved(base, plain)
+            for name, v in {**params, **buffers}.items():
+                after = moved.get(name, {**held[0], **held[1]}[name])
+                if after.shape != v.shape or not bool(((after == v) | ((after != after) & (v != v))).all()):
+                    raise NotStackable(
+                        f"{type(base).__name__}: forward changes {name!r} when it forecasts, which a stack would do to all its "
+                        "networks whenever one of them forecasts"
+                    )
         made = [name for name, _ in base.named_buffers() if name not in buffers]
         if made:
             raise NotStackable(
                 f"{type(base).__name__}: forward made the buffer {made[0]!r}, registered as None, which a stack holds no "
                 "values of its members for (a tensor of its shape can be registered instead)"
             )
-        base.eval()
         self.slots = S
         self.best_epoch = best_epoch.cpu().numpy()[: self.real]
         self.epochs = epochs.cpu().numpy()[: self.real]

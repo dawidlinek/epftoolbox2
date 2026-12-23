@@ -240,6 +240,18 @@ class Hooked(torch.nn.Module):
         return out + 0.1 * self.features.sum(-1, keepdim=True) + self.mean.sum()
 
 
+class NoNumber(torch.nn.Module):
+    """Forecasts no number for one hour."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+
+    def forward(self, x):
+        out = self.layer(x)
+        return out if self.training else torch.where(torch.arange(out.shape[-1]) == 5, torch.nan, out)
+
+
 class Centred(torch.nn.Module):
     """Its output for a row depends on the call's other rows."""
 
@@ -685,6 +697,17 @@ def test_the_check_at_load_passes_a_sound_file(market, tmp_path, module, setting
         predicted = fit.predict(issue_row(market, datetime.date(2023, 3, 20)))[0]
         np.testing.assert_allclose(predicted, [stored[("2023-03-20", p, 1)] for p in range(24)], rtol=1e-5, atol=1e-4)
     assert len(fit.train_dates) == (10 if module is Centred else FAST["training_window"])
+
+
+def test_a_fit_whose_first_forecast_has_no_number_loads(market, tmp_path):
+    settings = dict(FAST, early_stopping=0.0)
+    model = TorchModel(module=NoNumber, predictors=DAY, name="gap", refit="1D", stack="loop", **settings)
+    stored = run_saved(model, market, tmp_path, test=("2023-03-20", "2023-03-20"), horizon=1)
+    assert len(stored) == 23  # the hour without a number is a skip
+    (path,) = saved_fits(tmp_path, "gap")["path"]
+    predicted = load_fit(path).predict(issue_row(market, datetime.date(2023, 3, 20)))[0]
+    assert np.isnan(predicted[5])
+    assert all(stored[("2023-03-20", period, 1)] == predicted[period] for period in range(24) if period != 5)
 
 
 def test_a_block_s_fit_isn_t_replaced_by_another_one_of_the_same_block(market, tmp_path):
