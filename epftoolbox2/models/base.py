@@ -1369,6 +1369,11 @@ class BaseModel(ABC):
                 if checks is not None:  # step 8f: compared on resume, no key without them
                     manifest.checks = checks.to_dict()
 
+                if windows is None:
+                    stored_actual = self._lost_actual_lookup(data, target, first_day, test_end, horizon)
+                else:
+                    stored_actual = self._stored_actual_lookup(first_day)
+
                 def check_stored():
                     check_stored_lists(
                         manifest_path(store.path),
@@ -1388,7 +1393,7 @@ class BaseModel(ABC):
                         self._stored_forecast_lookup(plan, masks, windows, weekdays),
                         allow_mismatch=allow_manifest_mismatch,
                         model_name=self.name,
-                        stored_actual=None if windows is None else self._stored_actual_lookup(first_day),
+                        stored_actual=stored_actual,
                     )
 
                 if plan is not None and windows is None:
@@ -1403,9 +1408,10 @@ class BaseModel(ABC):
                     require_manifest=require_manifest,
                     model_name=self.name,
                     frame_hashes=frame_hashes,
-                    # A plain run of fixed lists has nothing per record to compare, except a refit's anchors.
+                    # A plain run of fixed lists has nothing per record to compare, except a refit's anchors and the actuals
+                    # this frame no longer has. One of a predictor function was checked above.
                     check_stored=check_stored
-                    if windows is not None or (plan is None and self.refit is not None)
+                    if windows is not None or (plan is None and (self.refit is not None or stored_actual is not None))
                     else None,
                 )
                 if availability != "none" and manifest.availability is not None:
@@ -1828,6 +1834,33 @@ class BaseModel(ABC):
             if key not in columns:
                 columns[key] = self._hour_data[period][name].to_numpy(dtype=np.float64)
             return float(columns[key][row])
+
+        return lookup
+
+    def _lost_actual_lookup(
+        self, data: pd.DataFrame, target: str, first_day: datetime.date, test_end: str, horizon: int
+    ) -> Optional[Callable[[int, int, str], Any]]:
+        """For the resume of a plain run: NaN for a key whose target cell is in this frame and empty, None for every other key.
+        None instead of a lookup if no target cell of the run is empty, so that a complete frame costs no reading of the records.
+
+        A plain run's data hash ends with its last issue day, so nothing else sees that a target after it, which a stored
+        `actual` reads, is gone: a price an `ImputeTransformer` filled, stored as an actual before `without_filled` left such
+        cells out, or one withdrawn since. A cell that has a value now, or lies past this frame, says nothing."""
+        last = datetime.date.fromisoformat(test_end) + datetime.timedelta(days=int(horizon))
+        dates = data.index.date
+        empty = data[target].isna().to_numpy() & (dates > first_day) & (dates <= last)
+        if not empty.any():
+            return None
+        index = data.index[empty]
+        periods = _contract.period_index(index, self._freq).tolist()
+        holes = {(period, date.toordinal()) for period, date in zip(periods, index.date)}
+        actual_of = self._stored_actual_lookup(first_day)
+
+        def lookup(period: int, horizon: int, run_date: str) -> Any:
+            if (period, datetime.date.fromisoformat(run_date).toordinal() + horizon) not in holes:
+                return None
+            actual = actual_of(period, horizon, run_date)
+            return actual if isinstance(actual, float) and np.isnan(actual) else None
 
         return lookup
 

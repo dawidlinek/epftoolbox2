@@ -52,6 +52,7 @@ import yaml
 
 from .._clock import SYSTEM
 from .._extras import MissingExtraError
+from .._imputed import without_filled
 from ..logging import get_logger
 
 logger = get_logger(__name__)
@@ -759,7 +760,8 @@ class BayesSearch:
                 f"{_workers()} workers share a search's trials through storage=: pass a journal file, such as "
                 "storage='runs/search.journal'"
             )
-        frame = cut_frame(data, end)
+        # As the trials' runs read it, so that a journal scored against a filled target isn't resumed.
+        frame = without_filled(cut_frame(data, end), target)
         run = _Run(frame, target, tuple(planned_horizons), freq, (start, end), pipeline)
         optuna = _optuna()
         with _quiet_optuna():

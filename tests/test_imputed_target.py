@@ -26,6 +26,7 @@ from epftoolbox2.models._worker import _pool_init, _worker_init
 from epftoolbox2.models.pooled import PooledModel
 from epftoolbox2.models.residual import ResidualModel
 from epftoolbox2.pipelines import ModelPipeline
+from epftoolbox2.results import ManifestMismatchError
 from tests.models.test_history import FakeFoundation
 from tests.synthetic import PREDICTORS, calendar_shift, make_market_data
 
@@ -229,6 +230,85 @@ def test_a_day_inside_a_gap_is_forecast_alike_live_and_in_a_backtest():
 
     backtest = forecasts(whole)
     assert len(backtest) == 24 and backtest == forecasts(live)
+
+
+def as_before(monkeypatch):
+    """Runs under the rule before: filled target cells with a real value after them are prices."""
+
+    def only_the_tail(data, target):
+        if isinstance(data, dict):
+            return {zone: only_the_tail(frame, target) for zone, frame in data.items()}
+        tail = filled_tail(data, target)
+        return data.assign(**{target: data[target].mask(tail)}) if tail.any() else data
+
+    monkeypatch.setattr("epftoolbox2.models.base.without_filled", only_the_tail)
+    monkeypatch.setattr("epftoolbox2.pipelines.model_pipeline.without_filled", only_the_tail)
+
+
+@pytest.mark.parametrize("save_format", ["jsonl", "parquet"])
+@pytest.mark.parametrize("name", ["ols", "published", "refit", "function", "lear", "naive", "residual"])
+def test_results_scored_against_a_filled_target_are_not_resumed(name, save_format, monkeypatch, tmp_path):
+    """The gap comes after the last issue day, where the data hash of a plain run doesn't reach: only the stored actuals show
+    that they were filled prices. They used to stay in the file beside the actuals of the rule now."""
+    if (name, save_format) == ("residual", "parquet"):
+        pytest.skip("a ResidualModel's records have no Parquet columns")
+    data = ImputeTransformer("price", method="previous_day").transform(with_a_gap("2023-03-03", "2023-03-03"))
+
+    def run(frame):
+        return pipeline(name).run(
+            frame, "2023-02-27", "2023-03-02", horizon=2, save_dir=str(tmp_path), save_format=save_format
+        )
+
+    with monkeypatch.context() as patch:
+        as_before(patch)
+        stored = run(data)
+    assert not any(pd.isna(r["actual"]) for r in stored.refs[name].iter_records() if "actual" in r)
+    with pytest.raises(ManifestMismatchError, match="stored forecast\\(s\\) hold another `actual`"):
+        run(data)
+
+
+def test_pooled_results_scored_against_a_filled_target_are_not_resumed(monkeypatch, tmp_path):
+    gap = ImputeTransformer("price", method="previous_day").transform(with_a_gap("2023-03-03", "2023-03-03"))
+    frames = {"PL": gap, "DE": make_market_data(start="2023-01-20", days=61, horizon=2, noise=5.0, seed=5)}
+
+    def run():
+        out = ModelPipeline(information_set=INFO)
+        out.add_model(PooledModel(OLSModel(PREDICTORS, training_window=21), name="pooled"))
+        return out.run(frames, "2023-02-27", "2023-03-02", horizon=2, save_dir=str(tmp_path))
+
+    with monkeypatch.context() as patch:
+        as_before(patch)
+        run()
+    with pytest.raises(ManifestMismatchError, match="stored forecast\\(s\\) hold another `actual`"):
+        run()
+
+
+@pytest.mark.parametrize("save_format", ["jsonl", "parquet"])
+def test_results_with_a_gap_in_the_target_resume(save_format, tmp_path):
+    data = ImputeTransformer("price", method="previous_day").transform(with_a_gap("2023-03-03", "2023-03-03"))
+    first, again = (
+        pipeline("ols").run(
+            data, "2023-02-27", "2023-03-02", horizon=2, save_dir=str(tmp_path), save_format=save_format
+        )
+        for _ in range(2)
+    )
+    assert any(pd.isna(r["actual"]) for r in first.refs["ols"].iter_records())
+    assert records(again.refs["ols"]) == records(first.refs["ols"])
+
+
+def test_a_resume_reads_no_record_for_a_complete_target(monkeypatch, tmp_path):
+    whole = make_market_data(start="2023-01-20", days=61, horizon=2, noise=5.0, seed=3)
+    pipeline("ols").run(whole, "2023-02-27", "2023-03-02", horizon=2, save_dir=str(tmp_path / "whole"))
+    # A shorter frame that ends before the last targets: nothing is known against what is stored.
+    pipeline("ols").run(
+        whole.loc[:"2023-03-02"], "2023-02-27", "2023-03-02", horizon=2, save_dir=str(tmp_path / "whole")
+    )
+
+    def fail(*args, **kwargs):
+        raise AssertionError("a complete target has nothing to compare")
+
+    monkeypatch.setattr("epftoolbox2.models.base.check_stored_lists", fail)
+    pipeline("ols").run(whole, "2023-02-27", "2023-03-02", horizon=2, save_dir=str(tmp_path / "whole"))
 
 
 def test_a_filled_hole_of_an_input_is_not_published_whatever_follows_it():

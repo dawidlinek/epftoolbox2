@@ -67,12 +67,14 @@ under the target's own name. This holds for every model, for zones, `forecast()`
 
 The run finds these cells by the flag column `{target}_imputed`. The flag of a series is named after the column it is written to, so
 this works for any `suffix`: with `suffix="_filled"` and `target="price_filled"` the flag is `price_filled_imputed`. A column of that
-name that doesn't hold numbers from 0 to 1 is not taken for a flag. With `flag=False` nothing marks the cells, and
-`transform` warns, naming each column it filled after its last real value.
+name that doesn't hold numbers from 0 to 1 is not taken for a flag. With `flag=False` nothing marks the cells, a run uses them as
+real prices, and `transform` warns, naming each column it filled. A target made from a filled column, such as a daily
+`price_day_mean`, has no flag either: make it from the series you didn't fill.
 
-So a run on a day inside a gap and a later backtest of that day train on the same rows. A model that reads the target's own
-history (the foundation and in-context models, a network with `past`) has the gap in its context, and skips the forecasts it
-can't make with one, as it does on the raw frame.
+So a run on a day inside a gap and a later backtest of that day train on the same rows. The foundation models, which read the
+target's own history, have the gap in their context as missing values, which they mask or interpolate as on the raw frame. The
+run reads the target's flag column as 0 throughout, as if nothing had been filled, so don't use `{target}_imputed` as a predictor;
+a lag of it made in the data pipeline (`{target}_imputed_d-1`) keeps its values.
 
 A filled input isn't taken for a publication either: `ctx.published()` answers False, `forecast(wait_for=...)` goes on waiting
 for a value filled after the column's last real one (a hole with real values after it is one the publisher left, so it isn't

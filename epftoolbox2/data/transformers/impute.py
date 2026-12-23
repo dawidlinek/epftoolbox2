@@ -40,7 +40,7 @@ class ImputeTransformer(Transformer):
 
     A run reads the target's filled cells as missing: a filled value is an input, never an actual to train on or to
     score against. It finds them by the flag column, so keep `flag=True`
-    for a target; without it `transform` warns about every column it fills up to its last row.
+    for a target; without it `transform` warns about every column it fills.
 
     Args:
         columns: Column name(s) to impute. Required.
@@ -110,15 +110,13 @@ class ImputeTransformer(Transformer):
                     new_flag = df[flag_name].astype(bool) | mask
                 result[flag_name] = new_flag.astype(int)
             else:
-                after_the_last = int((mask & (df.index > df[col].last_valid_index())).sum()) if mask.any() else 0
-                if after_the_last:
-                    unmarked[out_name] = after_the_last
+                if mask.any():
+                    unmarked[out_name] = int(mask.sum())
         if unmarked:
             warnings.warn(
                 "ImputeTransformer(flag=False) filled "
                 + ", ".join(f"{count} value(s) of {name!r}" for name, count in unmarked.items())
-                + " after the column's last real value, and nothing marks them: a run with such a column as its target trains on "
-                "them and scores forecasts against them. Use flag=True, or fill a copy (suffix=...) and keep the target as it is.",
+                + ", and nothing marks them: a run with such a column as its target trains on them and scores forecasts against them. Use flag=True, or fill a copy (suffix=...) and keep the target as it is.",
                 UserWarning,
                 stacklevel=2,
             )

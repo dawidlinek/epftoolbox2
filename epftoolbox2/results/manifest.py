@@ -1901,6 +1901,7 @@ def check_stored_lists(
     are not. `stored_actual(period, horizon, run_date)` gives what a fresh run's `actual` would be, or `PAST_THE_FRAME`, for
     stored records that no `actuals` hash speaks for (plain results, or results without a manifest). This is the only time
     they are looked at, since the manifest this run writes has the hash from then on, so what can't be compared is refused.
+    A plain run gives one that only knows the target cells its frame has no value in (`BaseModel._lost_actual_lookup`).
 
     A record without a list hash comes from fixed lists, so nothing can be said about its list. `allow_mismatch` logs
     instead. A function that changed without changing anything stored resumes, with a note.
@@ -2000,7 +2001,7 @@ def check_stored_lists(
     if other_actual:
         problems.append(
             f"{len(other_actual)} stored forecast(s) hold another `actual` than the data gives now (it has grown or was "
-            f"revised since), e.g. {sorted(other_actual)[:3]}"
+            f"revised since, or an imputer filled those cells, which a run reads as missing), e.g. {sorted(other_actual)[:3]}"
         )
     if past_frame:
         problems.append(
