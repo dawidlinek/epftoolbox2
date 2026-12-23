@@ -104,8 +104,9 @@ Full details follow.
   - **What moves:** runs whose target was filled in place inside a gap: they train on fewer rows and score fewer forecasts, and the
     foundation models have the gap in their context as missing values. Also runs whose predictor function asks `ctx.published()`
     about an input filled inside a gap. Columns made from the filled target, such as `price_d-1`, keep the filled values.
-  - **Resuming.** Results that trained on such cells or were scored against them raise `ManifestMismatchError`, also where the gap
-    comes after the last issue day. Use a new `save_dir`.
+  - **Resuming.** Results that trained on such cells or were scored against them raise `ManifestMismatchError`. Use a new
+    `save_dir`. One case isn't noticed: a gap right after the last issue day that a `newest_target="published"` model trained on,
+    in a run without a forecast for that day (`horizons=[3]`, say).
   - The flag column `{target}_imputed` marks the cells. With `flag=False` a run can't tell them and uses them as before, and the
     transformer now warns about every column it fills, where it warned only about one filled after its last real value.
 - **A one-off holiday is known only from its announcement.** With a `CalendarSource` among the sources of the information set
