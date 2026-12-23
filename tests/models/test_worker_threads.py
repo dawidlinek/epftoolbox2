@@ -57,8 +57,9 @@ def test_tasks_run_blas_and_openmp_on_one_thread_and_the_caller_keeps_its_limits
     assert reported == {float(_worker.NATIVE_THREADS_PER_TASK)}
 
 
-def test_worker_init_in_the_callers_process_leaves_its_limits_alone(blas_loaded):
+def test_worker_init_in_the_callers_process_leaves_its_limits_alone(blas_loaded, monkeypatch):
     """Tests (and any in-process use) call _worker_init directly; only the pool initialiser limits threads."""
+    monkeypatch.setattr(_worker, "_W_THREADPOOLS", None)  # whatever ran in this process before
     before = thread_counts()
     hour_arrays = {0: {"x": np.zeros((3, 1)), "y": np.zeros((3, 1)), "days": np.arange(3), "col_index": {"a": 0}}}
     config = {"threads_per_process": 2, "scalable_masks": {}, "offset": 0}

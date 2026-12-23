@@ -24,7 +24,7 @@ import yaml
 from epftoolbox2.ensembles import FallbackEnsemble
 from epftoolbox2.models import NaiveModel, OLSModel, _engine
 from epftoolbox2.models import _engine_worker
-from epftoolbox2.models._worker import _worker_init, current_fit
+from epftoolbox2.models._worker import _pool_init, _worker_init, current_fit
 from epftoolbox2.pipelines import ModelPipeline, Workflow
 from epftoolbox2.results import ManifestMismatchError
 from epftoolbox2.results.checks import CHECK_FAILED, ForecastChecks
@@ -40,10 +40,12 @@ NAN_DAY = "2023-03-22"  # NanOLS forecasts period 5 of this issue day as NaN
 
 
 class InProcessPool:
-    """A model's pool in the test's own process: the records are what a worker returns."""
+    """A model's pool in the test's own process: the records are what a worker returns. The initialisers' loading alone, not
+    their limit on the native threads, which would stay in this process for the tests after."""
 
     def __init__(self, max_workers=None, mp_context=None, initializer=None, initargs=()):
-        initializer(*initargs)
+        loaders = {_pool_init: _worker_init, _engine_worker._engine_init: _engine_worker._engine_load}
+        loaders[initializer](*initargs)
 
     def __enter__(self):
         return self
