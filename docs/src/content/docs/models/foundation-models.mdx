@@ -157,6 +157,11 @@ not, grouped by the number of steps ahead and padded to `batch_size` items with 
 whatever the run covers, so on a CPU a forecast is the same bits alone, in a full year, after a resume and whatever the test's
 first day; `verify`'s co-batch check replaces the other items of a call by noise and requires no forecast to move.
 
+On a GPU a rerun can move the last bits: t0-alpha's forecasts differed by up to 4 x 10⁻⁵ EUR/MWh between runs on an RTX 3090 Ti,
+Chronos-2's not at all. For t0 runs that repeat, set `CUBLAS_WORKSPACE_CONFIG=:4096:8` in the environment before the script
+starts and call `torch.use_deterministic_algorithms(True)` before the run: its reruns there were then the same bits, zero-shot
+and with a small fine-tune (150 windows, one seed), in about the same time.
+
 ## Fine-tuning t0
 
 `T0Model(fine_tune_every="12MS")` (the default) fine-tunes at each anchor of the refit calendar (here every 1 January), for each
@@ -184,7 +189,8 @@ horizon and each of `seeds` seeds (3), a copy of the **base** weights, never the
 - **Stored fine-tunes.** With a `save_dir` each fine-tune is written to `<save_dir>/<name>.fits/` (the name in lower case, as
   the results file) with a sidecar: its sha256, the data end, the best step, the holdout losses, the windows' counts and digests
   of its windows and of everything that decides it, `random_state` and the seed included. A resume or a re-forecast loads it
-  instead of fine-tuning again, since GPU fine-tunes are not repeatable (the research's repeats differed by up to 0.16 EUR/MWh).
+  instead of fine-tuning again, since GPU fine-tunes are not repeatable by default (the research's repeats differed by up to
+  0.16 EUR/MWh).
   A stored fine-tune that doesn't match (its file gone or changed, another seed, other windows, or one stored under another key,
   which the warning names) is fine-tuned again with a warning, as is the folder `<name>.fits/` of a version that kept the
   name's capitals (it is named, not read); a checkpoint is written under a name of its own content before its sidecar names it, so a run stopped anywhere leaves
