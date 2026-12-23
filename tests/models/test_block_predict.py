@@ -619,7 +619,8 @@ def test_a_forecast_that_depends_on_which_days_its_call_holds_is_a_leak_on_the_f
     assert single.items == [] and single.cut is None
 
 
-def test_the_adapter_suite_s_verify_passes_the_kernel_and_fails_one_that_counts_its_call(market):
+@pytest.mark.parametrize("through", ["run", "serve"])
+def test_the_adapter_suite_s_verify_passes_the_kernel_and_fails_one_that_counts_its_call(market, through):
     """`adapter_suite.check_verify`, which 6e's families call: the kernel is ok on the block's first, middle and last (spring)
     day, naming the six other days each time, and the model that counts its call's rows fails on the cut frame."""
     information = InformationSet(rules=RULES)
@@ -627,9 +628,9 @@ def test_the_adapter_suite_s_verify_passes_the_kernel_and_fails_one_that_counts_
     def make(name, **params):
         return kernel(predictors=WITH_PRICE, name=name, **params)
 
-    suite.check_verify(make, market, information, [WEEK[0], "2023-03-22", WEEK[1]], items=6)
+    suite.check_verify(make, market, information, [WEEK[0], "2023-03-22", WEEK[1]], items=6, through=through)
     with pytest.raises(AssertionError, match="differ when the frame ends on 2023-03-20"):
-        suite.check_verify(lambda name: make(name, by_rows=1e-3), market, information, [WEEK[0]])
+        suite.check_verify(lambda name: make(name, by_rows=1e-3), market, information, [WEEK[0]], through=through)
 
 
 def test_a_move_on_the_cut_frame_goes_through_the_rerun_noise_margin():

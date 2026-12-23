@@ -3891,12 +3891,12 @@ def cuts_at_issue_day(model: Any) -> bool:
     reads history (`models._history.reads_history`) never is, whatever else it declares: its forecasts read the target day's
     known-ahead values on later rows, which this cut would take away, and `target_day_cut` cuts its frame instead, after what
     each forecast of the day reads (which takes a later day's rows out of a row-block call too: they hold no input there)."""
-    from .models._history import reads_history  # models import this module
+    from .models._history import class_of, reads_history  # models import this module
 
     m = model() if callable(model) and not hasattr(model, "run") else model
     if reads_history(m):
         return False
-    blocks = getattr(type(m), "_predict_block", None) is not None or getattr(m, "_unit_kind", "period") != "period"
+    blocks = getattr(class_of(m), "_predict_block", None) is not None or getattr(m, "_unit_kind", "period") != "period"
     return blocks and bool(getattr(m, "_predicts_together", False))
 
 

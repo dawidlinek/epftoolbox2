@@ -470,6 +470,29 @@ def test_the_model_asserts_no_window_after_the_cut(hourly, monkeypatch):
 
 
 @pytest.mark.filterwarnings("ignore:overflow")
+@pytest.mark.parametrize("newest", ["d-1", "published"])
+@pytest.mark.parametrize("family", [make, tuned], ids=["zero-shot", "fine-tuned"])
+def test_verify_through_the_serve_path_checks_what_it_checks_of_a_backtest(hourly, family, newest):
+    """`verify` runs the model through a wrapper there, whose own class has no `_history_spec`: read off it, the model had no
+    rules ("d-1") or its frame was cut before what its forecasts read ("published"), and every run raised."""
+    day = ["2023-06-14"]
+    served = suite.check_verify(
+        lambda name: family(name, newest_target=newest),
+        hourly,
+        INFO,
+        day,
+        items=6 if family is tuned else 7,
+        through="serve",
+    )
+    (batch,) = [check.co_batch for check in served.checks]
+    assert batch.cut is not None and batch.cut.ok and batch.cut.forecasts == 24
+    with pytest.raises(AssertionError):
+        suite.check_verify(
+            lambda name: family(name, newest_target=newest, by_batch=1e-3), hourly, INFO, day, through="serve"
+        )
+
+
+@pytest.mark.filterwarnings("ignore:overflow")
 def test_verify_with_fine_tuning_on_is_ok_and_catches_a_cut_one_day_late(hourly, monkeypatch):
     """`verify` of the fine-tuned fake on an anchor day and inside its block: ok with the control, the rerun and the co-batch
     check. With the cut moved one day later (instant and date), the anchor's fine-tune reads the target of D, which the probe
