@@ -38,8 +38,8 @@ class ImputeTransformer(Transformer):
     that have not happened yet in a live frame; give a `limit` for a column whose rows may run ahead of
     its data (the default fills every gap, however long).
 
-    A run reads the target's cells filled after its last real value as missing: a filled value is an input,
-    never an actual to train on or to score against. It finds them by the flag column, so keep `flag=True`
+    A run reads the target's filled cells as missing: a filled value is an input, never an actual to train on or to
+    score against. It finds them by the flag column, so keep `flag=True`
     for a target; without it `transform` warns about every column it fills up to its last row.
 
     Args:

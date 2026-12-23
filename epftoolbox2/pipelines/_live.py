@@ -47,7 +47,7 @@ import pandas as pd
 
 from .._clock import current_clock
 from .._date_utils import resolve_date, zone_name
-from .._imputed import filled_tail, without_filled_tail
+from .._imputed import filled_tail, without_filled
 from ..information_set import DATA_ZONE, InformationSet
 from ..models._calendar import (
     WEEKDAYS,
@@ -241,7 +241,7 @@ def data_span(models: Sequence[Any], day: datetime.date, horizons: Sequence[int]
 
 class _Data:
     """The data of a call: a frame used as given, or a data pipeline refreshed on each `frame()` within the call's limits. Either
-    is read as a run of `target` reads it (`_imputed.without_filled_tail`)."""
+    is read as a run of `target` reads it (`_imputed.without_filled`)."""
 
     def __init__(
         self,
@@ -269,7 +269,7 @@ class _Data:
 
     def frame(self) -> pd.DataFrame:
         if not self.refreshable:
-            return without_filled_tail(self.data, self.target)
+            return without_filled(self.data, self.target)
         options = dict(self.options)
         if self.dry_run:  # decision 6: the caches are read, never written
             options["cache_writes"] = False
@@ -279,7 +279,7 @@ class _Data:
             options["deadline"] = self.deadline
         options = {key: value for key, value in options.items() if value is not None}
         try:
-            return without_filled_tail(self.data.run(*self.span, **options), self.target)
+            return without_filled(self.data.run(*self.span, **options), self.target)
         finally:
             self.last = getattr(self.data, "last_refresh", None)
             self.refreshes += 1

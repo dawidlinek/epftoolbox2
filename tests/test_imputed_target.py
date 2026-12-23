@@ -1,5 +1,5 @@
-"""A target filled by an `ImputeTransformer` after its last real value is missing for a run: no actual, no training target, no
-input named as the target (`epftoolbox2._imputed.without_filled_tail`).
+"""A target cell filled by an `ImputeTransformer` is missing for a run: no actual, no training target, no input named as the
+target (`epftoolbox2._imputed.without_filled`).
 
 A frame can have rows ahead of its price: a live frame always, a backtest's in an outage. The imputer fills them, since whether a
 cell is filled depends on nothing later, and a forecast scored against a filled price, or trained on one, is a wrong number that
@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from epftoolbox2._imputed import filled_tail, imputed_flag, without_filled_tail
+from epftoolbox2._imputed import filled_tail, imputed_flag, without_filled
 from epftoolbox2.clock import FakeClock, use_clock
 from epftoolbox2.data.transformers import ImputeTransformer, LagTransformer
 from epftoolbox2.evaluators import MAEEvaluator
@@ -196,16 +196,57 @@ def test_filled_inputs_make_forecasts_and_no_actuals():
         assert held is None or held["prediction"] == record["prediction"]
 
 
-def test_a_gap_of_the_target_with_a_price_after_it_still_trains_and_scores():
-    """What a run did with a filled target inside the series it still does: the values are used, as for any column."""
+def with_a_gap(first="2023-03-01", last="2023-03-01"):
+    """A market whose price is missing from `first` to `last`, with real ones after."""
     data = make_market_data(start="2023-01-20", days=61, horizon=2, noise=5.0, seed=3)
-    data.loc["2023-03-01", "price"] = np.nan
+    data.loc[first:last, "price"] = np.nan
+    data["price_d-1"] = calendar_shift(data["price"], -1)
+    return data
+
+
+@pytest.mark.parametrize("name", [name for name in MODELS if name != "residual"])
+def test_a_filled_gap_with_a_price_after_it_changes_nothing_of_a_backtest(name):
+    """It used to train and to be scored against: a run is that of the frame that was never imputed."""
+    data = with_a_gap()
     filled = ImputeTransformer("price", method="previous_day").transform(data)
-    assert without_filled_tail(filled, "price") is filled
-    model = OLSModel(PREDICTORS, training_window=21, name="m")
-    ref = model.run(filled, "2023-02-28", "2023-03-02", horizon=1)
-    actual = {(r["target_date"], r["hour"]): r["actual"] for r in ref.iter_records()}
-    assert actual[("2023-03-01", 5)] == data["price"].loc["2023-02-28 05:00"].item()
+    assert filled["price"].notna().all()
+    raw, run = (pipeline(name).run(frame, "2023-02-27", "2023-03-04", horizon=2) for frame in (data, filled))
+    assert_same_reports(run, raw)
+    actuals = {r["target_date"]: r["actual"] for r in run.refs[name].iter_records()}
+    assert pd.isna(actuals["2023-03-01"]) and pd.notna(actuals["2023-03-02"])
+
+
+def test_a_day_inside_a_gap_is_forecast_alike_live_and_in_a_backtest():
+    """The price of 1 and 2 March is missing and filled. Issued on 2 March, the frame of that day has nothing real after the gap,
+    a later backtest's has. Both train on the same rows; they used to differ in all 24 forecasts, by up to 6.2 EUR/MWh."""
+    raw = with_a_gap("2023-03-01", "2023-03-02")
+    imputer = ImputeTransformer("price", method="previous_day")
+    whole, live = imputer.transform(raw), imputer.transform(raw.loc[:"2023-03-02"])
+
+    def forecasts(frame):
+        ref = OLSModel(PREDICTORS, training_window=21, name="m").run(frame, "2023-03-02", "2023-03-02", horizon=1)
+        return {r["hour"]: r["prediction"] for r in ref.iter_records()}
+
+    backtest = forecasts(whole)
+    assert len(backtest) == 24 and backtest == forecasts(live)
+
+
+def test_a_filled_hole_of_an_input_is_not_published_whatever_follows_it():
+    """`ctx.published` inside a gap: the list a backtest uses is the one the day's own frame gives."""
+    raw = with_a_gap()
+    raw.loc["2023-03-05", "wind_d+1"] = np.nan
+    imputer = ImputeTransformer("wind_d+1")
+    lists = []
+    for frame in (raw, imputer.transform(raw), imputer.transform(raw.loc[:"2023-03-05"])):
+        model = OLSModel(with_wind_when_out, training_window=21, name="m")
+        ref = (
+            ModelPipeline(information_set=INFO)
+            .add_model(model)
+            .run(frame, "2023-03-05", "2023-03-05", horizon=1)
+            .refs["m"]
+        )
+        lists.append(sorted((r["hour"], r["list_hash"], r["prediction"]) for r in ref.iter_records()))
+    assert lists[0] == lists[1] == lists[2] and len(lists[0]) == 24
 
 
 @pytest.mark.parametrize("suffix", ["", "_filled", "_imputed"])
@@ -491,15 +532,16 @@ def frame_of(price, flag=None, name="price_imputed"):
     return out
 
 
-def test_the_tail_is_missing_and_unflagged_and_the_caller_s_frame_is_untouched():
+def test_filled_cells_are_missing_and_unflagged_and_the_caller_s_frame_is_untouched():
     frame = frame_of([1.0, 1.0, 3.0, 3.0, 3.0], [0, 1, 0, 1, 1])
     before = frame.copy(deep=True)
-    out = without_filled_tail(frame, "price")
-    np.testing.assert_array_equal(out["price"], [1.0, 1.0, 3.0, np.nan, np.nan])
-    assert out["price_imputed"].tolist() == [0, 1, 0, 0, 0]
+    out = without_filled(frame, "price")
+    np.testing.assert_array_equal(out["price"], [1.0, np.nan, 3.0, np.nan, np.nan])
+    assert out["price_imputed"].tolist() == [0, 0, 0, 0, 0]
+    assert filled_tail(frame, "price").tolist() == [False, False, False, True, True]  # what a wait still waits for
     pd.testing.assert_frame_equal(frame, before)
-    assert without_filled_tail(out, "price") is out  # a second reading is of the same object
-    shuffled = without_filled_tail(frame.iloc[[3, 0, 4, 2, 1]], "price").sort_index()  # by the instants, not the order
+    assert without_filled(out, "price") is out  # a second reading is of the same object
+    shuffled = without_filled(frame.iloc[[3, 0, 4, 2, 1]], "price").sort_index()  # by the instants, not the order
     pd.testing.assert_frame_equal(shuffled, out, check_freq=False)
 
 
@@ -508,18 +550,16 @@ def test_the_tail_is_missing_and_unflagged_and_the_caller_s_frame_is_untouched()
     [
         frame_of([1.0, 2.0, 3.0]),
         frame_of([1.0, 2.0, 3.0], [0, 0, 0]),
-        frame_of([1.0, 1.0, 3.0], [0, 1, 0]),
         frame_of([1.0, 1.0, np.nan], [0, 0, 0]),
         frame_of([50.0, 60.0, 60.0], [50.0, 60.0, 60.0]),  # a filled price series by that name, not flags
         frame_of([50.0, 60.0, 60.0], ["no", "yes", "yes"]),
     ],
-    ids=["no-flag", "nothing-filled", "inside", "left-missing", "a-series", "text"],
+    ids=["no-flag", "nothing-filled", "left-missing", "a-series", "text"],
 )
-def test_a_frame_without_a_filled_tail_is_returned_itself(frame):
-    assert not filled_tail(frame, "price").any() or frame["price_imputed"].dtype == object
-    assert without_filled_tail(frame, "price") is frame
+def test_a_frame_with_no_filled_target_is_returned_itself(frame):
+    assert without_filled(frame, "price") is frame
     zones = {"a": frame, "b": frame}
-    assert without_filled_tail(zones, "price") is zones
+    assert without_filled(zones, "price") is zones
 
 
 def test_a_filled_series_of_values_from_0_to_1_is_told_from_a_flag_by_its_own_flag():
@@ -527,12 +567,12 @@ def test_a_filled_series_of_values_from_0_to_1_is_told_from_a_flag_by_its_own_fl
     raw = frame_of([0.5, 0.6, np.nan]).rename(columns={"price": "cf"})
     data = ImputeTransformer("cf", suffix="_imputed").transform(raw)
     assert imputed_flag(data, "cf") is None and imputed_flag(data, "cf_imputed") == "cf_imputed_imputed"
-    assert without_filled_tail(data, "cf") is data
-    assert without_filled_tail(data, "cf_imputed")["cf_imputed"].notna().tolist() == [True, True, False]
+    assert without_filled(data, "cf") is data
+    assert without_filled(data, "cf_imputed")["cf_imputed"].notna().tolist() == [True, True, False]
 
 
 def test_a_frame_with_filled_values_alone_has_no_target():
-    out = without_filled_tail(frame_of([3.0, 3.0], [1, 1]), "price")
+    out = without_filled(frame_of([3.0, 3.0], [1, 1]), "price")
     assert out["price"].isna().all()
 
 
@@ -541,6 +581,6 @@ def test_a_frame_with_filled_values_alone_has_no_target():
 )
 def test_a_flag_may_be_a_boolean_a_mean_or_nullable(flag):
     """A flag resampled with the frame is a mean of 0s and 1s: part of the hour was filled."""
-    out = without_filled_tail(frame_of([1.0, 1.0, 1.0], flag), "price")
+    out = without_filled(frame_of([1.0, 1.0, 1.0], flag), "price")
     assert out["price"].notna().tolist() == [True, False, False]
     assert out["price_imputed"].astype(float).tolist() == [0.0, 0.0, 0.0]
