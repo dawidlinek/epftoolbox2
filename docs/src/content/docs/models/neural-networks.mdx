@@ -443,14 +443,17 @@ A stack runs one module's code with every network's tensors, so some modules can
 builds or trains the stack, trains their networks one after another instead (the numbers of `stack="loop"`), and says so once
 in a `RuntimeWarning`:
 
-- a plain attribute, a list or a dict holds weights, a buffer or a layer of the module (`torch.nn.LSTM` keeps such a list);
-- the networks aren't built alike: a plain attribute drawn at random, or a function made in `__init__`;
+- a plain attribute, a list or a dict holds weights or a buffer of the module (`torch.nn.LSTM` keeps such a list), or a layer
+  that the module doesn't register;
+- the networks aren't built alike: a plain attribute drawn at random, a function made in `__init__`, or an object that prints
+  as its address (a class without a `__repr__`, the hook of `weight_norm`);
 - `forward` changes a plain attribute, a list, a dict, an object or a random generator included (a buffer is each network's
   own), so also a module that keeps its last output to look at;
 - `forward` changes a buffer when it forecasts, not only in training;
 - a buffer is registered as `None` and filled by `forward`, or shares one tensor with another buffer and `forward` assigns
   them (give each its own `torch.zeros(k)`);
-- a weight or a buffer is a view of another's memory (`b.weight.data = a.weight.data`; one layer used twice is fine).
+- a weight or a buffer is a view of another's memory (`b.weight.data = a.weight.data`; one layer used twice is fine), or a
+  sparse tensor.
 
 It can't see state outside the module, such as a global variable that `forward` changes: use `stack="loop"` for that.
 

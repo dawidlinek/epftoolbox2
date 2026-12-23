@@ -54,6 +54,7 @@ with the thread count, so predictions run in the scope of the fit.
 import contextlib
 import hashlib
 import importlib
+import io
 import math
 import pickle
 import time
@@ -231,16 +232,21 @@ def check_vmappable(module: "torch.nn.Module") -> None:
             )
 
 
+def _memory(tensor: "torch.Tensor") -> Optional[int]:
+    """Where a tensor's values are, which its views share; None for an empty one and for a sparse one, which has no storage."""
+    return tensor.untyped_storage().data_ptr() if tensor.layout is torch.strided and tensor.numel() else None
+
+
 def views_of_one_memory(module: "torch.nn.Module") -> List[Tuple[str, str]]:
     """Each parameter or buffer that is another tensor over the memory of an earlier one (a view, a `detach()`, weights tied
     through `.data`), and that one's name. Two names of one tensor (a layer used twice, `_tied_buffers`) aren't."""
     first: Dict[int, str] = {}
     views = []
     for name, tensor in (*module.named_parameters(), *module.named_buffers()):
-        if tensor.numel():
-            earlier = first.setdefault(tensor.untyped_storage().data_ptr(), name)
-            if earlier != name:
-                views.append((name, earlier))
+        memory = _memory(tensor)
+        earlier = name if memory is None else first.setdefault(memory, name)
+        if earlier != name:
+            views.append((name, earlier))
     return views
 
 
@@ -738,32 +744,47 @@ class _LoopFit:
         )
 
 
+class _ByName(pickle.Pickler):
+    """Pickles a layer of the module as its name: its attributes are compared under that name, and its `training` flag, which
+    the trainer sets, is no change of whatever refers to it."""
+
+    def __init__(self, file: Any, layers: Dict[int, str]):
+        super().__init__(file)
+        self.layers = layers
+
+    def persistent_id(self, obj: Any) -> Optional[str]:
+        return self.layers.get(id(obj)) if isinstance(obj, torch.nn.Module) else None
+
+
 def _plain_state(module: "torch.nn.Module") -> Dict[str, Any]:
     """What a module and its layers keep as plain attributes, each as a value that differs once its content does."""
     from .groups import _MODULE_INTERNALS
 
+    layers = {id(sub): f"layer {name}" for name, sub in module.named_modules()}
     return {
-        _joined(name, attr): _content(value)
+        _joined(name, attr): _content(value, layers)
         for name, sub in module.named_modules()
         for attr, value in vars(sub).items()
         if attr != "training" and attr not in _MODULE_INTERNALS
     }
 
 
-def _content(value: Any) -> Any:
+def _content(value: Any, layers: Dict[int, str]) -> Any:
     from .groups import _describe
 
     if isinstance(value, torch.Tensor):
         # What `forward` stores under vmap is a tensor of the stack's, dead after the call.
         return "a stack's" if torch._C._functorch.is_functorch_wrapped_tensor(value) else _describe(value)
     if isinstance(value, dict):
-        return ("dict", tuple((repr(key), _content(v)) for key, v in value.items()))
+        return ("dict", tuple((repr(key), _content(v, layers)) for key, v in value.items()))
     if isinstance(value, (list, tuple)):
-        return (type(value).__name__, tuple(_content(v) for v in value))
+        return (type(value).__name__, tuple(_content(v, layers) for v in value))
     if isinstance(value, torch.Generator):
         return _describe(value.get_state())
     try:  # an object's state, that of a numpy generator too, which its repr doesn't show
-        return hashlib.blake2b(pickle.dumps(value), digest_size=16).hexdigest()
+        pickled = io.BytesIO()
+        _ByName(pickled, layers).dump(value)
+        return hashlib.blake2b(pickled.getvalue(), digest_size=16).hexdigest()
     except Exception:  # a function made in `__init__`, a lock
         return repr(value)
 
@@ -773,12 +794,12 @@ def _held_elsewhere(module: "torch.nn.Module") -> Optional[str]:
     module, or a layer it doesn't register; None without one."""
     from .groups import _MODULE_INTERNALS
 
-    own = {v.untyped_storage().data_ptr() for v in (*module.parameters(), *module.buffers()) if v.numel()}
+    own = {_memory(v) for v in (*module.parameters(), *module.buffers())} - {None}
     layers = {id(sub) for sub in module.modules()}
 
     def held(value):
         if isinstance(value, torch.Tensor):
-            return value.numel() > 0 and value.untyped_storage().data_ptr() in own
+            return _memory(value) in own
         if isinstance(value, torch.nn.Module):
             return id(value) not in layers
         if isinstance(value, dict):
@@ -800,6 +821,9 @@ def _refuse_unstackable(module: "torch.nn.Module") -> None:
             f"{name}: {views[0][0]!r} is a view of {views[0][1]!r}, which a stack gives memory of its own (for a buffer, "
             ".clone() makes it one of its own)"
         )
+    sparse = [at for at, v in (*module.named_parameters(), *module.named_buffers()) if v.layout is not torch.strided]
+    if sparse:
+        raise NotStackable(f"{name}: {sparse[0]!r} is a sparse tensor, which a stack can't put back for each network")
     if elsewhere is not None:
         raise NotStackable(
             f"{name}: the plain attribute {elsewhere!r} holds weights, a buffer or a layer of the module, where a stack can't "
@@ -911,7 +935,8 @@ class StructureMismatch(ValueError):
 
     def __init__(self, slots: Sequence[int]):
         super().__init__(
-            "The networks of a stack aren't built alike (a plain attribute drawn at random, or a function made in __init__)"
+            "The networks of a stack aren't built alike (a plain attribute drawn at random, a function made in "
+            "__init__, or an object without a repr)"
         )
         self.slots = list(slots)
 
