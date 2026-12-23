@@ -424,7 +424,9 @@ class ResidualMLP(torch.nn.Module):
 ```
 
 Layers from `torch.nn` work too: in a stack their initial weights come from torch's generator seeded by the member, and in the
-loop any layer works, `torch.nn.Dropout` and batch norm included.
+loop any layer works, `torch.nn.Dropout` and batch norm included. A buffer that your `forward` moves while it trains, such as a
+running mean, is each member's own in a stack as in the loop: it stops with the member's training, and one in the `state_dict`
+goes back to the best epoch's with the weights.
 
 ## The trainer's rules
 

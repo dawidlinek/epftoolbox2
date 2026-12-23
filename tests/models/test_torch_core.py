@@ -347,6 +347,47 @@ def test_early_stopping_restores_the_best_weights_after_a_planted_divergence(sta
     assert np.array_equal(planted.predict(issue), plain.predict(issue))
 
 
+class Centred(torch.nn.Module):
+    """A layer on inputs less their running mean, a buffer the training forward moves: in place or by assignment, in the
+    `state_dict` or left out of it."""
+
+    def __init__(self, k, outputs, persistent, assigned):
+        super().__init__()
+        self.layer = nets.Linear(k, outputs)
+        self.assigned = assigned
+        self.register_buffer("mean", torch.zeros(k), persistent=persistent)
+
+    def forward(self, x):
+        if self.training:
+            step = 0.1 * (x.detach().mean(-2) - self.mean)
+            if self.assigned:
+                self.mean = self.mean + step
+            else:
+                self.mean.add_(step)
+        return self.layer(x - self.mean)
+
+
+@pytest.mark.parametrize("assigned", [False, True], ids=["in-place", "assigned"])
+@pytest.mark.parametrize("persistent", [True, False], ids=["saved", "unsaved"])
+def test_a_buffer_that_moves_in_training_is_the_members_own_in_a_stack(persistent, assigned):
+    """A stack computes a member that has stopped until its last one stops, and used to go on moving its buffer: its forecasts
+    depended on the others and weren't the loop's, whose buffers end with the member's training (the best epoch's, in the
+    `state_dict`). An assigned buffer never moved at all."""
+    _, _, issue = data()
+    keys, rows = [1, 2, 3, 4], spans(4)
+    how = dict(
+        factory=lambda: Centred(K, P, persistent, assigned),
+        lrs=[3e-2, 1e-2, 3e-3, 1e-3],
+        dtype="float64",
+        max_epochs=40,
+        patience=2,
+    )
+    loop, stacked = fit(keys, rows, stack="loop", **how), fit(keys, rows, pad_to=8, **how)
+    assert loop.best_epoch.tolist() == stacked.best_epoch.tolist()
+    assert len(set(loop.best_epoch.tolist())) > 1  # they stop at other epochs, or nothing would be left to move
+    np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=0, atol=1e-10)
+
+
 def test_without_early_stopping_every_member_trains_max_epochs_and_keeps_its_last_weights():
     for stack in ("vmap", "loop"):
         result = fit([1, 2], spans(2), stack=stack, early_stopping=0.0, max_epochs=4, pad_to=2)
