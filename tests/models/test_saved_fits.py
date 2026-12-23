@@ -143,6 +143,76 @@ class Recalled(torch.nn.Module):
         return self.layer(x) + self.shift
 
 
+class Moving(torch.nn.Module):
+    """Moves something of its own whenever it forecasts: a parameter without a gradient, a buffer that its first forecast
+    makes, a plain attribute, or a generator."""
+
+    def __init__(self, n_inputs, n_outputs, what):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.what = what
+        self.average = torch.nn.Parameter(torch.zeros(n_inputs), requires_grad=False)
+        self.register_buffer("reference", None, persistent=False)
+        self.calls = 0
+        self.rng = np.random.default_rng(7)
+
+    def forward(self, x):
+        if self.training:
+            return self.layer(x)
+        if self.what == "parameter":
+            with torch.no_grad():
+                self.average.mul_(0.9).add_(0.1 * x.mean(-2))
+            return self.layer(x - self.average)
+        if self.what == "buffer":
+            if self.reference is None:
+                self.reference = x.mean(-2)
+            return self.layer(x - self.reference)
+        if self.what == "attribute":
+            self.calls += 1
+            return self.layer(x) + 0.05 * self.calls
+        return self.layer(x) + 0.1 * float(self.rng.normal())
+
+
+class Uncopied(torch.nn.Module):
+    """Keeps its last output with its graph, which `copy.deepcopy` refuses."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.last = None
+
+    def forward(self, x):
+        out = self.layer(x)
+        if self.training:
+            self.last = out
+        return out
+
+
+class Centred(torch.nn.Module):
+    """Its output for a row depends on the call's other rows."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+
+    def forward(self, x):
+        return self.layer(x - x.mean(-2, keepdim=True))
+
+
+class Listed(torch.nn.Module):
+    """Reads its weights from a plain list, as hand-written cells do."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.weight = torch.nn.Parameter(0.1 * torch.randn(n_inputs, n_outputs))
+        self.bias = torch.nn.Parameter(torch.zeros(n_outputs))
+        self.held = [self.weight, self.bias]
+
+    def forward(self, x):
+        weight, bias = self.held
+        return x @ weight + bias
+
+
 class OwnFit(MLPDailyModel):
     def _fit_rows(self, x, y, y_mask):
         return super()._fit_rows(x, y, y_mask)
@@ -508,6 +578,51 @@ def test_a_network_that_a_file_doesn_t_give_back_is_refused(market, tmp_path, mo
     monkeypatch.setattr(RandomFeatures, "forward", lambda self, x: self.head(torch.sin(x @ self.proj)))
     with pytest.raises(ValueError, match="doesn't give the trained one's outputs"):
         load_fit(path)
+
+
+@pytest.mark.parametrize("what", ["parameter", "buffer", "attribute", "generator"])
+@pytest.mark.parametrize("stack", ["loop", "vmap"])
+def test_a_module_that_moves_as_it_forecasts_forecasts_the_same_with_its_weights_saved(market, tmp_path, stack, what):
+    """The outputs a file keeps for the check at load come from a copy: the trained network's own next call would start
+    from what theirs moved (up to 60 EUR/MWh off)."""
+    model = TorchModel(
+        module=Moving,
+        module_params={"what": what},
+        predictors=DAY,
+        name="moving",
+        refit="7D",
+        stack=stack,
+        **dict(FAST, early_stopping=0.0),
+    )
+    days = dict(test=("2023-03-20", "2023-03-22"), horizon=1)
+    without = run_saved(model, market, tmp_path / "without", save_weights=False, **days)
+    assert run_saved(model, market, tmp_path / "with", **days) == without
+    assert len(saved_fits(tmp_path / "with", "moving")) == 1
+
+
+def test_a_module_that_can_t_be_copied_is_saved_without_the_check(market, tmp_path):
+    model = TorchModel(module=Uncopied, predictors=DAY, name="uncopied", refit="1D", stack="loop", **FAST)
+    stored = run_saved(model, market, tmp_path, test=("2023-03-20", "2023-03-20"), horizon=1)
+    (path,) = saved_fits(tmp_path, "uncopied")["path"]
+    assert torch.load(path, weights_only=True)["check"] is None
+    predicted = load_fit(path).predict(issue_row(market, datetime.date(2023, 3, 20)))[0]
+    assert [stored[("2023-03-20", period, 1)] for period in range(24)] == list(predicted)
+
+
+@pytest.mark.parametrize(
+    "module, settings",
+    [(Centred, dict(refit="14D", training_window=10)), (Listed, dict(refit="7D"))],
+    ids=["fewer rows than a call", "weights in a list"],
+)
+def test_the_check_at_load_passes_a_sound_file(market, tmp_path, module, settings):
+    model = TorchModel(module=module, predictors=DAY, name="sound", stack="loop", **{**FAST, **settings})
+    stored = run_saved(model, market, tmp_path, test=("2023-03-20", "2023-03-20"), horizon=1)
+    (path,) = saved_fits(tmp_path, "sound")["path"]
+    fit = load_fit(path)
+    if module is Listed:  # forecast by itself, up to rounding; the other reads its whole block
+        predicted = fit.predict(issue_row(market, datetime.date(2023, 3, 20)))[0]
+        np.testing.assert_allclose(predicted, [stored[("2023-03-20", p, 1)] for p in range(24)], rtol=1e-5, atol=1e-4)
+    assert len(fit.train_dates) == (10 if module is Centred else FAST["training_window"])
 
 
 def test_a_block_s_fit_isn_t_replaced_by_another_one_of_the_same_block(market, tmp_path):

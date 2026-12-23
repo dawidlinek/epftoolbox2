@@ -63,7 +63,7 @@ from ._contract import period_index
 
 __all__ = ["FORMAT", "WEIGHTS_SUFFIX", "SavedFit", "load_fit", "saved_fits", "weights_dir_of"]
 
-FORMAT = "epftoolbox2-network-fit-2"
+FORMAT = "epftoolbox2-network-fit-3"
 # The directory of a model's files, next to its results: `<model>.weights`.
 WEIGHTS_SUFFIX = ".weights"
 FILE_SUFFIX = ".pt"
@@ -189,7 +189,10 @@ def write_fit(model: Any, fitted: Any, target: Any, context: Any) -> Path:
     sizes = model._block_sizes()
     row_target = save.row_target
     states = result.states()
-    check_rows = save.train_x[: int(save.call_rows or 1)]
+    # The check's rows as one call of the run has them: a block's nominal length, filled up with copies of the first.
+    call = int(save.call_rows or 1)
+    check_rows = save.train_x[:call]
+    check_rows = np.concatenate([check_rows, np.repeat(check_rows[:1], call - len(check_rows), axis=0)])
     _, check_inputs = _scaled_inputs(
         save.scaler, save.train_x, None if day_unit else save.train_y, save.scalable_mask, save.predictors, check_rows
     )
@@ -238,7 +241,8 @@ def write_fit(model: Any, fitted: Any, target: Any, context: Any) -> Path:
         "build_keys": [list(keys) for keys in result.build_keys],
         "best_epoch": [int(epoch) for epoch in result.best_epoch],
         "epochs": [int(epoch) for epoch in result.stats["epochs"]],
-        "check": torch.from_numpy(np.array(check, dtype=np.float64)),
+        "check_x": torch.from_numpy(check_rows),
+        "check": None if check is None else torch.from_numpy(np.array(check, dtype=np.float64)),
         "training": _plain(model._training_kwargs()),
         "runtime": {
             "torch": str(torch.__version__),
@@ -329,9 +333,10 @@ class SavedFit:
         self._center = payload["target_center"].numpy()
         self._scale = payload["target_scale"].numpy()
         self._module_class = self._resolve(module)
+        if check and payload["check"] is not None:
+            self._check(self._build_members())
+        # Built again after the check: a module may move something of its own whenever it is called.
         self.members = self._build_members()
-        if check:
-            self._check_members()
 
     def __repr__(self) -> str:
         where = f"period {self.period}, " if self.period is not None else ""
@@ -382,7 +387,7 @@ class SavedFit:
         from types import SimpleNamespace
 
         from ._torch.runtime import torch_scope
-        from ._torch.trainer import _build
+        from ._torch.trainer import _build, _tied_buffers
 
         sizes = self._payload["input_sizes"]
         width = self._payload["n_inputs"] if sizes is None else sizes
@@ -400,31 +405,32 @@ class SavedFit:
                 # layers by its stream), so a plain attribute the build draws is the run's too; then its weights and
                 # buffers.
                 net = _build(factory, SimpleNamespace(key=key, stream=stream), device, dtype)
-                owners = dict(net.named_modules())
-                for name, value in state.items():  # a buffer registered as None, which training's first batch made
+                # The values go into the module's own tensors, which it may hold elsewhere too (a plain list of its
+                # weights). A buffer that `forward` assigned may no longer fit there: made from None, of another dtype or
+                # shape, or parted from the one it was registered with. That one gets a tensor of its own first.
+                saved = {**state, **unsaved}
+                owners, tied = dict(net.named_modules()), _tied_buffers(net)
+                for name, value in saved.items():
                     owner, _, buffer = name.rpartition(".")
-                    if owner in owners and owners[owner]._buffers.get(buffer, value) is None:
+                    if owner not in owners or buffer not in owners[owner]._buffers:
+                        continue
+                    held = owners[owner]._buffers[buffer]
+                    parted = name in tied and not torch.equal(value, saved.get(tied[name], value))
+                    if held is None or held.dtype != value.dtype or held.shape != value.shape or parted:
                         owners[owner]._buffers[buffer] = value.clone()
-                # Each entry the module's own tensor, with its dtype: two buffers registered with one tensor, or one
-                # registered as an integer, may hold other values since `forward` assigned them.
-                net.load_state_dict({name: value.clone() for name, value in state.items()}, strict=True, assign=True)
-                for name, value in unsaved.items():  # as training left it, whatever shape it was built with
+                net.load_state_dict(state, strict=True)
+                for name, value in unsaved.items():
                     owner, _, buffer = name.rpartition(".")
-                    setattr(net.get_submodule(owner), buffer, value.clone())
+                    net.get_submodule(owner)._buffers[buffer].copy_(value)
                 net.eval()
                 out.append(net)
         return out
 
-    def _check_members(self) -> None:
+    def _check(self, networks: List[Any]) -> None:
         """A ValueError if a rebuilt network doesn't give what the trained one gave for the fit's first training rows: its
         module changed since, or keeps what training moved outside its parameters and buffers, or the scaler changed."""
-        from ._torch.trainer import buffers_kept
-
         expected = self._payload["check"].numpy()
-        with contextlib.ExitStack() as kept:
-            for net in self.members:
-                kept.enter_context(buffers_kept(net))
-            got = self._members_out(self._scaled(self.train_x[: expected.shape[1]])[1], "cpu")
+        got = self._members_out(networks, self._scaled(self._payload["check_x"].numpy())[1], "cpu")
         allowed = CHECK_TOLERANCE_TF32 if self.runtime["tf32"] else CHECK_TOLERANCE
         off = np.abs(got - expected) / (1.0 + np.abs(expected))
         if not (off <= allowed).all():
@@ -506,9 +512,9 @@ class SavedFit:
 
     def predict_members(self, x: Any, device: str = "cpu") -> np.ndarray:
         """Each seed's output for `x` before any back-transform, (seeds, rows, outputs) in the scaled target space."""
-        return self._members_out(self.scale(x), device)
+        return self._members_out(self.members, self.scale(x), device)
 
-    def _members_out(self, scaled: np.ndarray, device: str) -> np.ndarray:
+    def _members_out(self, networks: List[Any], scaled: np.ndarray, device: str) -> np.ndarray:
         import torch
 
         from ._torch.runtime import torch_scope
@@ -530,7 +536,7 @@ class SavedFit:
         calls = [values[start : start + length] for start in range(0, len(values), length)]
         out = []
         with torch_scope(device, tf32=bool(self.runtime.get("tf32", False)), threads=1) as resolved:
-            for net, seed in zip(self.members, self._payload["member_seeds"]):
+            for net, seed in zip(networks, self._payload["member_seeds"]):
                 net.to(resolved)
                 parts = [np.empty((0, n_outputs))]
                 for call in calls:
@@ -561,7 +567,7 @@ class SavedFit:
         if not usable.any():
             return result
         scaler, scaled = self._scaled(values[usable])
-        out = self._members_out(scaled, device)
+        out = self._members_out(self.members, scaled, device)
         target = MultiTargetAsinh()
         target.center, target.scale = self._center, self._scale
 
@@ -598,7 +604,8 @@ def load_fit(path: Union[str, Path], module: Optional[type] = None, check: bool 
     `module` is the network's class for a fit whose module has no import path (a notebook's or a script's class); a fit
     of an importable class imports it by its path, and warns when its source changed since the fit (`module_hash`).
     Each network is checked against the outputs the trained one gave for the fit's first training rows, and a ValueError
-    raised if they differ by more than rounding; `check=False` loads it unchecked."""
+    raised if they differ by more than rounding; `check=False` loads it unchecked. A module that `copy.deepcopy` refuses has
+    no such outputs on file."""
     import torch
 
     path = Path(path)

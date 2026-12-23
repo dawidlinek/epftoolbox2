@@ -241,7 +241,8 @@ issue time. A loaded seed is rebuilt from its own keys, as the trainer built it,
 built is the run's too. A plain attribute that a module of yours changes while it trains isn't kept: make it a buffer.
 A file also holds what each trained seed gave for the fit's first training rows. `load_fit` compares the rebuilt network
 with it and raises a `ValueError` when they differ by more than rounding: the module or a scaler changed since, or
-training moved something no file holds. `load_fit(path, check=False)` loads such a fit anyway.
+training moved something no file holds. `load_fit(path, check=False)` loads such a fit anyway. (Those outputs come from a
+copy of the trained network, so a module that `copy.deepcopy` refuses is saved without them.)
 The file is written with `torch.save` from plain values and tensors only, so `torch.load(path, weights_only=True)` reads
 it.
 

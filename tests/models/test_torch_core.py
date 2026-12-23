@@ -465,7 +465,33 @@ class Lazy(torch.nn.Module):
         return self.layer(x if self.mean is None else x - self.mean)
 
 
+class Scaled(torch.nn.Module):
+    """Two constants registered with one tensor."""
+
+    def __init__(self, n_inputs):
+        super().__init__()
+        ones = torch.ones(n_inputs)
+        self.register_buffer("scale", ones)
+        self.register_buffer("width", ones)
+
+    def forward(self, x):
+        return x * self.scale / (1 + self.width)
+
+
+class ScaledTwice(torch.nn.Module):
+    """One layer of them under two names."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.a = self.b = Scaled(n_inputs)
+        self.layer = nets.Linear(n_inputs, n_outputs)
+
+    def forward(self, x):
+        return self.layer(self.b(self.a(x)))
+
+
 ODD_MODULES = {
+    "one constant in a layer used twice": lambda: ScaledTwice(K, P),
     "one tensor in place": lambda: Moments(K, P, assigned=False),
     "integer assigned a float": lambda: Counted(K, P),
     "parameter without a gradient": lambda: Averaged(K, P),
@@ -501,17 +527,19 @@ def test_a_stack_refuses_buffers_it_cant_hold_per_member_and_the_loop_trains_the
 
 @pytest.mark.parametrize("stack", ["vmap", "loop"])
 def test_asking_for_outputs_leaves_the_networks_as_they_are(stack):
-    """`outputs_on`, also of a module that moves a buffer whenever it is called."""
+    """`outputs_on`, also of a module that moves a buffer and an attribute whenever it is called."""
 
     class Calls(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.layer = nets.Linear(K, P)
             self.register_buffer("calls", torch.zeros(()))
+            self.count = 0
 
         def forward(self, x):
             self.calls.add_(1.0)
-            return self.layer(x) + self.calls
+            self.count += 1
+            return self.layer(x) + self.calls + self.count
 
     _, _, issue = data()
     result = fit([1, 2], spans(2), factory=Calls, stack=stack, pad_to=2)
