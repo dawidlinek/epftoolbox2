@@ -1,0 +1,265 @@
+"""A pool whose forked workers couldn't use the GPU or train a network spawns them (`_fork_check`, `_worker.pool_start`).
+
+`torch.cuda.is_available()` before a run made every fit of a `device="cuda"` model fail ("Cannot re-initialize CUDA in forked
+subprocess"), and a backward pass before one, on the CPU too on a machine with a GPU, every fit of any torch model ("Unable to
+handle autograd's threading in combination with fork-based multiprocessing"): both leave `torch.cuda.is_initialized()` False."""
+
+import json
+import multiprocessing
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+import types
+import warnings
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from epftoolbox2.models import LEARModel, OLSModel, ResidualModel, XGBoostModel, _fork_check, _worker
+from epftoolbox2.models._fork_check import AUTOGRAD, CUDA, lost_in_a_fork
+
+ROOT = Path(__file__).resolve().parents[2]
+forks = pytest.mark.skipif(sys.platform == "win32", reason="Windows spawns every worker")
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    """A machine where a forked child can do what `can` says, whatever this one has."""
+
+    def set_up(**can):
+        monkeypatch.setitem(
+            sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(is_initialized=bool))
+        )
+        monkeypatch.setattr(_fork_check, "_driver", lambda: "a driver")
+        monkeypatch.setattr(
+            _fork_check, "_TRIES", {need: can.get(need, lambda driver: True) for need in (CUDA, AUTOGRAD)}
+        )
+
+    monkeypatch.setattr(_worker, "_SPAWNS_WARNED", set())
+    return set_up
+
+
+def no(driver):
+    return False
+
+
+def dies(driver):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def raises(driver):
+    raise OSError("in the child")
+
+
+@forks
+@pytest.mark.parametrize(
+    "can, lost",
+    [
+        ({}, set()),
+        ({CUDA: no}, {CUDA}),
+        ({AUTOGRAD: no}, {AUTOGRAD}),
+        ({CUDA: no, AUTOGRAD: no}, {CUDA, AUTOGRAD}),
+        ({AUTOGRAD: raises}, {CUDA, AUTOGRAD}),
+        ({CUDA: dies}, {CUDA, AUTOGRAD}),
+    ],
+)
+def test_a_forked_child_tells_what_it_lost(machine, can, lost):
+    machine(**can)
+    assert lost_in_a_fork((AUTOGRAD, CUDA)) == lost
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert lost_in_a_fork(()) == set()
+        assert lost_in_a_fork((CUDA,)) == ({CUDA} if CUDA in can else set())  # what isn't needed isn't tried
+
+
+@forks
+def test_a_child_that_hangs_is_stopped(machine, monkeypatch):
+    machine(**{AUTOGRAD: lambda driver: time.sleep(60)})
+    monkeypatch.setattr(_fork_check, "_TIMEOUT", 0.2)
+    started = time.monotonic()
+    assert lost_in_a_fork((AUTOGRAD,)) == {AUTOGRAD}
+    assert time.monotonic() - started < 10
+
+
+def test_nothing_is_asked_without_torch_or_a_driver(monkeypatch):
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.setattr(_fork_check, "_driver", lambda: None)
+    monkeypatch.setattr(os, "fork", None, raising=False)  # calling it raises
+    assert lost_in_a_fork((AUTOGRAD, CUDA)) == set()
+    assert "torch" not in sys.modules
+
+
+@forks
+def test_a_pool_spawns_only_for_what_its_workers_need(machine):
+    machine(**{CUDA: no})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        for needs in ((), (AUTOGRAD,)):
+            context, note = _worker.pool_start(needs)
+            assert (context.get_start_method(), note) == ("fork", "fork")
+    with pytest.warns(UserWarning, match=r"torch.cuda.is_available\(\) does it.*BrokenProcessPool"):
+        context, note = _worker.pool_start((AUTOGRAD, CUDA))
+    assert (context.get_start_method(), note) == ("spawn", _worker.POOL_SPAWN_FOR_DRIVER)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)  # once per process
+        assert _worker.pool_start((CUDA,))[1] == _worker.POOL_SPAWN_FOR_DRIVER
+    machine(**{CUDA: no, AUTOGRAD: no})
+    with pytest.warns(UserWarning, match="couldn't train with torch"):
+        assert _worker.pool_start((AUTOGRAD, CUDA))[1] == _worker.POOL_SPAWN_FOR_AUTOGRAD
+
+
+@forks
+def test_gradients_switched_off_here_lose_nothing():
+    """The trainer switches them on; read as lost, a run on any machine spawned its workers after `torch.no_grad()`."""
+    torch = pytest.importorskip("torch")
+    before = lost_in_a_fork((AUTOGRAD,))  # by whatever ran in this process before
+    with torch.no_grad():
+        assert lost_in_a_fork((AUTOGRAD,)) == before
+
+
+def _settings():
+    import torch
+
+    return str(torch.get_default_dtype()), torch.are_deterministic_algorithms_enabled()
+
+
+def _pool_of_a_model(config):
+    return _worker._pool_init, ({}, {}, config, OLSModel, {})
+
+
+def _pool_of_a_stack(config):
+    from epftoolbox2.models._torch import groups
+
+    return groups._stack_init, ({}, [("m", {}, config, OLSModel, {})])
+
+
+@pytest.mark.parametrize("pool", [_pool_of_a_model, _pool_of_a_stack])
+def test_a_spawned_worker_has_this_process_s_torch_settings(pool):
+    """A module of torch's own layers builds its weights in the default dtype: up to 9 EUR/MWh between a forked and a spawned
+    worker, with nothing in the manifest."""
+    torch = pytest.importorskip("torch")
+    context = multiprocessing.get_context("spawn")
+    if _worker.platform_start_method() == "fork":
+        assert _worker.torch_settings(multiprocessing.get_context("fork")) == {}  # it has them
+    dtype, deterministic = torch.get_default_dtype(), torch.are_deterministic_algorithms_enabled()
+    torch.set_default_dtype(torch.float64)
+    torch.use_deterministic_algorithms(True)
+    try:
+        initializer, initargs = pool({"torch_threads": 1, **_worker.torch_settings(context)})
+        with ProcessPoolExecutor(1, mp_context=context, initializer=initializer, initargs=initargs) as workers:
+            assert workers.submit(_settings).result(timeout=120) == ("torch.float64", True)
+    finally:
+        torch.set_default_dtype(dtype)
+        torch.use_deterministic_algorithms(deterministic)
+
+
+def test_what_each_model_s_workers_need():
+    ols, tree = OLSModel(["a"], name="o"), XGBoostModel(["a"], device="cuda", name="x")
+    assert ols._workers_need() == LEARModel(["a"], name="l")._workers_need() == ()
+    assert XGBoostModel(["a"], name="x")._workers_need() == () and tree._workers_need() == (CUDA,)
+    assert ResidualModel(base=ols, learner=tree, name="r")._workers_need() == (CUDA,)
+
+
+@forks
+def test_the_thread_variables_reach_a_pool_that_spawns_inside_a_forking_hold(monkeypatch):
+    """The run's hold is taken before its pools are known: one that spawns sets the variables its workers load BLAS with, and
+    the end of the run's hold puts them back."""
+    name = _worker.NATIVE_THREAD_ENV_VARS[0]
+    monkeypatch.setattr(_worker, "cuda_initialised", lambda: False)
+    monkeypatch.setenv(name, "7")
+    with _worker.pool_native_threads():
+        assert os.environ[name] == "7"
+        for _ in range(2):
+            with _worker.pool_native_threads(spawned=True):
+                assert os.environ[name] == str(_worker.NATIVE_THREADS_PER_TASK)
+        assert os.environ[name] == str(_worker.NATIVE_THREADS_PER_TASK)
+    assert os.environ[name] == "7"
+
+
+def _script(path, body, *args):
+    path.write_text(textwrap.dedent(body))
+    return subprocess.run(
+        [sys.executable, str(path), *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, "PYTHONPATH": str(ROOT), "MAX_PROCESSES": "2"},
+    )
+
+
+@forks
+def test_a_script_whose_body_a_spawn_would_run_again_is_refused(tmp_path):
+    body = """
+    import warnings
+    from epftoolbox2.models import _worker
+    warnings.simplefilter("ignore")
+    _worker.cuda_initialised = lambda: True
+    """
+    bare = _script(tmp_path / "bare.py", body + "print(_worker.pool_start()[1])")
+    assert bare.returncode != 0
+    assert "bare.py runs a model pipeline without an `if __name__" in bare.stderr
+    assert (
+        "since CUDA was initialised in the process that ran the pipeline, the pool's workers are spawned" in bare.stderr
+    )
+    guarded = _script(
+        tmp_path / "guarded.py", body + "if __name__ == '__main__':\n        print(_worker.pool_start()[1])"
+    )
+    assert guarded.stdout.strip() == _worker.POOL_SPAWN_FOR_CUDA, guarded.stderr
+
+
+GPU_RUN = """
+import json, sys, warnings
+import torch
+from epftoolbox2.models import MLPDailyModel, OLSModel
+from epftoolbox2.pipelines import ModelPipeline
+from tests.models.test_torch_model import DAY, PERIOD, frame
+
+if __name__ == "__main__":
+    how, device, folder = sys.argv[1:]
+    if how == "available":
+        assert torch.cuda.is_available()
+    if how == "backward":
+        torch.ones(2, requires_grad=True).sum().backward()
+    assert not torch.cuda.is_initialized()
+    models = [
+        MLPDailyModel(DAY, hidden=(8,), max_epochs=3, seeds=2, training_window=56, refit="7D", device=device, name="mlp"),
+        OLSModel(PERIOD, training_window=56, name="ols"),
+    ]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        pipeline = ModelPipeline()
+        for model in models:
+            pipeline.add_model(model)
+        pipeline.run(frame(), target="price", test=("2023-03-20", "2023-03-22"), horizon=1, save_dir=folder)
+    starts = {name: json.load(open(f"{folder}/{name}.manifest.json")).get("pool_start") for name in ("mlp", "ols")}
+    said = [str(w.message) for w in caught if "spawn their workers" in str(w.message)]
+    print(json.dumps({"rows": sum(1 for name in starts for line in open(f"{folder}/{name}.jsonl") if "prediction" in line), "starts": starts, "warned": len(said)}))
+"""
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "how, device, why",
+    [
+        ("nothing", "cuda", None),
+        ("available", "cpu", None),
+        ("available", "cuda", _worker.POOL_SPAWN_FOR_DRIVER),
+        ("backward", "cpu", _worker.POOL_SPAWN_FOR_AUTOGRAD),
+        ("backward", "cuda", _worker.POOL_SPAWN_FOR_AUTOGRAD),
+    ],
+)
+def test_on_gpu_a_run_works_whatever_torch_did_before_it(how, device, why, tmp_path):
+    pytest.importorskip("torch")
+    from epftoolbox2.models._torch import runtime
+
+    if not runtime.cuda_probe(0)[0]:
+        pytest.skip("needs a usable CUDA device")
+    done = _script(tmp_path / "run.py", GPU_RUN, how, device, tmp_path / "out")
+    assert done.returncode == 0, done.stderr[-3000:]
+    out = json.loads(done.stdout.strip().splitlines()[-1])
+    assert out == {"rows": 2 * 3 * 24, "starts": {"mlp": why and [why], "ols": None}, "warned": int(why is not None)}

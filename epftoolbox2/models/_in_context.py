@@ -61,6 +61,7 @@ import numpy as np
 from .._extras import MissingExtraError
 from . import _worker
 from ._cards import resolve_model_weights
+from ._fork_check import CUDA
 from ._weights import ResolvedWeights, offline
 from .base import BaseModel, _usable_cpu_count, count_from_env
 from .hgb import INVARIANT_TARGET
@@ -300,6 +301,10 @@ class InContextModel(BaseModel):
         if devices[0].startswith("cuda"):
             return 1, min(GPU_PROCESSES * len(devices), cpus)
         return 1, cpus
+
+    def _workers_need(self) -> Tuple[str, ...]:
+        """A GPU where the run has one; nothing trains here."""
+        return (CUDA,) if self._run_devices()[0].startswith("cuda") else ()
 
     def _worker_inputs(self, state: Any, threads_per_process: int) -> Tuple[Dict, Dict]:
         """BaseModel's, with the run's devices as this process resolved them (`config["in_context_devices"]`, each worker's

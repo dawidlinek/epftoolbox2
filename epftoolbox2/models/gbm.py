@@ -48,6 +48,7 @@ import numpy as np
 from .._extras import MissingExtraError
 from . import _worker
 from ._cards import RUN_DATA, ModelCard
+from ._fork_check import CUDA
 from ._units import PER_PERIOD, PERIOD, POOLED, check_periods_target_transform
 from .base import BaseModel, _usable_cpu_count, count_from_env
 from .hgb import INVARIANT_TARGET, PERIODS
@@ -233,6 +234,9 @@ class _BoostedTrees(BaseModel):
 
     def _on_gpu(self) -> bool:
         return False
+
+    def _workers_need(self) -> Tuple[str, ...]:
+        return (CUDA,) if self._on_gpu() else ()
 
     def _error_types(self) -> Tuple[type, ...]:
         """The package's own error classes (`_package_errors`); empty where they can't be imported."""

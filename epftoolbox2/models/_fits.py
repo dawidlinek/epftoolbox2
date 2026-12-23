@@ -1364,7 +1364,7 @@ def run_fits(plan: IssuePlan, items: Sequence[FitItem]) -> List[Tuple[Dict[str, 
     period; (meta, arrays) of each, in the order of `items`."""
     import sys
 
-    from ._worker import _pool_init, pool_context, pool_native_threads
+    from ._worker import _pool_init, pool_native_threads, pool_start, torch_settings
 
     if not items:
         return []
@@ -1379,13 +1379,15 @@ def run_fits(plan: IssuePlan, items: Sequence[FitItem]) -> List[Tuple[Dict[str, 
     inputs = plan.inputs
     model_cls, model_kwargs = model._worker_model()
     out: List[Optional[Tuple[Dict, Dict]]] = [None] * len(items)
+    mp_context, _ = pool_start(model._workers_need())
+    config = {**inputs.config, **(torch_settings(mp_context) if "torch_threads" in inputs.config else {})}
     with (
-        pool_native_threads(),
+        pool_native_threads(mp_context.get_start_method() == "spawn"),
         ProcessPoolExecutor(
             max_workers=processes,
-            mp_context=pool_context(),
+            mp_context=mp_context,
             initializer=_pool_init,
-            initargs=(inputs.hour_arrays, inputs.expanded, inputs.config, model_cls, model_kwargs),
+            initargs=(inputs.hour_arrays, inputs.expanded, config, model_cls, model_kwargs),
         ) as pool,
     ):
         futures = {pool.submit(fit_items, [items[place] for place in places]): places for places in jobs.values()}

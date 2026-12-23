@@ -496,6 +496,26 @@ machine has, and AVX2 against the generic kernels moved a forecast by 1e-6), so 
 on a GPU its compute capability (`cuda_capability`, such as `9.0`). The device's model (`device_name`, the GPU's or the CPU's) is
 recorded, and a resume on another only warns: bits are not known to hold across GPU models.
 
+#### Before a run on a GPU
+
+A module's weights, buffers and plain attributes that share memory still share it on the GPU, where torch's own `Module.to` gives
+each a copy: weights tied through `.data` train as one there too, and a list of buffers holds the ones that `forward` updates.
+A plain tensor of its own (`self.grid = torch.ones(3)`) stays on the CPU, and torch raises where it meets one on the GPU:
+register it with `register_buffer`.
+
+On Linux the pool forks its workers, and two things done earlier in the same process make a forked worker useless:
+
+- `torch.cuda.is_available()`, or an XGBoost fit on a GPU: a worker can't use the GPU any more. `torch.cuda.device_count()`
+  asks without this, and `device="auto"` needs no check of yours.
+- a backward pass of torch on a machine with a GPU, on the CPU too: a worker can't train a network any more.
+
+Before each pool of a model that needs it (the networks of this page, and the in-context models and `XGBoostModel` on a GPU), a
+forked child tries both, in about 0.1 s. If it fails, that pool spawns its workers, as every pool does on Windows: the run goes
+through and warns once per process, its start takes a few seconds more, and the manifest says why (`pool_start`). A script then
+needs its `if __name__ == "__main__":`, and a module class must be in a file that the workers can import, not in `__main__` or a
+notebook cell. The workers get this process's torch settings (the default dtype, deterministic algorithms, cuDNN and attention
+kernels), but no other setting or class that the session changed after importing it.
+
 <Aside type="caution">
 The library doesn't switch on torch's deterministic algorithms. A module of your own whose backward on CUDA uses atomic adds
 (`scatter_add`, `index_add`, an embedding's backward, `index_put` with accumulation) gives other numbers from run to run on a GPU.

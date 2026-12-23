@@ -42,8 +42,8 @@ from ._calendar import FitUnit, listed_days, refit_anchor
 from ._engine import run_arguments
 from ._parent_watch import end_with_parent
 from ._worker import (
-    pool_context,
-    pool_start_note,
+    pool_native_threads,
+    pool_start,
     SKIP_FIT_ERROR,
     SKIP_MISSING_TEST_PREDICTORS,
     SKIP_MISSING_TEST_ROW,
@@ -661,15 +661,18 @@ def _execute(pooled: PooledModel, states: List[Tuple[str, BaseModel, _RunState]]
         n_processes = max(1, min(n_processes, len(jobs)))
         if sys.platform == "win32":
             n_processes = min(n_processes, _WINDOWS_MAX_WORKERS)
-        mp_context = pool_context()
+        mp_context, pool_note = pool_start(first._workers_need())
         for _, _, state in states:
-            state.pool_note = pool_start_note(mp_context)
-        with ProcessPoolExecutor(
-            max_workers=n_processes,
-            mp_context=mp_context,
-            initializer=_pooled_init,
-            initargs=(zone_inputs, settings, type(first), first._model_kwargs),
-        ) as pool:
+            state.pool_note = pool_note
+        with (
+            pool_native_threads(mp_context.get_start_method() == "spawn"),
+            ProcessPoolExecutor(
+                max_workers=n_processes,
+                mp_context=mp_context,
+                initializer=_pooled_init,
+                initargs=(zone_inputs, settings, type(first), first._model_kwargs),
+            ) as pool,
+        ):
             try:
                 futures = {pool.submit(run_pooled_job, job): key for key, job in jobs.items()}
                 with run_progress() as progress:

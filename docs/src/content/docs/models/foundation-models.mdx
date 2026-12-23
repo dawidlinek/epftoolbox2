@@ -326,7 +326,9 @@ If CUDA is initialised in the pipeline's process anyway (GPU work of your own, o
 worker pool spawns its workers from then on, as on Windows: their start costs a few seconds more, a class or setting changed in
 the session after import doesn't reach them, and a class defined in `__main__` or a notebook cell can't be found. The first such
 pool warns, once per process, and the manifest lists the start methods its file's records were made under (`pool_start`,
-kept over resumes: `["spawn: CUDA was initialised ...", "fork"]` for a file resumed by a forking run).
+kept over resumes: `["spawn: CUDA was initialised ...", "fork"]` for a file resumed by a forking run). Less than that is enough
+for the pools of a model that fits on a GPU or trains with torch: see
+[Before a run on a GPU](/models/neural-networks/#before-a-run-on-a-gpu).
 
 ## Reproducing the research
 

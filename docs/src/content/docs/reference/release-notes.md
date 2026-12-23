@@ -418,6 +418,19 @@ an issue day it didn't sample.
 
 ### Fixed
 
+- **A network whose tensors share memory trained as another model on a GPU.** Moving a module to the GPU gave each of its tensors
+  a copy: weights tied through `.data` or a view trained apart, and a buffer that `forward` reads through a list stayed as it was
+  built, up to 13 standardised units from the CPU's forecasts, without a word. The same happened on a CPU to a module built with
+  double-precision tensors (`torch.from_numpy(np.zeros(k))`), which a fit turns into single precision. They now move together.
+  `MLPDailyModel`, `MLPHourlyModel` and modules without shared tensors give the same numbers as before; delete the results of a
+  `TorchModel` with such a module and run it again, since a resume can't tell them.
+- **A run on a GPU works after `torch.cuda.is_available()` or a backward pass in the same process.** On Linux both left the pool's
+  forked workers unable to use the GPU, or to train at all, and every fit failed. Such a pool now spawns its workers, warns once
+  and records it in the manifest (`pool_start`). A spawned worker of a torch model, on Windows too, has the default dtype and the
+  other process-wide torch settings of the process that runs the pipeline, as a forked one has: on Windows, after
+  `torch.set_default_dtype(torch.float64)`, a `TorchModel` whose module has layers of torch's own gives other numbers than before,
+  so delete those results and run them again. See
+  [Before a run on a GPU](/models/neural-networks/#before-a-run-on-a-gpu).
 - **pandas 3.** Its time stamps count in microseconds by default, and three places read them as nanoseconds. `ForecastSource`
   returned every value at an instant in 1970, so a chained column was empty; `FuelSource` gave an age of 0 days for every value, so
   none was ever stale; `ShapeModel` with `native="distinct"` (the default) took every date as native, so it made forecasts from

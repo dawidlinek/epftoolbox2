@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 import contextlib
 import contextvars
 import datetime
@@ -29,6 +29,7 @@ from ._calendar import (
     rule_name,
     training_span,
 )
+from ._fork_check import AUTOGRAD, lost_in_a_fork
 from ._parent_watch import end_with_parent
 from ._row_target import (
     ZERO_WHEN,
@@ -83,44 +84,85 @@ def pools_spawn() -> bool:
     """Whether a worker pool started now spawns its workers rather than forking them: on Windows (`_POOLS_SPAWN`), and wherever
     this process has initialised CUDA (`cuda_initialised`), since a forked child of such a process can't use CUDA ("Cannot
     re-initialize CUDA in forked subprocess") and forking it is unsafe anyway. The library's own GPU work runs in a spawned
-    child (`_device_worker`) and never makes it so: this is the safety net for CUDA initialised here by anything else."""
+    child (`_device_worker`) and never makes it so: this is the safety net for CUDA initialised here by anything else. A pool
+    whose workers need what a fork lost spawns too (`pool_start`)."""
     return _POOLS_SPAWN or cuda_initialised()
 
 
-# What a manifest's provenance records (`pool_start`) of a run whose pool spawned because CUDA was initialised in this process.
+# What a manifest's provenance records (`pool_start`) of a run whose pool spawned where pools fork, by what this process had
+# done: CUDA initialised in it (every pool spawns), or what the pool's workers need and a forked one lost (`_fork_check`).
 POOL_SPAWN_FOR_CUDA = "spawn: CUDA was initialised in the process that ran the pipeline"
-_CUDA_WARNED = False
+POOL_SPAWN_FOR_DRIVER = "spawn: the CUDA driver was started in the process that ran the pipeline"
+POOL_SPAWN_FOR_AUTOGRAD = "spawn: a worker forked from the process that ran the pipeline couldn't train with torch"
+_SPAWN_CAUSES = {
+    POOL_SPAWN_FOR_CUDA: "CUDA is initialised in this process (GPU work ran in it, outside the library's GPU host process), so "
+    "its worker pools",
+    POOL_SPAWN_FOR_DRIVER: "The CUDA driver was started in this process (torch.cuda.is_available() does it; "
+    "torch.cuda.device_count() doesn't) and a forked worker couldn't use the GPU, so the pools of models on a GPU",
+    POOL_SPAWN_FOR_AUTOGRAD: "A worker forked from this process couldn't train with torch (after a backward pass here, on the "
+    "CPU too where there is a GPU), so the pools of torch models",
+}
+_SPAWNS_WARNED: Set[str] = set()
 
 
-def pool_context() -> Any:
-    """The multiprocessing context of a worker pool started now (`pools_spawn`): every pool of the library starts from it. The
-    first pool that spawns because of CUDA warns, once per process."""
-    global _CUDA_WARNED
-    if not _POOLS_SPAWN and cuda_initialised():
-        if not _CUDA_WARNED:
-            _CUDA_WARNED = True
-            warnings.warn(
-                "CUDA is initialised in this process (GPU work ran in it, outside the library's GPU host process), so its "
-                "worker pools now spawn their workers instead of forking them: a class or setting changed in this session after "
-                "import doesn't reach them, a class defined in __main__ or a notebook cell can't be found (BrokenProcessPool), "
-                "and each such run's manifest records pool_start",
-                UserWarning,
-                stacklevel=3,
-            )
-        return multiprocessing.get_context("spawn")
-    return multiprocessing.get_context("spawn" if _POOLS_SPAWN else "fork")
+def pool_start(needs: Iterable[str] = ()) -> Tuple[Any, str]:
+    """(the multiprocessing context of a worker pool started now, how it starts as a manifest lists it, `pool_start`): every
+    pool of the library starts from it. `needs` is what the pool's workers do that a fork may lose
+    (`BaseModel._workers_need`). Pools fork, or spawn on Windows; where they fork, one spawns after CUDA was initialised in this
+    process, or when a forked worker couldn't do what these need (`_fork_check.lost_in_a_fork`). The first pool that spawns for
+    each of these reasons warns, once per process. A main script without its `if __name__ == "__main__":` is refused
+    (`_device_worker.check_main_guard`): the workers would run it again."""
+    note = None
+    if not _POOLS_SPAWN:
+        if cuda_initialised():
+            note = POOL_SPAWN_FOR_CUDA
+        elif lost := lost_in_a_fork(needs):
+            note = POOL_SPAWN_FOR_AUTOGRAD if AUTOGRAD in lost else POOL_SPAWN_FOR_DRIVER
+    if note is None:
+        return multiprocessing.get_context(platform_start_method()), platform_start_method()
+    from ._device_worker import check_main_guard
+
+    check_main_guard("a model pipeline", f"since {note.partition(': ')[2]}, the pool's workers are")
+    if note not in _SPAWNS_WARNED:
+        _SPAWNS_WARNED.add(note)
+        warnings.warn(
+            f"{_SPAWN_CAUSES[note]} now spawn their workers instead of forking them: a class or setting changed in this session "
+            "after import doesn't reach them, a class defined in __main__ or a notebook cell can't be found "
+            "(BrokenProcessPool), and each such run's manifest records pool_start",
+            UserWarning,
+            stacklevel=3,
+        )
+    return multiprocessing.get_context("spawn"), note
+
+
+def torch_settings(context: Any) -> Dict[str, Any]:
+    """What a torch model's config adds for a pool from `context`: where it spawns its workers, this process's process-wide torch
+    settings (`torch_settings`: the default dtype and `foundation._torch_flags`), which a forked worker has and `_pool_init`
+    gives a spawned one. They change a fit's numbers."""
+    torch = sys.modules.get("torch")
+    if context.get_start_method() != "spawn" or torch is None:
+        return {}
+    from .foundation import _torch_flags
+
+    return {"torch_settings": (str(torch.get_default_dtype()).removeprefix("torch."), _torch_flags())}
+
+
+def take_torch_settings(config: Dict) -> None:
+    """Set the torch settings of the process that started this worker, where its config has them (`torch_settings`)."""
+    if "torch_settings" not in config:
+        return
+    import torch
+
+    from .foundation import _apply_torch_flags
+
+    dtype, flags = config["torch_settings"]
+    torch.set_default_dtype(getattr(torch, dtype))
+    _apply_torch_flags(flags)
 
 
 def platform_start_method() -> str:
     """How this platform's pools start their workers: "spawn" on Windows, else "fork"."""
     return "spawn" if _POOLS_SPAWN else "fork"
-
-
-def pool_start_note(context: Any) -> str:
-    """How a pool of this context starts, as a manifest lists it (`pool_start`): `POOL_SPAWN_FOR_CUDA` for one that spawns
-    where pools fork (CUDA in this process), else its start method."""
-    method = context.get_start_method()
-    return POOL_SPAWN_FOR_CUDA if method == "spawn" and not _POOLS_SPAWN else method
 
 
 # Reasons a task produces no forecast without being an error. They are counted per model and reported.
@@ -296,7 +338,7 @@ def _has_own_thread_pool(lib) -> bool:
 
 
 @contextlib.contextmanager
-def pool_native_threads():
+def pool_native_threads(spawned: bool = False):
     """Hold this process's OpenBLAS at NATIVE_THREADS_PER_TASK threads while worker pools start from it, and put back the
     counts it had when the outermost hold closes: nested and concurrent holds share one.
 
@@ -305,13 +347,18 @@ def pool_native_threads():
     worker of every pool. A worker that inherits the count needs no set (`_limit_native_threads`), so it starts none. Putting
     the count back starts this process's own pool again, once per hold: hold it around a whole run, not around each pool.
     Under spawn the thread variables are set too, for the workers to load their libraries at that count; under fork they
-    would reach only a library this process loads during the hold, which would then keep it. While held, BLAS calls of this
-    process, in any thread, run on NATIVE_THREADS_PER_TASK threads.
+    would reach only a library this process loads during the hold, which would then keep it. `spawned` says that this hold's
+    pool spawns where others fork (`pool_start`): the variables are then set from here to the end of the outermost hold. While
+    held, BLAS calls of this process, in any thread, run on NATIVE_THREADS_PER_TASK threads.
     """
     global _HOLDS
     with _HOLD_LOCK:
         if _HOLDS == 0:
             _hold_native_threads()
+        if (spawned or (_HOLDS == 0 and pools_spawn())) and not _HELD_ENV:
+            for name in NATIVE_THREAD_ENV_VARS:
+                _HELD_ENV[name] = os.environ.get(name)
+                os.environ[name] = str(NATIVE_THREADS_PER_TASK)
         _HOLDS += 1
     try:
         yield
@@ -329,10 +376,6 @@ def _hold_native_threads() -> None:
             if count != NATIVE_THREADS_PER_TASK:
                 lib.set_num_threads(NATIVE_THREADS_PER_TASK)
                 _HELD_COUNTS.append((lib, count))
-    if pools_spawn():
-        for name in NATIVE_THREAD_ENV_VARS:
-            _HELD_ENV[name] = os.environ.get(name)
-            os.environ[name] = str(NATIVE_THREADS_PER_TASK)
 
 
 def _release_native_threads() -> None:
@@ -383,6 +426,7 @@ def _pool_init(hour_arrays, expanded_preds, config, model_cls, model_kwargs):
     nothing imports torch. First of all, the worker is made to end with the process that started it (`end_with_parent`), as every
     pool's is."""
     end_with_parent()
+    take_torch_settings(config)
     torch_threads = config.get("torch_threads")
     if torch_threads:
         from ._torch.runtime import pin_torch_threads
