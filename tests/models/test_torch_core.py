@@ -1211,6 +1211,21 @@ def test_device_resolution_without_a_usable_gpu():
         runtime.resolve_device("cuda")
 
 
+def test_auto_says_when_there_is_a_gpu_it_cannot_use(monkeypatch):
+    """A GPU another job has filled fails the probe as one torch has no kernels for does: "auto" trained on the CPU silently."""
+    full = {"available": False, "there": True, "error": "OutOfMemoryError: CUDA out of memory"}
+    for answer, warned in ((full, True), ({"available": False, "there": False}, False), ({"available": False}, False)):
+        monkeypatch.setattr(runtime, "_ANSWERS", {})
+        monkeypatch.setattr(runtime, "_ask", lambda index, answer=answer: dict(answer))
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            assert [runtime.resolve_device("auto").type for _ in range(2)] == ["cpu", "cpu"]
+        assert ["CUDA out of memory" in str(w.message) for w in seen] == ([True] if warned else [])
+    monkeypatch.setattr(runtime, "_ANSWERS", {0: dict(full)})
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        runtime.resolve_device("cuda")
+
+
 def _fork_fit():
     """In a pool worker: a loop fit at the worker's own thread counts; its forecasts' sha256 and the bundled MKL's count."""
     rng = np.random.default_rng(0)

@@ -1379,7 +1379,7 @@ def run_fits(plan: IssuePlan, items: Sequence[FitItem]) -> List[Tuple[Dict[str, 
     inputs = plan.inputs
     model_cls, model_kwargs = model._worker_model()
     out: List[Optional[Tuple[Dict, Dict]]] = [None] * len(items)
-    mp_context, _ = pool_start(model._workers_need())
+    mp_context, _ = pool_start(model._workers_need(), (model_cls, model_kwargs))
     config = {**inputs.config, **(torch_settings(mp_context) if "torch_threads" in inputs.config else {})}
     with (
         pool_native_threads(mp_context.get_start_method() == "spawn"),

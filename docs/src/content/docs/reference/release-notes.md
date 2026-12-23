@@ -431,8 +431,12 @@ an issue day it didn't sample.
   `torch.set_default_dtype(torch.float64)`, a `TorchModel` whose module has layers of torch's own gives other numbers than before,
   so delete those results and run them again. See
   [Before a run on a GPU](/models/neural-networks/#before-a-run-on-a-gpu).
-- **A run whose spawned workers can't start stops, with the reason.** On Linux and macOS with Python 3.11 or 3.12 it waited forever,
-  for example with a class defined in a notebook after CUDA was used there. It now raises `BrokenProcessPool`.
+- **A run whose spawned workers can't start stops, with the reason.** With a class defined in a notebook, after CUDA was used there,
+  the workers couldn't import it, and on Linux and macOS with Python 3.11 or 3.12 the run waited forever. It now raises a
+  `TypeError` that names the class before a worker starts, on Windows too, and `BrokenProcessPool` when one dies as it starts.
+- **`device="auto"` warns when it can't use the GPU that is there**, for example one that another job has filled: the networks ran
+  on the CPU without a word. And every worker of a run has the device its parent found: a spawned worker, as on Windows, looked for
+  itself, and trained on the CPU among others on the GPU if its own check failed.
 - **pandas 3.** Its time stamps count in microseconds by default, and three places read them as nanoseconds. `ForecastSource`
   returned every value at an instant in 1970, so a chained column was empty; `FuelSource` gave an age of 0 days for every value, so
   none was ever stale; `ShapeModel` with `native="distinct"` (the default) took every date as native, so it made forecasts from

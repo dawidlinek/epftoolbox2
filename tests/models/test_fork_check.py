@@ -101,7 +101,7 @@ def test_a_pool_spawns_only_for_what_its_workers_need(machine):
         for needs in ((), (AUTOGRAD,)):
             context, note = _worker.pool_start(needs)
             assert (context.get_start_method(), note) == ("fork", "fork")
-    with pytest.warns(UserWarning, match=r"torch.cuda.is_available\(\) does it.*BrokenProcessPool"):
+    with pytest.warns(UserWarning, match=r"torch.cuda.is_available\(\) does it.*the run is refused"):
         context, note = _worker.pool_start((AUTOGRAD, CUDA))
     assert (context.get_start_method(), note) == ("spawn", _worker.POOL_SPAWN_FOR_DRIVER)
     with warnings.catch_warnings():
@@ -124,7 +124,9 @@ def test_gradients_switched_off_here_lose_nothing():
 def _settings():
     import torch
 
-    return str(torch.get_default_dtype()), torch.are_deterministic_algorithms_enabled()
+    from epftoolbox2.models._torch import runtime
+
+    return str(torch.get_default_dtype()), torch.are_deterministic_algorithms_enabled(), runtime._ANSWERS
 
 
 def _pool_of_a_model(config):
@@ -138,10 +140,15 @@ def _pool_of_a_stack(config):
 
 
 @pytest.mark.parametrize("pool", [_pool_of_a_model, _pool_of_a_stack])
-def test_a_spawned_worker_has_this_process_s_torch_settings(pool):
+def test_a_spawned_worker_has_this_process_s_torch_settings(pool, monkeypatch):
     """A module of torch's own layers builds its weights in the default dtype: up to 9 EUR/MWh between a forked and a spawned
-    worker, with nothing in the manifest."""
+    worker, with nothing in the manifest. And `device="auto"` is what this process found: a worker whose own probe failed, on a
+    GPU that had filled up since, trained on the CPU among others on the GPU."""
     torch = pytest.importorskip("torch")
+    from epftoolbox2.models._torch import runtime
+
+    answers = {0: {"available": True, "there": True, "value": 1.0, "name": "a GPU"}}
+    monkeypatch.setattr(runtime, "_ANSWERS", answers)
     context = multiprocessing.get_context("spawn")
     if _worker.platform_start_method() == "fork":
         assert _worker.torch_settings(multiprocessing.get_context("fork")) == {}  # it has them
@@ -151,14 +158,14 @@ def test_a_spawned_worker_has_this_process_s_torch_settings(pool):
     try:
         initializer, initargs = pool({"torch_threads": 1, **_worker.torch_settings(context)})
         with ProcessPoolExecutor(1, mp_context=context, initializer=initializer, initargs=initargs) as workers:
-            assert workers.submit(_settings).result(timeout=120) == ("torch.float64", True)
+            assert workers.submit(_settings).result(timeout=120) == ("torch.float64", True, answers)
     finally:
         torch.set_default_dtype(dtype)
         torch.use_deterministic_algorithms(deterministic)
 
 
 NOTEBOOK = """
-import sys, time
+import sys
 from concurrent.futures import ProcessPoolExecutor
 from epftoolbox2.models import _worker
 
@@ -166,10 +173,9 @@ class Mine:
     pass
 
 _worker.cuda_initialised = lambda: True
-context, note = _worker.pool_start()
-start = time.perf_counter()
 try:
-    with ProcessPoolExecutor(2, mp_context=context, initializer=print, initargs=(Mine, bytes(int(sys.argv[1])))) as pool:
+    context, note = _worker.pool_start((), Mine if sys.argv[1] == "named" else None)
+    with ProcessPoolExecutor(2, mp_context=context, initializer=print, initargs=(Mine, bytes(10_000_000))) as pool:
         print("WORKED", pool.submit(abs, -1).result())
 except Exception as error:
     print(type(error).__name__, error)
@@ -178,13 +184,35 @@ except Exception as error:
 
 @pytest.mark.skipif(_worker.platform_start_method() == "spawn", reason="this platform's own spawn")
 def test_a_spawned_worker_that_cannot_start_stops_the_run():
-    """Python 3.11 and 3.12 waited forever: the pipe to the dead worker was full (64 KB), and its reading end open here."""
-    for size, reason in ((10, "terminated abruptly"), (10_000_000, "move it into a .py file")):
-        done = subprocess.run(
-            [sys.executable, "-W", "ignore", "-c", NOTEBOOK, str(size)], capture_output=True, text=True, timeout=60
-        )
-        assert done.stdout.startswith("BrokenProcessPool") and reason in done.stdout, (size, done.stdout, done.stderr)
-        assert "AttributeError" in done.stderr and "'Mine'" in done.stderr
+    """Python 3.11 and 3.12 waited forever: the pipe to the dead worker was full (64 KB), and its reading end open here. A class
+    known to be out of the workers' reach is named before one starts."""
+
+    def session(how):
+        command = [sys.executable, "-W", "ignore", "-c", NOTEBOOK, how]
+        return subprocess.run(command, capture_output=True, text=True, timeout=60)
+
+    named, died = session("named"), session("sent only")
+    assert named.stdout.startswith("TypeError __main__:Mine: "), named
+    assert "CUDA was initialised" in named.stdout and "a .py file" in named.stdout and not named.stderr
+    assert died.stdout.startswith("BrokenProcessPool a spawned worker process ended while it was starting"), died
+    assert "AttributeError" in died.stderr and "'Mine'" in died.stderr
+
+
+def test_what_a_spawned_worker_can_import(monkeypatch):
+    def local():
+        pass
+
+    check = _worker.check_importable
+    check([(OLSModel, {"predictors": ["load"], "loss": json.dumps})], "why")
+    check(local, "why")  # can't be pickled either: the pool's start says so
+    key = "<unsaved>__main__:Mine@session-0a1b"  # a network of a notebook or a main script (`torch_model._class_key`)
+    with pytest.raises(TypeError, match=r"^__main__:Mine: .* they are spawned \(why\)"):
+        check([(OLSModel, {}), (OLSModel, {"module": key})], "why")
+    main = types.ModuleType("__main__")
+    main.__file__ = "/nowhere/<stdin>"
+    monkeypatch.setitem(sys.modules, "__main__", main)
+    with pytest.raises(RuntimeError, match="isn't a file"):
+        check(OLSModel, "why")
 
 
 def _total(numbers):

@@ -488,7 +488,8 @@ It can't see state outside the module, such as a global variable that `forward` 
 ### Device
 
 `device="auto"` uses the GPU when a 1×1 matrix product runs on it, and the CPU otherwise: a GPU torch has no kernels for fails
-that product ("no kernel image is available") and the fit runs on the CPU. The check runs in a short-lived subprocess, so the
+that product ("no kernel image is available") and the fit runs on the CPU. So does one that another job has filled, and a
+warning says so once per process: pass `device="cuda"` to stop instead. The check runs in a short-lived subprocess, so the
 process that starts the worker pool never initialises CUDA and its forked workers can still use the GPU. torch's version, the
 device type, dtype, `tf32`, the thread count, the stack and its size are recorded in the manifest and compared on resume, and on
 a CPU the kernels torch runs (`torch.backends.cpu.get_cpu_capability()`, such as `AVX512` or `AVX2`: torch picks the best the
@@ -513,7 +514,7 @@ Before each pool of a model that needs it (the networks of this page, and the in
 forked child tries both, in about 0.1 s. If it fails, that pool spawns its workers, as every pool does on Windows: the run goes
 through and warns once per process, its start takes a few seconds more, and the manifest says why (`pool_start`). A script then
 needs its `if __name__ == "__main__":`, and a module class must be in a file that the workers can import, not in `__main__` or a
-notebook cell: such a run stops with `BrokenProcessPool` as its first worker starts. The workers get this process's torch settings (the default dtype, deterministic algorithms, cuDNN and attention
+notebook cell: such a run is refused with a `TypeError` that names the class. The workers get this process's torch settings (the default dtype, deterministic algorithms, cuDNN and attention
 kernels), but no other setting or class that the session changed after importing it.
 
 <Aside type="caution">

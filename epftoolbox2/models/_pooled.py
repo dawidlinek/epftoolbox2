@@ -661,7 +661,7 @@ def _execute(pooled: PooledModel, states: List[Tuple[str, BaseModel, _RunState]]
         n_processes = max(1, min(n_processes, len(jobs)))
         if sys.platform == "win32":
             n_processes = min(n_processes, _WINDOWS_MAX_WORKERS)
-        mp_context, pool_note = pool_start(first._workers_need())
+        mp_context, pool_note = pool_start(first._workers_need(), (type(first), first._model_kwargs))
         for _, _, state in states:
             state.pool_note = pool_note
         with (

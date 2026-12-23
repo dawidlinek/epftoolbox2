@@ -2018,7 +2018,7 @@ class BaseModel(ABC):
             n_processes = min(n_processes, _WINDOWS_MAX_WORKERS)
         model_cls, model_kwargs = self._worker_model()
 
-        mp_context, state.pool_note = pool_start(self._workers_need())
+        mp_context, state.pool_note = pool_start(self._workers_need(), (model_cls, model_kwargs))
         if "torch_threads" in config:
             config.update(torch_settings(mp_context))
         with (
