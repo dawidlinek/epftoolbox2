@@ -1085,12 +1085,14 @@ manifest. A subclass with a fit or a prediction of its own raises:
 from epftoolbox2.models import SavedFit, load_fit, saved_fits
 
 def saved_fits(directory, model: Optional[str] = None) -> pd.DataFrame: ...  # path, anchor, horizon, period, window, list_hash
-def load_fit(path, module: Optional[type] = None) -> SavedFit: ...  # module: the class, for one without an import path
+def load_fit(path, module: Optional[type] = None, check: bool = True) -> SavedFit: ...
+# module: the class, for one without an import path; check=False: don't compare the rebuilt networks with the trained ones
 
 class SavedFit:                             # one fit: its seeds, training rows and transforms
     model: str; output: str; period: Optional[int]; horizon: int; anchor: datetime.date; refit: Optional[str]
     refit_from: Optional[str]; newest_target: str; window: Union[int, str]; member: int; list_hash: Optional[str]
     predictors: List[str]; inputs: Optional[Dict]; train_dates: pd.DatetimeIndex; train_x: np.ndarray; train_y: np.ndarray
+    freq: str; periods: int; timezone: Optional[str]
     target_mask: Optional[np.ndarray]; scaler: ScalerSpec; normalise_by: Optional[str]; zero_when: Optional[str]; bounds: Optional[Tuple]
     module: str; module_params: Dict; module_hash: str; best_epoch: List[int]; epochs: List[int]; training: Dict; runtime: Dict
     members: List[torch.nn.Module]          # one per seed, weights restored, in eval mode

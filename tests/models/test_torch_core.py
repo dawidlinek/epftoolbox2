@@ -388,6 +388,138 @@ def test_a_buffer_that_moves_in_training_is_the_members_own_in_a_stack(persisten
     np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=0, atol=1e-10)
 
 
+class Moments(torch.nn.Module):
+    """Two running statistics registered with one tensor, each moved in place or assigned (then they part)."""
+
+    def __init__(self, n_inputs, n_outputs, assigned=True):
+        super().__init__()
+        zeros = torch.zeros(n_inputs)
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.assigned = assigned
+        self.register_buffer("mean", zeros)
+        self.register_buffer("square", zeros)
+
+    def forward(self, x):
+        if self.training and self.assigned:
+            self.mean = 0.9 * self.mean + 0.1 * x.detach().mean(-2)
+            self.square = 0.9 * self.square + 0.1 * (x.detach() ** 2).mean(-2)
+        elif self.training:
+            self.mean.mul_(0.9).add_(0.1 * x.detach().mean(-2))
+        return self.layer((x - self.mean) / torch.sqrt((self.square - self.mean**2).clamp_min(0) + 1.0))
+
+
+class Counted(torch.nn.Module):
+    """A buffer registered as an integer that training assigns a float."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.register_buffer("n", torch.tensor(0))
+
+    def forward(self, x):
+        if self.training:
+            self.n = self.n + 0.01
+        return self.layer(x) + self.n
+
+
+class Averaged(torch.nn.Module):
+    """A running mean in a parameter without a gradient."""
+
+    def __init__(self, n_inputs, n_outputs):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.mean = torch.nn.Parameter(torch.zeros(n_inputs), requires_grad=False)
+
+    def forward(self, x):
+        if self.training:
+            with torch.no_grad():
+                self.mean.add_(0.1 * (x.detach().mean(-2) - self.mean))
+        return self.layer(x - self.mean)
+
+
+class CentredDropout(nets.Dropout):
+    """The library's dropout with a buffer of its own."""
+
+    def __init__(self, k):
+        super().__init__(0.1)
+        self.register_buffer("mean", torch.zeros(k), persistent=False)
+
+    def forward(self, x):
+        if self.training:
+            self.mean.add_(0.1 * (x.detach().mean(-2) - self.mean))
+        return super().forward(x - self.mean)
+
+
+class Lazy(torch.nn.Module):
+    """A buffer that the first training batch makes."""
+
+    def __init__(self, n_inputs, n_outputs, persistent=False):
+        super().__init__()
+        self.layer = nets.Linear(n_inputs, n_outputs)
+        self.register_buffer("mean", None, persistent=persistent)
+
+    def forward(self, x):
+        if self.training:
+            mean = x.detach().mean(-2)
+            self.mean = mean if self.mean is None else self.mean + 0.1 * (mean - self.mean)
+        return self.layer(x if self.mean is None else x - self.mean)
+
+
+ODD_MODULES = {
+    "one tensor in place": lambda: Moments(K, P, assigned=False),
+    "integer assigned a float": lambda: Counted(K, P),
+    "parameter without a gradient": lambda: Averaged(K, P),
+    "dropout with a buffer": lambda: torch.nn.Sequential(CentredDropout(K), nets.Linear(K, P)),
+}
+
+
+@pytest.mark.parametrize("early_stopping", [0.2, 0.0])
+@pytest.mark.parametrize("which", ODD_MODULES)
+def test_whatever_training_moves_ends_in_a_stack_as_in_the_loop(which, early_stopping):
+    """In float32, the library's own: a move to another dtype would part two buffers of one tensor."""
+    _, _, issue = data()
+    how = dict(factory=ODD_MODULES[which], lrs=[3e-2, 1e-2, 3e-3, 1e-3], patience=2, early_stopping=early_stopping)
+    how["max_epochs"] = 40 if early_stopping else 3
+    loop = fit([1, 2, 3, 4], spans(4), stack="loop", **how)
+    stacked = fit([1, 2, 3, 4], spans(4), pad_to=8, **how)
+    assert loop.best_epoch.tolist() == stacked.best_epoch.tolist()
+    assert not early_stopping or len(set(loop.best_epoch.tolist())) > 1
+    np.testing.assert_allclose(stacked.predict(issue), loop.predict(issue), rtol=0, atol=2e-5)
+
+
+@pytest.mark.parametrize(
+    "factory, match",
+    [(lambda: Moments(K, P), "registered with one tensor"), (lambda: Lazy(K, P), "registered as None")],
+    ids=["parted", "made"],
+)
+def test_a_stack_refuses_buffers_it_cant_hold_per_member_and_the_loop_trains_them(factory, match):
+    """Not a ValueError, which a run takes for a fit that failed."""
+    with pytest.raises(RuntimeError, match=match):
+        fit([1, 2], spans(2), factory=factory, pad_to=2)
+    assert np.isfinite(fit([1, 2], spans(2), factory=factory, stack="loop").predict(data()[2])).all()
+
+
+@pytest.mark.parametrize("stack", ["vmap", "loop"])
+def test_asking_for_outputs_leaves_the_networks_as_they_are(stack):
+    """`outputs_on`, also of a module that moves a buffer whenever it is called."""
+
+    class Calls(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer = nets.Linear(K, P)
+            self.register_buffer("calls", torch.zeros(()))
+
+        def forward(self, x):
+            self.calls.add_(1.0)
+            return self.layer(x) + self.calls
+
+    _, _, issue = data()
+    result = fit([1, 2], spans(2), factory=Calls, stack=stack, pad_to=2)
+    outputs = result.outputs_on(issue)
+    assert np.array_equal(outputs, result.outputs_on(issue))
+    assert np.array_equal(outputs, result.predict(issue))
+
+
 def test_without_early_stopping_every_member_trains_max_epochs_and_keeps_its_last_weights():
     for stack in ("vmap", "loop"):
         result = fit([1, 2], spans(2), stack=stack, early_stopping=0.0, max_epochs=4, pad_to=2)

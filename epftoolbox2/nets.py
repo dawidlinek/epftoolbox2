@@ -169,6 +169,10 @@ class Activation(nn.Module):
         return self.name
 
 
+# The buffers `Dropout` itself registers: a subclass may have others, which are its own.
+DROPOUT_BUFFERS = ("rate", "seed", "step")
+
+
 class Dropout(nn.Module):
     """Dropout whose mask is a hash of (member key, training step, layer, element), not a draw from a generator.
 

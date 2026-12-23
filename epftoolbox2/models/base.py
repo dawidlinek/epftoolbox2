@@ -1139,16 +1139,17 @@ class BaseModel(ABC):
                 f"{type(self).__name__} has none (TorchModel, MLPHourlyModel and MLPDailyModel have)"
             )
 
-    def _warn_about_weights(self, weights_dir: Optional[str], stored: int) -> None:
-        """Warn where the files of `save_weights=True` won't be those of the results beside them, `stored` forecasts on
-        file as the run starts: none, though the directory holds fits (an earlier run's, whose results were removed); or
-        some, though it holds none (a run that saved no weights: what is stored isn't fitted again)."""
+    def _warn_about_weights(self, weights_dir: Optional[str], stored: int, any_results: bool) -> None:
+        """Warn where the files of `save_weights=True` won't be those of the results beside them, `stored` of this run's
+        forecasts on file as it starts (`any_results`: any forecast at all, of other days too): no results, though the
+        directory holds fits (an earlier run's, whose results were removed); or some of this run's, though it holds none
+        (a run that saved no weights: what is stored isn't fitted again)."""
         if weights_dir is None:
             return
         from .saved_fits import saved_fits
 
         held = len(saved_fits(weights_dir))
-        if held and not stored:
+        if held and not any_results:
             warnings.warn(
                 f"{self.name}: {weights_dir} holds {held} fits of an earlier run, and {self.name} has no results here. "
                 "This run writes over those of its own units and leaves the others, so the folder may mix two "
@@ -1488,7 +1489,9 @@ class BaseModel(ABC):
             pending = store.get_missing(all_tasks) if store else all_tasks
             if store:
                 warn_about_versions(manifest, store.path, self.name, adds=bool(pending))
-            self._warn_about_weights(weights_dir, len(all_tasks) - len(pending))
+            self._warn_about_weights(
+                weights_dir, len(all_tasks) - len(pending), store is not None and store.has_results()
+            )
             unpublished = self._unpublished(data, rules, freq, expanded, plan, test_days, run_days, pending)
 
             state = _RunState(
@@ -2111,6 +2114,9 @@ class BaseModel(ABC):
                 "first_ordinal": self._first_ordinal,
                 "freq": self._freq,
                 "periods": self._periods_per_day,
+                "timezone": zone_name(state.data.index.tz),
+                # Issue days with a stored forecast, by horizon: a fit made again for such a block must be the same one.
+                "stored_days": {} if state.store is None else state.store.issue_days(),
             }
         if self._fits_nothing:
             config["fits"] = False  # each task reads its issue row alone (`_worker._row_value`)

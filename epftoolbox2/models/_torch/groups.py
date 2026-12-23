@@ -725,6 +725,21 @@ class _StackedResult:
         thread only (`_Ticket.call`)."""
         return self.solo.states() if self.solo is not None else [fit.state(slot) for fit, slot in self.slots]
 
+    def outputs_on(self, rows: np.ndarray) -> np.ndarray:
+        """Each member's outputs for the same `rows`, leaving the networks as they are (`TrainResult.outputs_on`). In the
+        session's thread only."""
+        if self.solo is not None:
+            return self.solo.outputs_on(rows)
+        import torch
+
+        stacks: Dict[int, np.ndarray] = {}
+        for fit, _ in self.slots:
+            if id(fit) not in stacks:
+                values = torch.as_tensor(np.asarray(rows, dtype=np.float64), dtype=self.dtype, device=self.device)
+                with fit.buffers_kept():
+                    stacks[id(fit)] = fit.run_slots(values.expand(fit.slots, *values.shape))
+        return np.stack([stacks[id(fit)][slot] for fit, slot in self.slots])
+
     def predict(self, rows: np.ndarray) -> np.ndarray:
         ticket = stack_session()
         return self.session.ask(_Request(_PREDICT, () if ticket is None else ticket.order, (self, rows)))

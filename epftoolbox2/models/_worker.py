@@ -173,8 +173,8 @@ class FitSave(NamedTuple):
     """What a fit of a run with `save_weights=True` needs to write its file (`models.saved_fits`) beside its weights.
 
     `run` is the run's part (`config["weights"]`, `BaseModel._worker_inputs`): the directory, the model's name and
-    `newest_target` (a worker's model is rebuilt without them), the date of day id 0, the data's frequency and the
-    periods of a day. The rest is the fit's own: the list's names; its training rows' inputs and targets as it got them,
+    `newest_target` (a worker's model is rebuilt without them), the date of day id 0, the data's frequency, time zone and
+    periods of a day, and the issue days whose forecasts were stored before the run (`stored_days`). The rest is the fit's own: the list's names; its training rows' inputs and targets as it got them,
     before any scaling (a day unit's targets (rows, P), NaN in a slot it didn't train on; a period unit's (rows,), each
     the learner's target of a per-row target); the binary-column mask and the scaler spec; its refit rule, resolved
     (None without `refit`); whether the model has a list of training windows; a day unit's target transform, the slots

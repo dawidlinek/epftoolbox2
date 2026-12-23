@@ -1045,7 +1045,9 @@ an issue day it didn't sample.
   `<save_dir>/<name>.weights/<anchor>_h<horizon>[_p<period>]...pt`: every seed's weights, the fit's training rows
   (dates, raw inputs and targets), its scaler and target transform. `epftoolbox2.models.load_fit(path)` rebuilds the
   seeds, and `SavedFit.predict(x)` forecasts as the run did: to the bit from the rows the run predicted in one call for
-  a fit trained in a loop (the default on a CPU), up to float32 rounding for one trained in a vmap stack.
+  a fit trained in a loop (the default on a CPU), up to float32 rounding for one trained in a vmap stack. `load_fit`
+  raises when a rebuilt network doesn't give the trained one's outputs (its module or a scaler changed since), and a run
+  stops rather than write another fit over the file of forecasts stored already.
   `saved_fits(save_dir, model)` lists a model's files. Nothing a run stores changes, manifests included. In a `Workflow`
   the key is `model_pipeline.save_weights: true`. See
   [Trained weights](/epftoolbox2/models/neural-networks/#trained-weights).
