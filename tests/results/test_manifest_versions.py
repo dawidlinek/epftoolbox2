@@ -10,6 +10,7 @@ that adds no forecast changes none of it, so `package_version` and `git_sha` are
 
 import datetime
 import json
+import time
 import warnings
 from pathlib import Path
 
@@ -209,14 +210,19 @@ def test_a_pooled_model_s_zones_are_judged_as_a_plain_model_is(frame, tmp_path, 
 
 
 class DiesHalfway(OLSModel):
-    """A model whose run is stopped by an error from its second issue day on."""
+    """A model whose run is stopped by an error from its second issue day on, once `results` has more than `kept` lines: the
+    parent takes finished days in any order, so an error raised at once could reach it before the first day's records do."""
 
     _engine_ok = False
     days = None
+    results, kept = None, 0
 
     def _fit_predict(self, *args, **kwargs):
         type(self).days += 1
         if type(self).days > 24:
+            deadline = time.monotonic() + 60
+            while len(self.results.read_text().splitlines()) <= self.kept and time.monotonic() < deadline:
+                time.sleep(0.02)
             raise RuntimeError("killed")
         return super()._fit_predict(*args, **kwargs)
 
@@ -228,7 +234,7 @@ def test_a_run_that_dies_leaves_its_release_on_file(frame, tmp_path, monkeypatch
     run(frame, tmp_path, A, kind=DiesHalfway, monkeypatch=monkeypatch)
     cut_short(tmp_path)
     kept = len((tmp_path / "m.jsonl").read_text().splitlines())
-    DiesHalfway.days = 0
+    DiesHalfway.days, DiesHalfway.results, DiesHalfway.kept = 0, tmp_path / "m.jsonl", kept
     with pytest.warns(UserWarning, match="the forecasts it adds"), pytest.raises(RuntimeError, match="killed"):
         run(frame, tmp_path, B, kind=DiesHalfway, monkeypatch=monkeypatch)
     assert len((tmp_path / "m.jsonl").read_text().splitlines()) > kept

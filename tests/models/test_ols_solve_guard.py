@@ -95,15 +95,16 @@ def far_along_weakest(x, metric, k):
 
 def test_the_refinement_removes_the_factorisations_error_at_a_row_20_sds_out():
     """Where the first solution's error is the factorisation's (columns of three factors and 3 % noise each, a row 20 training
-    sds out along the fit's weakest direction): 3.7e-9 from the model path before the step, 6e-12 after, kept by the guard."""
+    sds out along the fit's weakest direction): 3.7e-9 from the model path before the step, 6e-12 after, kept by the guard. How
+    large the first error is depends on the BLAS and the processor (7e-10 on one runner), so only the gain is asserted."""
     x, y = ill_conditioned(seed=31, n=120, p=80, spread=3e-2)
     mask = np.ones(x.shape[1], dtype=bool)
     stats, params, fitted = engine_fit(x, y, mask)
     far = far_along_weakest(x, _stats.issue_metric(stats, fitted), 20.0)
     z = params.transform(far)
     (off,) = model_path(x, y, mask, far)
-    assert abs(unrefined(stats, params, far) - off) > 3e-9
-    assert abs(params.inverse(float(fitted.predict(z)[0])) - off) <= 2e-11
+    refined = abs(params.inverse(float(fitted.predict(z)[0])) - off)
+    assert refined <= 2e-11 and abs(unrefined(stats, params, far) - off) > 10 * refined
     assert _stats.solve_error_ok(fitted, stats, z)
     out, counts, _ = engine_on_arrays(OLSModel([], 120), x, y, mask, far)
     assert not counts.fallbacks and abs(out[0][0] - off) <= 2e-11

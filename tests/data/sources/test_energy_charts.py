@@ -564,6 +564,10 @@ def test_a_dry_run_s_refresh_reads_the_answers_cache_and_writes_nothing(tmp_path
 
     source = Recording("de", type=["price"], cache_dir=str(tmp_path / "other"), prefix="")
     source.session, source._now = api, lambda: pd.Timestamp("2026-11-08 09:00", tz="UTC")
+    clock = (
+        Clock()
+    )  # as `make` gives: the buckets hold its seconds, and the machine's may be fewer (it booted just now)
+    source._clock, source._sleep = clock, clock.sleep
     pipeline = DataPipeline(
         sources=[source], transformers=[TimezoneTransformer("Europe/Berlin")], timezone="Europe/Berlin"
     )
