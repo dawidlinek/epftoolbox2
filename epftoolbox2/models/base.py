@@ -2784,6 +2784,7 @@ class BaseModel(ABC):
             stacklevel=5,
             shared=shared,
         )
+        self._check_series(data, target, freq)
         run = _Checked.run_of(
             self,
             data,
@@ -2809,6 +2810,9 @@ class BaseModel(ABC):
             getattr(self, "_chained_record", None),
             getattr(self, "_chained_searches", None),
         )
+
+    def _check_series(self, data: pd.DataFrame, target: str, freq: str) -> None:
+        """Nothing here: `FoundationModel` refuses a run that couldn't read its series, before any model of a pipeline runs."""
 
     def _check_settings(self) -> Tuple[Any, ...]:
         """What of the model its inputs' check reads, or could, frozen for comparing by value (`_Checked.run_of`): its class,

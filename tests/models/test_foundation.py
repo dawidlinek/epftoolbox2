@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from epftoolbox2.information_set import Availability, InformationSet
+from epftoolbox2.information_set import Availability, InformationSet, InformationSetError
 from epftoolbox2.models import ChronosModel, FoundationModel, T0Model
 from epftoolbox2.models._cards import ModelCard
 from epftoolbox2.models._fm import Backend, FineTuneOutcome
@@ -692,6 +692,26 @@ def an_ols_run(frame, save_dir=None):
         .add_model(OLSModel(["load_forecast"], 28, name="OLS"))
         .run(frame, "2023-06-12", "2023-06-12", horizon=1, save_dir=save_dir)
     )
+
+
+@pytest.mark.parametrize("availability", ["none", "warn", "raise"])
+def test_a_series_no_call_could_read_is_refused_before_any_model_runs(hourly, tmp_path, availability):
+    """At "none" the refusal came from the model's first call, after the models before it had trained."""
+    from epftoolbox2.models import OLSModel
+
+    def refused(info, message, error=ValueError, **params):
+        built = pipeline(OLSModel(["load_forecast"], 28, name="ols"), information_set=info, availability=availability)
+        with pytest.raises(error, match=message):
+            built.add_model(make("FM", **params)).run(hourly, "2023-06-12", "2023-06-13", horizon=1, save_dir=tmp_path)
+        assert not list(tmp_path.glob("ols*"))
+
+    named = "^FM: " if availability == "none" else ""
+    refused(INFO, named + r"the frame has no column \['no_such'\]", known_ahead=["no_such"])
+    rules = {"load_forecast": Availability.published("10:00", 2), "price": Availability.published("13:00", 1)}
+    no_rule = InformationSet(rules=rules, use_defaults=False)
+    refused(no_rule, named + "'load_actual' has no availability rule", InformationSetError, past=["load_actual"])
+    if availability == "none":
+        refused(None, "^FM: a sequence model's series are cut where", InformationSetError)
 
 
 def resumed_ols_run(frame, save_dir):
