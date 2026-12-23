@@ -372,12 +372,15 @@ def _plain(value: Any, where: str) -> Any:
 
 
 class _Fitted:
-    """A fit's members (`trainer.TrainResult`), the device they live on, and for a period unit the Invariant of its target."""
+    """A fit's members (`trainer.TrainResult`), the device they live on, and for a period unit the Invariant of its target.
+    `unsaved`: what its file holds, until its first prediction writes it (`saved_fits.FitFile`; None without
+    `save_weights`)."""
 
     def __init__(self, result: Any, device: Any, target: Optional[MultiTargetAsinh] = None):
         self.result = result
         self.device = device
         self.target = target
+        self.unsaved: Any = None
 
 
 class TorchModel(BaseModel):
@@ -881,10 +884,16 @@ class TorchModel(BaseModel):
     def _members_out(self, fitted: _Fitted, rows: np.ndarray) -> np.ndarray:
         """(members, rows, outputs): each member's forecasts of `rows`, in the scope of the fit (a loop's numbers move with
         the thread count). A torch stack's members (`_torch.groups`) are predicted by their group, in that scope."""
+        rows = np.asarray(rows, dtype=np.float64)
         if getattr(fitted.result, "stacked", False):
-            return fitted.result.predict(np.asarray(rows, dtype=np.float64))
-        with _torch_scope_of(self, fitted.device):
-            return fitted.result.predict(np.asarray(rows, dtype=np.float64))
+            out = fitted.result.predict(rows)
+        else:
+            with _torch_scope_of(self, fitted.device):
+                out = fitted.result.predict(rows)
+        if fitted.unsaved is not None:
+            file, fitted.unsaved = fitted.unsaved, None
+            _saving(file.run, functools.partial(file.write, rows, out))
+        return out
 
     def _fit_days(self, x: np.ndarray, y: np.ndarray, y_mask: np.ndarray) -> _Fitted:
         fitted = self._fit_rows(x, y, y_mask)
@@ -892,25 +901,16 @@ class TorchModel(BaseModel):
         return fitted
 
     def _save_fit(self, fitted: _Fitted, target: Optional[MultiTargetAsinh]) -> None:
-        """Write the fit's file when the run saves weights (`_worker.FitContext.save`), before any of its forecasts is
-        made: a stored forecast of such a run has its fit on disk. A fit that raised (a diverged seed) never gets
-        here."""
+        """Take what the fit's file holds when the run saves weights (`_worker.FitContext.save`): the networks as training
+        left them, before their first forecast. That one's rows and outputs go into the file too, which is written then
+        (`_members_out`), before the forecast is stored: a stored forecast of such a run has its fit on disk. A fit that
+        raised (a diverged seed) never gets here."""
         context = current_fit()
-        save = None if context is None else context.save
-        if save is None:
+        if context is None or context.save is None:
             return
-        from ._torch.groups import stack_session
-        from .saved_fits import write_fit
+        from .saved_fits import FitFile
 
-        session = stack_session()
-        try:
-            if session is None:
-                write_fit(self, fitted, target, context)
-            else:  # a stack's worker runs torch in one thread alone
-                session.call(functools.partial(write_fit, self, fitted, target, context))
-        except Exception as exc:
-            # Never a ValueError, which the worker would take for a fit that failed and skip the unit's forecasts.
-            raise RuntimeError(f"{save.run['model']}: can't write a fit's weights to {save.run['dir']}: {exc}") from exc
+        fitted.unsaved = _saving(context.save.run, functools.partial(FitFile, self, fitted, target, context))
 
     def _predict_days(self, fitted: _Fitted, rows: np.ndarray) -> np.ndarray:
         """Each member's forecasts, (members, rows, P): the worker maps each back with its period's Invariant and averages
@@ -935,6 +935,18 @@ class TorchModel(BaseModel):
 
     def _fit_predict(self, train_x: np.ndarray, train_y: np.ndarray, test_x: np.ndarray) -> Tuple[float, list]:
         return self._predict_fitted(self._fit_model(train_x, train_y), test_x)
+
+
+def _saving(run: Dict[str, Any], step: Callable[[], Any]) -> Any:
+    """`step()`, a part of writing a fit's file, in the thread that may run torch; a RuntimeError if it fails."""
+    from ._torch.groups import stack_session
+
+    session = stack_session()
+    try:
+        return step() if session is None else session.call(step)  # a stack's worker runs torch in one thread alone
+    except Exception as exc:
+        # Never a ValueError, which the worker would take for a fit that failed and skip the unit's forecasts.
+        raise RuntimeError(f"{run['model']}: can't write a fit's weights to {run['dir']}: {exc}") from exc
 
 
 @contextlib.contextmanager

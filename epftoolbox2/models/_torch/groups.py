@@ -725,24 +725,6 @@ class _StackedResult:
         thread only (`_Ticket.call`)."""
         return self.solo.states() if self.solo is not None else [fit.state(slot) for fit, slot in self.slots]
 
-    def outputs_on(self, rows: np.ndarray) -> Optional[np.ndarray]:
-        """Each member's outputs for the same `rows`, by copies (`TrainResult.outputs_on`). In the session's thread only."""
-        if self.solo is not None:
-            return self.solo.outputs_on(rows)
-        import torch
-
-        from .trainer import NotCopied
-
-        values = torch.as_tensor(np.asarray(rows, dtype=np.float64), dtype=self.dtype, device=self.device)
-        try:
-            stacks = {
-                id(fit): fit.run_slots(values.expand(fit.slots, *values.shape), copied=True)
-                for fit in {id(fit): fit for fit, _ in self.slots}.values()
-            }
-        except NotCopied:
-            return None
-        return np.stack([stacks[id(fit)][slot] for fit, slot in self.slots])
-
     def predict(self, rows: np.ndarray) -> np.ndarray:
         ticket = stack_session()
         return self.session.ask(_Request(_PREDICT, () if ticket is None else ticket.order, (self, rows)))
@@ -1089,10 +1071,11 @@ def _train(session: _Session, requests: List[_Request]) -> None:
                 continue
             try:
                 fit, seconds = _train_stack(chunk, pad, tf32, torch, trainer, torch_scope, THREADS_PER_FIT)
-            except trainer.StructureMismatch as exc:
+            except (trainer.StructureMismatch, trainer.NotStackable) as exc:
                 # Modules of one model built with other structures (an attribute drawn from torch's generator at build that
-                # the two-seed probe missed): the models involved train alone from here on, and this stack's calls now.
-                for j in (0, *exc.slots):
+                # the two-seed probe missed), or code no stack computes: the models involved train alone from here on, and
+                # this stack's calls now.
+                for j in (0, *exc.slots) if isinstance(exc, trainer.StructureMismatch) else range(len(chunk)):
                     _S_UNSTACKABLE.add(chunk[j][0].payload["place"])
                 alone = {id(request): request for request, _, _ in chunk}
                 for request in alone.values():

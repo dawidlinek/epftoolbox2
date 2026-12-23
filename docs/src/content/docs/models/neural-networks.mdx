@@ -239,10 +239,9 @@ columns and bounds, plus the model's training settings, each seed's build keys a
 (`fit.target_mask` says which it did): no value, or under `newest_target="published"` a target not yet published by the
 issue time. A loaded seed is rebuilt from its own keys, as the trainer built it, so what its module draws when it is
 built is the run's too. A plain attribute that a module of yours changes while it trains isn't kept: make it a buffer.
-A file also holds what each trained seed gave for the fit's first training rows. `load_fit` compares the rebuilt network
-with it and raises a `ValueError` when they differ by more than rounding: the module or a scaler changed since, or
-training moved something no file holds. `load_fit(path, check=False)` loads such a fit anyway. (Those outputs come from a
-copy of the trained network, so a module that `copy.deepcopy` refuses is saved without them.)
+A file also holds the scaled rows of the fit's first prediction and what each trained seed gave for them. `load_fit` compares
+the rebuilt network with it and raises a `ValueError` when they differ by more than rounding: the module or a scaler changed
+since, or training moved something no file holds. `load_fit(path, check=False)` loads such a fit anyway.
 The file is written with `torch.save` from plain values and tensors only, so `torch.load(path, weights_only=True)` reads
 it.
 
@@ -438,9 +437,17 @@ class ResidualMLP(torch.nn.Module):
 Layers from `torch.nn` work too: in a stack their initial weights come from torch's generator seeded by the member, and in the
 loop any layer works, `torch.nn.Dropout` and batch norm included. A buffer that your `forward` moves while it trains, such as a
 running mean, is each member's own in a stack as in the loop: it stops with the member's training, and one in the `state_dict`
-goes back to the best epoch's with the weights. A stack refuses two kinds of buffer with a `RuntimeError`, which the loop
-trains: one registered as `None` that `forward` fills, and two registered with one tensor that `forward` then assigns
-(give each its own `torch.zeros(k)`).
+goes back to the best epoch's with the weights.
+
+A stack runs one module's code with every network's tensors, so some modules can't be stacked. The trainer finds these as it
+builds or trains the stack, trains their networks one after another instead (the numbers of `stack="loop"`), and says so once
+in a `RuntimeWarning`:
+
+- `forward` reads its weights from somewhere else than the module's attributes, such as a plain list of them;
+- the networks aren't built alike: a plain attribute drawn at random, or a function made in `__init__`;
+- `forward` changes a number or a tensor kept as a plain attribute (a buffer is each network's own);
+- a buffer is registered as `None` and filled by `forward`, is a view of another entry's memory, or shares one tensor with
+  another buffer and `forward` assigns them (give each its own `torch.zeros(k)`).
 
 ## The trainer's rules
 
@@ -546,7 +553,8 @@ Here the models of each width are one group, their 4 seeds of every weekly fit t
   buffer, which vmap would run with the first slot's for every slot) is found by building it under two seeds, and its fits
   train alone in their job. A draw both seeds happen to agree on (a coin tossed at build) is found when a stack is built:
   each network's module is compared with the first's, and if any differs that stack's fits train alone, and the models'
-  later fits too. `TORCH_STACKS=off`, an environment variable read when a run runs, runs every model on its own.
+  later fits too. Alone, a model's own seeds that differ so train in a loop, as do those of any
+  [module a stack can't run](#a-network-of-your-own). `TORCH_STACKS=off`, an environment variable read when a run runs, runs every model on its own.
 - **`TORCH_STACKS=check`** stacks as `on` does and also trains about one stacked fit in 50 alone (chosen by a hash of its
   seeds, so the same fits whatever the loop), comparing failures, best epochs and forecasts bit for bit. Each model's
   manifest records `stack_check` (fits checked, how many differed, how many raised when trained or predicted alone and so
