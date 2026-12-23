@@ -31,6 +31,7 @@ from ._calendar import (
 )
 from ._fork_check import AUTOGRAD, lost_in_a_fork
 from ._parent_watch import end_with_parent
+from ._spawn import spawn_context
 from ._row_target import (
     ZERO_WHEN,
     has_offset,
@@ -119,7 +120,7 @@ def pool_start(needs: Iterable[str] = ()) -> Tuple[Any, str]:
         elif lost := lost_in_a_fork(needs):
             note = POOL_SPAWN_FOR_AUTOGRAD if AUTOGRAD in lost else POOL_SPAWN_FOR_DRIVER
     if note is None:
-        return multiprocessing.get_context(platform_start_method()), platform_start_method()
+        return spawn_context() if _POOLS_SPAWN else multiprocessing.get_context("fork"), platform_start_method()
     from ._device_worker import check_main_guard
 
     check_main_guard("a model pipeline", f"since {note.partition(': ')[2]}, the pool's workers are")
@@ -128,11 +129,11 @@ def pool_start(needs: Iterable[str] = ()) -> Tuple[Any, str]:
         warnings.warn(
             f"{_SPAWN_CAUSES[note]} now spawn their workers instead of forking them: a class or setting changed in this session "
             "after import doesn't reach them, a class defined in __main__ or a notebook cell can't be found "
-            "(BrokenProcessPool), and each such run's manifest records pool_start",
+            "and stops the run (BrokenProcessPool), and each such run's manifest records pool_start",
             UserWarning,
             stacklevel=3,
         )
-    return multiprocessing.get_context("spawn"), note
+    return spawn_context(), note
 
 
 def torch_settings(context: Any) -> Dict[str, Any]:

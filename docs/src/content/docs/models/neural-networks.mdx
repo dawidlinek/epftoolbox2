@@ -513,7 +513,7 @@ Before each pool of a model that needs it (the networks of this page, and the in
 forked child tries both, in about 0.1 s. If it fails, that pool spawns its workers, as every pool does on Windows: the run goes
 through and warns once per process, its start takes a few seconds more, and the manifest says why (`pool_start`). A script then
 needs its `if __name__ == "__main__":`, and a module class must be in a file that the workers can import, not in `__main__` or a
-notebook cell. The workers get this process's torch settings (the default dtype, deterministic algorithms, cuDNN and attention
+notebook cell: such a run stops with `BrokenProcessPool` as its first worker starts. The workers get this process's torch settings (the default dtype, deterministic algorithms, cuDNN and attention
 kernels), but no other setting or class that the session changed after importing it.
 
 <Aside type="caution">

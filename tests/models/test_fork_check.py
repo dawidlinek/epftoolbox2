@@ -157,6 +157,49 @@ def test_a_spawned_worker_has_this_process_s_torch_settings(pool):
         torch.use_deterministic_algorithms(deterministic)
 
 
+NOTEBOOK = """
+import sys, time
+from concurrent.futures import ProcessPoolExecutor
+from epftoolbox2.models import _worker
+
+class Mine:
+    pass
+
+_worker.cuda_initialised = lambda: True
+context, note = _worker.pool_start()
+start = time.perf_counter()
+try:
+    with ProcessPoolExecutor(2, mp_context=context, initializer=print, initargs=(Mine, bytes(int(sys.argv[1])))) as pool:
+        print("WORKED", pool.submit(abs, -1).result())
+except Exception as error:
+    print(type(error).__name__, error)
+"""
+
+
+@pytest.mark.skipif(_worker.platform_start_method() == "spawn", reason="this platform's own spawn")
+def test_a_spawned_worker_that_cannot_start_stops_the_run():
+    """Python 3.11 and 3.12 waited forever: the pipe to the dead worker was full (64 KB), and its reading end open here."""
+    for size, reason in ((10, "terminated abruptly"), (10_000_000, "move it into a .py file")):
+        done = subprocess.run(
+            [sys.executable, "-W", "ignore", "-c", NOTEBOOK, str(size)], capture_output=True, text=True, timeout=60
+        )
+        assert done.stdout.startswith("BrokenProcessPool") and reason in done.stdout, (size, done.stdout, done.stderr)
+        assert "AttributeError" in done.stderr and "'Mine'" in done.stderr
+
+
+def _total(numbers):
+    return len(numbers)
+
+
+@pytest.mark.skipif(_worker.platform_start_method() == "spawn", reason="this platform's own spawn")
+def test_spawned_workers_get_work_larger_than_a_pipe_holds(monkeypatch):
+    monkeypatch.setattr(_worker, "_POOLS_SPAWN", True)
+    context, note = _worker.pool_start()
+    assert note == context.get_start_method() == "spawn"
+    with ProcessPoolExecutor(2, mp_context=context, initializer=_total, initargs=(bytes(10_000_000),)) as pool:
+        assert list(pool.map(_total, [bytes(1_000_000)] * 4, timeout=60)) == [1_000_000] * 4
+
+
 def test_what_each_model_s_workers_need():
     ols, tree = OLSModel(["a"], name="o"), XGBoostModel(["a"], device="cuda", name="x")
     assert ols._workers_need() == LEARModel(["a"], name="l")._workers_need() == ()

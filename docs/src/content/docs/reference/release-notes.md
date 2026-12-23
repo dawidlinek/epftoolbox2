@@ -431,6 +431,8 @@ an issue day it didn't sample.
   `torch.set_default_dtype(torch.float64)`, a `TorchModel` whose module has layers of torch's own gives other numbers than before,
   so delete those results and run them again. See
   [Before a run on a GPU](/models/neural-networks/#before-a-run-on-a-gpu).
+- **A run whose spawned workers can't start stops, with the reason.** On Linux and macOS with Python 3.11 or 3.12 it waited forever,
+  for example with a class defined in a notebook after CUDA was used there. It now raises `BrokenProcessPool`.
 - **pandas 3.** Its time stamps count in microseconds by default, and three places read them as nanoseconds. `ForecastSource`
   returned every value at an instant in 1970, so a chained column was empty; `FuelSource` gave an age of 0 days for every value, so
   none was ever stale; `ShapeModel` with `native="distinct"` (the default) took every date as native, so it made forecasts from
