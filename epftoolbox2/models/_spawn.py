@@ -2,9 +2,10 @@
 and `spawn_context`, a multiprocessing context whose start fails where Python's can wait forever.
 
 A spawned worker reads what it needs from a pipe. One that can't be set up (a class of a notebook's `__main__`, which it can't
-import) ends before it has read it all. On Python 3.11 and 3.12 the process that started it keeps the pipe's reading end open
-while it writes, so once the pipe is full (64 KB; a model's arrays are more) it waits forever for a reader that is itself.
-Python 3.14 closes that end first and the write raises BrokenPipeError. Here every version does, and the error says what to do.
+import) ends before it has read it all. On Python 3.11, 3.12 and 3.14.0 the process that started it keeps the pipe's reading
+end open while it writes, so once the pipe is full (64 KB; a model's arrays are more) it waits forever for a reader that is
+itself. Python 3.14.1 (gh-118981) closes that end first and the write raises BrokenPipeError. Here every version does, and the
+error says what to do.
 """
 
 import io
@@ -83,10 +84,10 @@ else:
 
         def _launch(self, process_obj: Any) -> None:
             try:
-                if sys.version_info >= (3, 14):
+                if sys.version_info >= (3, 14, 1):
                     super()._launch(process_obj)
                 else:
-                    self._launch_as_3_14(process_obj)
+                    self._launch_as_3_14_1(process_obj)
             except BrokenPipeError as error:
                 raise BrokenProcessPool(
                     f"a spawned worker process ended while it was starting (exit code {self.wait(timeout=10)}); its own error is on "
@@ -94,8 +95,8 @@ else:
                     'under `if __name__ == "__main__":` isn\'t there: define it above, or in a .py file that the script imports'
                 ) from error
 
-        def _launch_as_3_14(self, process_obj: Any) -> None:
-            """Python 3.14's `_launch`, for 3.11 to 3.13: the child's ends of both pipes are closed before the write."""
+        def _launch_as_3_14_1(self, process_obj: Any) -> None:
+            """Python 3.14.1's `_launch`, for those before it: the child's ends of both pipes are closed before the write."""
             tracker_fd = resource_tracker.getfd()
             self._fds.append(tracker_fd)
             prep_data = spawn.get_preparation_data(process_obj._name)

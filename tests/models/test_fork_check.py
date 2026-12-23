@@ -184,7 +184,7 @@ except Exception as error:
 
 @pytest.mark.skipif(_worker.platform_start_method() == "spawn", reason="this platform's own spawn")
 def test_a_spawned_worker_that_cannot_start_stops_the_run():
-    """Python 3.11 and 3.12 waited forever: the pipe to the dead worker was full (64 KB), and its reading end open here. A class
+    """Python 3.11, 3.12 and 3.14.0 waited forever: the pipe to the dead worker was full (64 KB), and its reading end open here. A class
     known to be out of the workers' reach is named before one starts."""
 
     def session(how):
@@ -213,6 +213,22 @@ def test_what_a_spawned_worker_can_import(monkeypatch):
     monkeypatch.setitem(sys.modules, "__main__", main)
     with pytest.raises(RuntimeError, match="isn't a file"):
         check(OLSModel, "why")
+
+
+@pytest.mark.skipif(_worker.platform_start_method() == "spawn", reason="this platform's own spawn")
+@pytest.mark.parametrize(
+    "version, own", [((3, 12, 13), True), ((3, 14, 0), True), ((3, 14, 1), False), ((3, 15, 0), False)]
+)
+def test_the_python_versions_whose_start_can_wait_forever(version, own, monkeypatch):
+    """CPython's fix (gh-118981) came with 3.14.1, and CI runs the newest patch of each version alone."""
+    from epftoolbox2.models import _spawn
+
+    used = []
+    monkeypatch.setattr(_spawn, "sys", types.SimpleNamespace(version_info=version))
+    monkeypatch.setattr(_spawn._Popen, "_launch_as_3_14_1", lambda self, process: used.append(True))
+    monkeypatch.setattr(_spawn.popen_spawn_posix.Popen, "_launch", lambda self, process: used.append(False))
+    _spawn._Popen(None)
+    assert used == [own]
 
 
 def _total(numbers):
