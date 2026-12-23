@@ -18,11 +18,17 @@ Notes for changes that need something from you. The full list of changes of a re
 - **Ensembles and search.** `AverageEnsemble` (also `top=` chosen on validation), `FallbackEnsemble`, `tune.BayesSearch` and `validation_every`.
 - **Studies of many models.** The engine fits OLS, Ridge, LassoCV and LEAR from shared sums; Parquet results (`save_format="parquet"`, `epf results`); SLURM arrays with a block of models per task (`epf array`, `epf report`).
 - **Windows and resolutions.** `validation=` with `test=` in one run, `horizons=`, `issue_days=`, `freq="1D"` and 15-minute runs; several zones in one run and `PooledModel`; `report.aggregate()`, `by_quarter()`, `by_day()`, `by_price_level()`, `by_column()` and `error_split()`.
-- **New data.** `PseSource`, `EnergyChartsSource`, `ForecastSource`, EXAA prices (`price_exaa`), `SolarGeometryTransformer`, `RollingStatsTransformer` and `PeriodStatsTransformer`; generation targets (`normalise_by`, `bounds`, `zero_when`).
+- **New data.** `EcmwfForecastSource` (ECMWF forecasts as issued, to about 6 weeks ahead), `FuelSource` and `FuelCostTransformer` (gas, carbon, coal, oil and FX prices as known at the issue time), `PseSource`, `EnergyChartsSource`, `ForecastSource`, EXAA prices (`price_exaa`), `SolarGeometryTransformer`, `RollingStatsTransformer` and `PeriodStatsTransformer`; generation targets (`normalise_by`, `bounds`, `zero_when`).
 - **Install.** `pip install 'epftoolbox2[all]'` and one extra per model family.
 
 #### Breaking changes
 
+- A target filled in place by an `ImputeTransformer` is never trained on or scored against, inside a gap too, and trailing gaps are filled: runs whose target or inputs have such gaps move.
+- An unknown key in a Workflow or model pipeline YAML raises: correct the key the message names.
+- Relative exporter and cache paths in a YAML follow the YAML's directory: write an absolute path to keep the old place.
+- A Workflow YAML's inline `timezone`, `on_invalid` and `source_validators` are applied, where they were ignored.
+- A one-off holiday is known only from its announcement, not before.
+- Data that starts too late for a training window raises: start the data earlier or shorten the window.
 - `EntsoeSource(price_exaa=True)` raises for `DE_AT_LU`: drop `price_exaa` for Germany before 2018-10-01.
 - `run(forecast_only=True, save_dir=...)` raises (also in a Workflow YAML and `epf model`): drop `save_dir`, or use `ModelPipeline.forecast()`.
 - `forecast_only`'s "today" is the issue zone's date when there is an information set: pass `test_start` and `test_end` to pin it.
