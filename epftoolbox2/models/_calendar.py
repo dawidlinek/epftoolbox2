@@ -354,6 +354,11 @@ def rule_name(rule: Optional[str]) -> Optional[str]:
     return None if rule is None else rule.partition(_FROM)[0]
 
 
+def refit_from_of(rule: Optional[str]) -> Optional[str]:
+    """The date a resolved rule counts from, as a model's `refit_from` gives it; None for one that has none."""
+    return None if rule is None else rule.partition(_FROM)[2] or None
+
+
 def _parts(rule: str) -> Tuple[int, str, datetime.date]:
     """(k, unit, origin) of a resolved rule: k and `"D"` or `"MS"` for `"kD"`/`"kMS"`, (0, `"once"`) for `"once"`, and the date
     its blocks count from: `refit_from`, or the epochs (Monday 1970-01-05 for days, January 1970 for months)."""

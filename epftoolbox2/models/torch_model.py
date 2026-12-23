@@ -36,6 +36,10 @@ back after the fit. The manifest's `runtime` records the torch version, device t
 One fit at a time per process: `THREADS_PER_PROCESS` is not used for a torch model, `MAX_PROCESSES` (default every usable
 CPU, one process on a GPU) is.
 
+**Trained weights.** `ModelPipeline.run(save_dir=..., save_weights=True)` writes each fit that trained, its seeds'
+weights with its training rows and transforms, to `<save_dir>/<name>.weights/` (`models.saved_fits`; `load_fit` reads
+one back).
+
 **Saving.** The module is saved by its import path (`package.module:Class`) and `module_hash`, a hash of the source file that
 defines it and of its package's version (a change of a layer it imports from the same file shows too). Loading a file whose
 hash differs from the module's warns: the forecasts will differ from the saved run's. `save()` raises for a class defined in
@@ -97,6 +101,19 @@ _LOSS_PATH = re.compile(r"^[A-Za-z_][\w.]*:[A-Za-z_][\w.]*\Z")
 DTYPE = "float32"
 # Torch's intra-op threads per fit (`runtime_fields`' `threads_per_fit`): one, in a pool of single-thread fits.
 THREADS_PER_FIT = 1
+
+# What a fit's file stands for (`models.saved_fits`): how `TorchModel` builds, trains and forecasts from its networks.
+_SAVED_METHODS = (
+    "_factory",
+    "_fit_rows",
+    "_fit_days",
+    "_fit_model",
+    "_fit_predict",
+    "_members_out",
+    "_predict_days",
+    "_predict_fitted",
+    "_predict_block",
+)
 
 TORCH_CARD = ModelCard(
     family="torch",
@@ -405,11 +422,28 @@ class TorchModel(BaseModel):
     # A `ResidualModel` runs its learner in its own pool, without this class's executor config and torch pinning: refused
     # there.
     _residual_learner_ok = False
+    # `ModelPipeline.run(save_weights=True)` writes each trained fit (`models.saved_fits`).
+    _saves_weights = True
     # `refit` is always written: its default here is "7D", not BaseModel's None, so a file without it would load another model.
     _WRITTEN_WHEN_SET = {key: value for key, value in BaseModel._WRITTEN_WHEN_SET.items() if key != "refit"}
     # A day model predicts each block in one call (`models._units`); a period model one row at a time, so neither for it.
     _predicts_together = property(_predicts_blocks)
     _co_batch_items = _block_co_batch_items
+
+    def _check_saves_weights(self) -> None:
+        """BaseModel's, and a ValueError for a subclass (or an instance) with a fit or a prediction of its own: a file
+        holds the weights this class trains and forecasts with, so what another method did would be missing from it."""
+        super()._check_saves_weights()
+        own = [
+            name
+            for name in _SAVED_METHODS
+            if type(self)._owner_or_none(name) not in (TorchModel, BaseModel, None) or name in vars(self)
+        ]
+        if own:
+            raise ValueError(
+                f"{self.name}: save_weights=True writes the fits TorchModel makes and forecasts from, and "
+                f"{type(self).__name__} defines {own} itself: a saved fit wouldn't give this model's forecasts"
+            )
 
     @property
     def target_transform(self) -> str:
@@ -853,7 +887,30 @@ class TorchModel(BaseModel):
             return fitted.result.predict(np.asarray(rows, dtype=np.float64))
 
     def _fit_days(self, x: np.ndarray, y: np.ndarray, y_mask: np.ndarray) -> _Fitted:
-        return self._fit_rows(x, y, y_mask)
+        fitted = self._fit_rows(x, y, y_mask)
+        self._save_fit(fitted, None)
+        return fitted
+
+    def _save_fit(self, fitted: _Fitted, target: Optional[MultiTargetAsinh]) -> None:
+        """Write the fit's file when the run saves weights (`_worker.FitContext.save`), before any of its forecasts is
+        made: a stored forecast of such a run has its fit on disk. A fit that raised (a diverged seed) never gets
+        here."""
+        context = current_fit()
+        save = None if context is None else context.save
+        if save is None:
+            return
+        from ._torch.groups import stack_session
+        from .saved_fits import write_fit
+
+        session = stack_session()
+        try:
+            if session is None:
+                write_fit(self, fitted, target, context)
+            else:  # a stack's worker runs torch in one thread alone
+                session.call(functools.partial(write_fit, self, fitted, target, context))
+        except Exception as exc:
+            # Never a ValueError, which the worker would take for a fit that failed and skip the unit's forecasts.
+            raise RuntimeError(f"{save.run['model']}: can't write a fit's weights to {save.run['dir']}: {exc}") from exc
 
     def _predict_days(self, fitted: _Fitted, rows: np.ndarray) -> np.ndarray:
         """Each member's forecasts, (members, rows, P): the worker maps each back with its period's Invariant and averages
@@ -867,6 +924,7 @@ class TorchModel(BaseModel):
         target = MultiTargetAsinh().fit(y)
         fitted = self._fit_rows(np.asarray(train_x, dtype=np.float64), target.transform(y), None)
         fitted.target = target
+        self._save_fit(fitted, target)
         return fitted
 
     def _predict_fitted(self, fitted: _Fitted, test_x: np.ndarray) -> Tuple[float, list]:

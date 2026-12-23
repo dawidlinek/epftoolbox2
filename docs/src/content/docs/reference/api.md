@@ -124,6 +124,7 @@ class ModelPipeline:
         save_format: str = "jsonl",       # "jsonl" or "parquet": <name>.jsonl or the directory <name>.parquet in save_dir
         save_coefficients: bool = True,   # False writes coefficients as []; recorded in the manifest, compared on resume
         validation_every: int = 1,        # k: every k-th day of a fixed validation window alone, from its first; recorded, compared on resume
+        save_weights: bool = False,       # True: each network fit's weights in <save_dir>/<name>.weights/ (load_fit)
     ) -> EvaluationReport: ...            # A PanelReport for a run over zones
 
     def report(                           # Report from the results a run wrote to save_dir, JSONL or Parquet
@@ -373,6 +374,7 @@ class Workflow:
         model_save_format: str = "jsonl",                     # "parquet": one Parquet directory per model (YAML: save_format)
         model_save_coefficients: bool = True,                 # False writes coefficients as [] (YAML: save_coefficients)
         live: Optional[dict] = None,                        # The live: section of the live commands (YAML: top-level live:)
+        model_save_weights: bool = False,                     # Each network fit's weights (YAML: save_weights)
     ): ...
 
     def run(self) -> EvaluationReport: ...
@@ -1074,6 +1076,28 @@ seed that diverged makes every forecast of its fit a `fit_error`. `module` is sa
 in a module file, a hash of that file and its package's version; for one from a notebook, `exec`, `__main__` or a function,
 `session-` and a token of the class object, so a run of it resumes only within its session), compared with a warning on load and
 in the manifest on resume; `save()` raises for a class from `__main__` or a function. See [Neural Networks](/epftoolbox2/models/neural-networks/).
+
+`run(save_dir=..., save_weights=True)` writes each fit of theirs that trained to `<save_dir>/<name>.weights/`, one file
+per fit (see [Trained weights](/epftoolbox2/models/neural-networks/#trained-weights)); it changes no forecast, record or
+manifest. A subclass with a fit or a prediction of its own raises:
+
+```python
+from epftoolbox2.models import SavedFit, load_fit, saved_fits
+
+def saved_fits(directory, model: Optional[str] = None) -> pd.DataFrame: ...  # path, anchor, horizon, period, window, list_hash
+def load_fit(path, module: Optional[type] = None) -> SavedFit: ...  # module: the class, for one without an import path
+
+class SavedFit:                             # one fit: its seeds, training rows and transforms
+    model: str; output: str; period: Optional[int]; horizon: int; anchor: datetime.date; refit: Optional[str]
+    refit_from: Optional[str]; newest_target: str; window: Union[int, str]; member: int; list_hash: Optional[str]
+    predictors: List[str]; inputs: Optional[Dict]; train_dates: pd.DatetimeIndex; train_x: np.ndarray; train_y: np.ndarray
+    target_mask: Optional[np.ndarray]; scaler: ScalerSpec; normalise_by: Optional[str]; zero_when: Optional[str]; bounds: Optional[Tuple]
+    module: str; module_params: Dict; module_hash: str; best_epoch: List[int]; epochs: List[int]; training: Dict; runtime: Dict
+    members: List[torch.nn.Module]          # one per seed, weights restored, in eval mode
+    def predict(self, x, device: str = "cpu") -> np.ndarray: ...  # EUR/MWh: (rows, periods) day fit, (rows,) period fit
+    def scale(self, x) -> np.ndarray: ...   # the networks' inputs: the fit's scaler refitted on its training rows
+    def predict_members(self, x, device: str = "cpu") -> np.ndarray: ...  # (seeds, rows, outputs), scaled target space
+```
 
 With `ModelPipeline()` (the default engine, `"on"`) these four run in engine groups (`BaseModel._engine_capable()`) and `NaiveModel` on its own: OLS, Ridge, LassoCV and LEAR with `scaler="standard"` or a variance-stabilising scaler (LEAR with `solver="lars"`; LassoCV and LEAR `"cv"` from the KFold blocks of their rows) fitted from shared exact sums, within 1e-8 (OLS, LassoCV, LEAR) and 1e-9 (Ridge) of `engine="off"`; an issue row far outside its training values (more than 30 training standard deviations along the eigenvectors of the fit's Gram for OLS and 10 for LEAR and LassoCV; for OLS, refined by one step of iterative refinement, also where the error estimated to remain in the forecast is above 5e-9 EUR/MWh; for Ridge, which has no distance bound, where scikit-learn's own rounding at the row exceeds its budget; with a variance-stabilising scaler also a forecast where its inverse is more than three times as steep as the median of its slopes at the training targets), a LEAR whose chosen columns' Gram has a condition number above 1e6, a LassoCV or LEAR with two near-copy inputs (1 − |correlation| at most 1e-5) and every other fit the sums can't give to those digits fitted as with `"off"` (worst gaps measured within the bounds: 4.8e-9 OLS, 4.6e-9 LassoCV, 6.1e-10 Ridge, 1.1e-9 LEAR), LEAR's `solver="cd"` with the same numbers; `engine="check"` also fits a sample of one fit in about 50 as `"off"` does and records the gaps in the manifest (`engine_check`, with gaps that aren't finite and fits `"off"` can't fit counted), warning about a model over its class's tolerance (see [The Engine](/epftoolbox2/model-pipeline/engine/)). `training_window` of `OLSModel`, `LassoCVModel`, `RidgeModel` and `LEARModel` is days from 1 (an int, default `365`; `LEARModel`'s `[56, 84, 728, "expanding"]`), `"expanding"`, or a list of them such as `[56, 84, 728, "expanding"]` whose windows are fitted separately and averaged inside the model; anything else raises (see [Training Windows](/epftoolbox2/model-pipeline/training-windows/)). `ScalerSpec` is a scaler name (`"standard"`, `"asinh"`, `"npit"`), a `{"name": ..., "params": {...}}` dict or a scaler instance. `fit_intercept` is keyword-only and scikit-learn's; a set value is saved and compared on resume, the default isn't written, so results and files made before it keep their manifests. `RidgeModel`'s `alphas` is the grid of penalties (`None`: `np.logspace(-3, 4, 36)`); its manifest holds the resolved grid, its YAML writes `alphas` only when set, a penalty below 1e-6 raises, and a fit needs at least 3 training rows. `LEARModel`'s `criterion` is `"bic"`, `"aic"` or `"cv"` (old `LassoLarsCV`, five blocked folds, the path's coefficients with no refit) and its `solver` `"lars"` (the exact Lasso at the chosen penalty) or `"cd"` (Lago's coordinate descent, at most 2500 sweeps), `"cv"` with `"lars"` only; both are always written to YAML and the manifest, which also records the kernels' backend as provenance (`kernels`); `LEARModel.lago(exogenous)` takes the exogenous series in the order of the dataset's file (see [LEARModel](/epftoolbox2/models/lear/)). `NaiveModel` takes a list of one name (or a function of `ctx` returning one), forecasts its value on the row of the issue day and has no coefficients; with `known_only` and an information set a value its rule puts after the issue time is no forecast, counted as `not_published` (see [Week-ahead forecasting](/epftoolbox2/model-pipeline/week-ahead/)). It has no `training_window`, `scaler`, `newest_target`, `refit` or `binary_mask`: setting `training_window`, `newest_target`, `refit` or `binary_mask` raises. `refit_from` (every model that takes `refit`; a local date, `"YYYY-MM-DD"` or a `datetime.date`) counts the refit calendar from that date instead of Monday 1970-01-05 (a `"kMS"` rule needs the first of a month), and `refit="once"`, which needs it, fits each unit once on that date, on the rows a forecast issued then trains on, for every forecast issued on it or later; a forecast issued before it raises `ValueError` before anything is written. It is `None` by default, written to YAML only when set, and recorded as the manifest's `training_cut.refit_epoch`, so a resume with another value refuses (see [Time and Calendars](/epftoolbox2/model-pipeline/time-and-calendars/#refit_from-and-refitonce)). `binary_mask` of the other four says which training rows decide the binary 0/1 columns a scaler leaves unscaled: `None` (the default) and `"fit"` each fit's own rows (each unit's with `refit`), so that no forecast depends on `test_start`; `"first_day"`, the default up to 2.3, the window's first day (it raises with `refit`). The `"fit"` rule without `refit` is recorded in the manifest's `training_cut`, so results written up to 2.3 resume only with `binary_mask="first_day"`, and YAML writes `binary_mask` only when set (see [Time and Calendars](/epftoolbox2/model-pipeline/time-and-calendars/#binary-columns-and-test_start)). `normalise_by`,
 `bounds` and `zero_when` are a per-row target, `None` by default and written to YAML and the manifest's `model_params` only when

@@ -254,6 +254,7 @@ EVERY_SETTING = {
     "model_issue_days": ["friday"],
     "model_save_format": "parquet",
     "model_save_coefficients": False,
+    "model_save_weights": True,
     "live": {"save_dir": "live"},
 }
 TWINS = {

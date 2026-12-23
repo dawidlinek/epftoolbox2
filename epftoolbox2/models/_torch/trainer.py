@@ -58,7 +58,7 @@ import importlib
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -115,6 +115,13 @@ class MemberSpec:
     groups: Optional[Sequence[int]] = None
 
 
+class MemberState(NamedTuple):
+    """A trained member's weights: its module's `state_dict`, and the buffers that leaves out (`_unsaved_buffers`)."""
+
+    state_dict: Dict[str, "torch.Tensor"]
+    unsaved: Dict[str, "torch.Tensor"]
+
+
 @dataclass(frozen=True)
 class TrainResult:
     """`predict(x)`: (members, rows, outputs) float64 forecasts in the scaled target space, from each member's restored weights;
@@ -123,12 +130,23 @@ class TrainResult:
     finite early-stopping loss (it diverged from the start), or its restored weights aren't finite. A failed member has no
     trained weights to forecast from: `predict` gives it NaN, and a caller skips it (a `fit_error`), never averaging it in.
     `stats`: epochs trained and best early-stopping loss per member, the stack, its size, the number of stacks, steps per
-    epoch, early-stopping rows, nominal rows, seconds."""
+    epoch, early-stopping rows, nominal rows, seconds.
+
+    `states()`: each member's restored weights, copied to the CPU, a stack's slot taken out of the stacked tensors: the
+    `state_dict` of a module the factory builds (parameters and saved buffers), which `load_state_dict` takes back, and
+    the buffers a `state_dict` leaves out (`_unsaved_buffers`) as training left them.
+    `predict_seeds`: the seed of torch's generator each member predicts under (the loop's), None for a stack's member
+    (vmap refuses random operations). `build_keys`: each member's (seed key, stream key), which its module was built
+    from (`_build`): a module rebuilt from them gets what its build drew outside the `state_dict` too (a buffer that
+    isn't saved)."""
 
     predict: Callable[[np.ndarray], np.ndarray]
     best_epoch: np.ndarray
     failed: np.ndarray
     stats: Dict[str, Any] = field(default_factory=dict)
+    states: Optional[Callable[[], List[MemberState]]] = None
+    predict_seeds: Tuple[Optional[int], ...] = ()
+    build_keys: Tuple[Tuple[int, int], ...] = ()
 
 
 def member_split(
@@ -449,7 +467,18 @@ def train_members(
         out[failed] = np.nan
         return out
 
-    return TrainResult(predict=predict, best_epoch=best_epoch, failed=failed, stats=stats)
+    def states() -> List[MemberState]:
+        return [f.state(j) for f in fits for j in range(f.real)]
+
+    return TrainResult(
+        predict=predict,
+        best_epoch=best_epoch,
+        failed=failed,
+        stats=stats,
+        states=states,
+        predict_seeds=tuple(f.seed for f in fits for _ in range(f.real)),
+        build_keys=tuple((int(m.key), int(m.stream)) for m in planned),
+    )
 
 
 @dataclass
@@ -660,6 +689,45 @@ class _LoopFit:
             torch.manual_seed(self.seed)
             return self.module(self.inputs(rows[0])).to(torch.float64).cpu().numpy()[None]
 
+    def state(self, slot: int = 0) -> MemberState:
+        """The member's weights and unsaved buffers, on the CPU."""
+        held = dict(self.module.named_buffers(remove_duplicate=False))
+        return MemberState(
+            {name: _on_cpu(name, value) for name, value in self.module.state_dict().items()},
+            {name: _on_cpu(name, held[name]) for name in _unsaved_buffers(self.module) if name in held},
+        )
+
+
+def _unsaved_buffers(module: "torch.nn.Module") -> List[str]:
+    """The buffers the module's `state_dict` leaves out (`persistent=False`), which it may draw when it is built or
+    change as it trains and forecast from. Not those of `nets.Dropout`: they matter in training alone, and in a stack
+    its step counts on until the stack's last member stops, whichever models share it."""
+    return [
+        f"{prefix}.{name}" if prefix else name
+        for prefix, sub in module.named_modules()
+        if not isinstance(sub, nets.Dropout)
+        for name in sorted(sub._non_persistent_buffers_set)
+    ]
+
+
+def _state_names(module: "torch.nn.Module", names: Sequence[str]) -> Dict[str, str]:
+    """Each of `names` (parameters and buffers of the module) and the name `stack_module_state` holds its tensor under:
+    a layer used twice has one tensor under two names, stacked under the first alone."""
+    canonical: Dict[str, str] = {}
+    for named in (module.named_parameters, module.named_buffers):
+        first: Dict[int, str] = {}
+        for name, tensor in named(remove_duplicate=False):
+            canonical[name] = first.setdefault(id(tensor), name)
+    return {name: canonical.get(name, name) for name in names}
+
+
+def _on_cpu(name: str, value: Any, slot: Optional[int] = None) -> "torch.Tensor":
+    """A copy of one entry of a `state_dict` (or of its `slot`) on the CPU; a TypeError for one that isn't a parameter
+    or a buffer (`get_extra_state`), which a file of plain tensors can't hold."""
+    if not isinstance(value, torch.Tensor):
+        raise TypeError(f"the module's state {name!r} is no parameter or buffer, so its weights can't be saved")
+    return (value if slot is None else value[slot]).detach().to("cpu", copy=True)
+
 
 class StructureMismatch(ValueError):
     """A stack's members whose modules aren't of one structure (`_StackFit`'s `structure`): vmap runs the first slot's module
@@ -677,6 +745,9 @@ class _StackFit:
     first member's. With `structure` (a function of a module, `_torch.groups._structure`), the members' modules as built
     are compared with the first's and `StructureMismatch` raised for any other: a module that draws a plain attribute from
     torch's generator when it is built (each member's seeded by its own key) may differ from member to member."""
+
+    # No member draws from torch's generator (`randomness="error"`), which `_LoopFit.seed` seeds for its own.
+    seed = None
 
     def __init__(
         self,
@@ -702,6 +773,8 @@ class _StackFit:
         factories += [factories[0]] * (pad - len(chunk))
         first_module = _build(factories[0], slots[0], device, s["dtype"])
         check_vmappable(first_module)
+        self.state_names = _state_names(first_module, list(first_module.state_dict()))
+        self.unsaved_names = _state_names(first_module, _unsaved_buffers(first_module))
         base = copy.deepcopy(first_module)
         for sub in base.modules():
             if isinstance(sub, (nets.Linear, nets.Activation)):
@@ -813,3 +886,11 @@ class _StackFit:
         with torch.no_grad(), _stack_threads(rows.device):
             out = self.forward(self.params, self.buffers, rows.contiguous())
         return out.to(torch.float64).cpu().numpy()
+
+    def state(self, slot: int) -> MemberState:
+        """A slot's weights and unsaved buffers under the names its own module has them by, on the CPU."""
+        held = {**self.params, **self.buffers}
+        return MemberState(
+            {name: _on_cpu(name, held.get(at), slot) for name, at in self.state_names.items()},
+            {name: _on_cpu(name, held[at], slot) for name, at in self.unsaved_names.items() if at in held},
+        )

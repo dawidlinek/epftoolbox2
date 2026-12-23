@@ -49,6 +49,7 @@ _SECTION_KEYS = {
         "save_dir",
         "save_format",
         "save_coefficients",
+        "save_weights",
         "allow_manifest_mismatch",
         "require_manifest",
         *_MP_INLINE_KEYS,
@@ -163,7 +164,9 @@ class Workflow:
 
     `model_pipeline.save_format: parquet` (`model_save_format`) writes each model's results as a Parquet directory, and
     `save_coefficients: false` (`model_save_coefficients`) writes `coefficients` as `[]`, as `ModelPipeline.run` does; each is
-    written only when it isn't the default. `report()` reads either format.
+    written only when it isn't the default. `report()` reads either format. `save_weights: true` (`model_save_weights`)
+    writes each neural network's trained fits next to its results, as `ModelPipeline.run(save_weights=True)` does; an
+    array task whose models have no network writes none.
 
     `model_pipeline.engine: on|off|check` sets the engine (`ModelPipeline(engine=...)`) over what the pipeline YAML says; without
     either, the default (on, a model whose folder was written on the model path resuming there). In array mode each task groups
@@ -215,6 +218,7 @@ class Workflow:
         model_save_format: str = DEFAULT_SAVE_FORMAT,
         model_save_coefficients: bool = True,
         live: Union[None, dict, LiveSettings] = None,
+        model_save_weights: bool = False,
     ):
         if live is None and (data_start is None or data_end is None):
             raise ValueError(
@@ -256,6 +260,7 @@ class Workflow:
                 "another on_failure"
             )
         refuse_forecast_only_into_save_dir(self.model_forecast_only, self.model_save_dir)
+        self.model_save_weights = bool(model_save_weights)
         self._yaml_dir: Optional[Path] = None  # set by load(), used for relative path resolution
         self._dp_inline: dict = {}  # the data pipeline file's keys given inline (`_DP_INLINE_KEYS`), as written
         self._mp_inline: dict = {}  # the model pipeline file's (`_MP_INLINE_KEYS`)
@@ -408,6 +413,8 @@ class Workflow:
         (self._build_model_pipeline(all_models=True) if array_task else mp)._check_residual_models(
             self.model_save_format, save_dir
         )
+        if self.model_save_weights:  # over every model of the pipeline: an array task's block may hold no network
+            (self._build_model_pipeline(all_models=True) if array_task else mp)._check_save_weights(True, save_dir)
         if array_task:
             # Better now than when `epf report` runs, after every task has.
             self._build_model_pipeline(all_models=True)._check_before_any_fit(
@@ -448,6 +455,8 @@ class Workflow:
             test=self.model_test,
             save_format=self.model_save_format,
             save_coefficients=self.model_save_coefficients,
+            # An array task runs a block of the models: one without a network has no weights to write.
+            save_weights=self.model_save_weights and any(getattr(m, "_saves_weights", False) for m in mp.models),
         )
         if array_task:
             logger.info(
@@ -733,6 +742,8 @@ class Workflow:
             mp["save_format"] = self.model_save_format
         if not self.model_save_coefficients:
             mp["save_coefficients"] = False
+        if self.model_save_weights:
+            mp["save_weights"] = True
         if self.model_allow_manifest_mismatch:
             mp["allow_manifest_mismatch"] = True
         if self.model_require_manifest:
@@ -790,6 +801,7 @@ class Workflow:
             model_save_format=mp.get("save_format", DEFAULT_SAVE_FORMAT),
             model_save_coefficients=mp.get("save_coefficients", True),
             live=config.get("live"),
+            model_save_weights=mp.get("save_weights", False),
         )
         workflow._yaml_dir = path.parent
         workflow._dp_inline = {k: dp[k] for k in _DP_INLINE_KEYS if k in dp}
