@@ -160,7 +160,8 @@ first day; `verify`'s co-batch check replaces the other items of a call by noise
 On a GPU a rerun can move the last bits: t0-alpha's forecasts differed by up to 4 x 10⁻⁵ EUR/MWh between runs on an RTX 3090 Ti,
 Chronos-2's not at all. For t0 runs that repeat, set `CUBLAS_WORKSPACE_CONFIG=:4096:8` in the environment before the script
 starts and call `torch.use_deterministic_algorithms(True)` before the run: its reruns there were then the same bits, zero-shot
-and with a small fine-tune (150 windows, one seed), in about the same time.
+and with a small fine-tune (150 windows, one seed), in about the same time. `verify` of t0 on a GPU is `inconclusive` without it
+(two runs differ) and was `ok` with it.
 
 ## Fine-tuning t0
 
