@@ -1,24 +1,31 @@
 ---
 title: Predictor Presets
-description: LEAR and expert-model inputs in this library's column naming
+description: LEAR, expert, tree, EXAA and week-ahead predictor lists in this library's column naming, and per-zone live defaults
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-`epftoolbox2.presets` returns the inputs of two standard benchmark models as predictor lists. The lists are plain
-strings with a `{horizon}` template, so they can be saved in a model pipeline YAML.
+`epftoolbox2.presets` returns example sets of variables that are known to work: the inputs of two standard benchmark models, of a
+tree pooled over the periods of a day, of the week-ahead load study, and the EXAA profile, as predictor lists. The lists are plain
+strings with a `{horizon}` template, so they can be saved in a model pipeline YAML. Each preset below says where its evidence comes
+from; none is a promise for another market or period. `live_defaults` is plain data too.
 
 ```python
-from epftoolbox2.presets import expert_predictors, lear_predictors, profile_columns, WEEKDAYS
+from epftoolbox2.presets import expert_predictors, lear_predictors, profile_columns, tree_predictors, WEEKDAYS
 
 lear = lear_predictors(exogenous=["load_forecast", "residual_load"])  # 247 inputs
 expert = expert_predictors(exogenous=["load_forecast"])
+tree = tree_predictors(exogenous=["load_forecast"])  # 183 inputs, for HistGBModel(periods="pooled")
 ```
 
 | Function | Parameters (defaults) | Returns |
 |----------|-----------------------|---------|
-| `lear_predictors` | `exogenous` (required), `price="price"`, `freq="1h"`, `calendar_prefix=""` | LEAR inputs (Lago et al. 2021) |
+| `lear_predictors` | `exogenous` (required), `price="price"`, `freq="1h"`, `calendar_prefix=""`, `order="library"` | LEAR inputs (Lago et al. 2021) |
 | `expert_predictors` | `exogenous=("load_forecast",)`, `price="price"`, `weekdays=WEEKDAYS`, `calendar_prefix=""` | Expert-model inputs (Ziel & Weron 2018) |
+| `tree_predictors` | `exogenous` (required), `price="price"`, `freq="1h"`, `calendar_prefix=""` | A pooled tree's inputs: `lear_predictors`, then `"period"`, then the row's own period of the same blocks (`price`, `price_d-1`, `price_d-2`, `price_d-6`, and per series `x_d+{horizon}`, `x`, `x_d-6`), the research's order ([Residual Model](/epftoolbox2/models/residual/)) |
+| `exaa_profile` | `freq="1h"`, `prefix=""` | The EXAA auction's profile of the target day, `price_exaa_h00_d+{horizon}` … (`prefix="de"` gives `de_price_exaa_…`) |
+| `week_ahead_predictors` | `which="regional_nwp"` (`"calendar_x"`, `"regional_nwp"` or `"expert"`), `stat=None` (`"min"` or `"max"`, only for `"expert"`), `study=False` (`True`: the study's exact list, only for `"regional_nwp"`) | The week-ahead daily minimum and maximum load lists |
+| `live_defaults` | `zone`, `exaa=False` | A dict of live-run settings for a zone |
 | `profile_columns` | `column`, `freq="1h"` | The names `DailyProfileTransformer` creates, e.g. `price_h00` … `price_h23` |
 
 ## From "Day d" to the Issue Day
@@ -41,7 +48,8 @@ day D the forecast is issued on, and horizon h targets D+h. For h = 1 (d = D+1):
 <Aside type="caution">
   **What the presets assume is known when the forecast is issued on D:**
   - D's day-ahead prices (`price`, `price_h05`), published on D-1 around 13:00. The model's training targets still
-    end at D-1, as always.
+    end at D-1 by default; with `newest_target="published"` it trains on D's prices too (see
+    [The newest target](/epftoolbox2/model-pipeline/time-and-calendars/#the-newest-target)).
   - The exogenous series for D+1. Use day-ahead forecasts, never realised values. ENTSO-E's load forecast for
     D+1 is published around 10:00 on D and the wind and solar forecast possibly as late as 18:00, so it depends on
     your issue time.
@@ -56,6 +64,21 @@ day D the forecast is issued on, and horizon h targets D+h. For h = 1 (d = D+1):
 d-1 and d-7, and seven weekday dummies of d. With hourly data and two exogenous series that is
 96 + 144 + 7 = 247 inputs, as in the paper. Every hour's model gets the same inputs.
 
+`order` is the order of the same names. The default `"library"` lists every slot's price of d-1, then of d-2, d-3 and d-7, then
+per exogenous series every slot for d, d-1 and d-7, then the dummies. `"lago"` is the original epftoolbox's order, slot by slot:
+the four prices of slot 0, then of slot 1, …; then per slot each exogenous series for d-1, each for d-7 and each for d; then the
+dummies, Monday to Sunday. A fit that converges doesn't depend on it, but coordinate descent stopped after 2500 sweeps, as in the
+original LEAR (`LEARModel(solver="cd")`), sweeps the columns in this order, so the original's forecasts are reproduced only with
+`order="lago"` and the exogenous series in the order of the dataset's file. [`LEARModel.lago()`](/epftoolbox2/models/lear/#lago-et-al-2021-exactly)
+does both.
+
+```python
+from epftoolbox2.presets import lear_predictors
+
+lago_order = lear_predictors(exogenous=["load_forecast_amprion", "wind_solar_forecast"], order="lago")
+assert lago_order[:4] == ["price_h00", "price_h00_d-1", "price_h00_d-2", "price_h00_d-6"]
+```
+
 ```python
 from epftoolbox2.pipelines import DataPipeline, ModelPipeline
 from epftoolbox2.data.sources import EntsoeSource, CalendarSource
@@ -63,7 +86,7 @@ from epftoolbox2.data.transformers import (
     TimezoneTransformer, ResampleTransformer, DSTNormalizeTransformer, LambdaTransformer,
     DailyProfileTransformer, LagTransformer,
 )
-from epftoolbox2.models import LassoCVModel
+from epftoolbox2.models import LEARModel
 from epftoolbox2.presets import WEEKDAYS, lear_predictors, profile_columns
 
 EXOGENOUS = ["load_forecast", "residual_load"]
@@ -90,11 +113,11 @@ data = (
     )
     .add_transformer(LagTransformer(columns=[f"is_{d}" for d in WEEKDAYS], lags=list(range(-1, -H - 1, -1)), freq="day"))
 )
-df = data.run("2022-01-01", "2024-12-31", cache=True)
+df = data.run("2021-12-01", "2024-12-31", cache=True)  # LEAR's 728-day window and the week of lags before 2024
 
 report = (
     ModelPipeline()
-    .add_model(LassoCVModel(lear_predictors(exogenous=EXOGENOUS), training_window=728, name="LEAR"))
+    .add_model(LEARModel(lear_predictors(exogenous=EXOGENOUS), name="LEAR"))  # LEAR's own estimator
     .run(df, test_start="2024-01-01", test_end="2024-12-30", target="price", horizon=H)
 )
 ```
@@ -123,6 +146,87 @@ steps = [
 ]
 model = OLSModel(expert_predictors(exogenous=["load_forecast"]), training_window=365, name="Expert")
 ```
+
+## EXAA Profile
+
+`exaa_profile()` is the 24 hourly names of the EXAA auction for the target day (`price_exaa_h00_d+{horizon}` … `h23`; 96 with
+`freq="15min"`; `prefix="de"` for an `EntsoeSource(prefix="de")`). It is the horizon-1 list of
+[`EntsoeSource(price_exaa=True)`](/epftoolbox2/data-sources/entsoe/#early-auctions-exaa-and-switzerland) after
+`DailyProfileTransformer` and a `LagTransformer(lags=[-1], freq="day")`, only for AT and DE_LU, and out at 11:15 on the issue day.
+
+```python
+from epftoolbox2.presets import exaa_profile, lear_predictors
+
+
+def lear_with_exaa(ctx):
+    base = lear_predictors([], price="de_price")
+    exaa = exaa_profile(prefix="de")
+    return base + exaa if ctx.published(exaa) else base  # the list without EXAA is the fallback
+```
+
+Evidence: the ENTSO-E page's serving lesson from earlier projects on German data, where a model always trained with EXAA and
+served without it raised its error from 15.23 to 38.44. So the profile is an addition to a base list, never the whole list. The
+docs give no accuracy gain for adding it and no forecast count; measure it on your own data on identical keys.
+
+## Week-ahead Daily Minimum and Maximum Load
+
+`week_ahead_predictors(which)` returns the lists of the [week-ahead study](/epftoolbox2/model-pipeline/week-ahead/):
+
+| `which` | Names | Contents |
+|---|---|---|
+| `"calendar_x"` | 25 | holiday flags of D, D-1 … D-7 and D+1 … D+9, the weekday dummies and daylight hours of the target day |
+| `"regional_nwp"` | 265, in the order coordinate descent visits them (`study=True`: the study's 266, with the late `load_actual_h-1`) | `calendar_x`, 167 hourly lags of the load (`load_actual_h-2` … `-168`), the TSO's next 35 hourly forecasts, the last 7 daily minima and maxima, the TSO's A31 forecasts for D+3 … D+9, seven ECMWF variables averaged over the market's regions, heating and cooling degree days |
+| `"expert"` (`stat="min"` or `"max"`) | 8 | Monday, Saturday and Sunday-or-holiday dummies, the TSO's forecast of the issue row's date (`_d+0`) and of the target day, the actual statistic of D-1 and D-6 (`actual_daily_{stat}_d-1`, `_d-6`, relative to the issue day), the capital's temperature |
+
+```python
+from epftoolbox2.models import LassoCVModel, OLSModel
+from epftoolbox2.presets import week_ahead_predictors
+
+STUDY = dict(cv=7, max_iter=100_000, fit_intercept=False, scaler={"name": "standard", "params": {"scale_binary": True}})
+lasso = LassoCVModel(predictors=week_ahead_predictors("regional_nwp"), training_window=1092, name="lasso", **STUDY)
+expert = OLSModel(predictors=week_ahead_predictors("expert", stat="max"), training_window=1092, fit_intercept=True, name="expert")
+```
+
+The default `regional_nwp` leaves out `load_actual_h-1`, the load of 11:00 that is known at 13:00: after a noon issue it is a look-ahead
+(`availability="raise"` refuses it and `verify` calls the Lasso a `leak`). `study=True` gives the study's exact 266 names, to reproduce
+its numbers only.
+
+Evidence, **study list** (the [week-ahead page](/epftoolbox2/model-pipeline/week-ahead/#reproducing-the-study)): a published study of 20
+European markets, 104 Friday issues each (2024-01-05 to 2025-12-26), horizons 3 … 9, so 728 forecasts of each statistic per market. The
+Lasso on the 266 names beat the TSO's A31 forecast in all 40 market-statistics, by a mean log-gain of +37.44 % pooled over horizons
+(29,120 forecasts of each statistic). For Poland the log-gain is 23.6 % on the minimum and 20.3 % on the maximum, and the Lasso's MAE
+is 367.1 MW against the expert's 417.24 MW on 1,456 forecasts. The library refits the study's forecasts to within 0.0005 MW, but
+only with the settings above (`STUDY`, and `fit_intercept=True` on the OLS). These numbers were measured on the study list, not on the
+default one.
+
+Evidence, **default list**: Measured on Poland with the same LassoCV settings (`STUDY`), the 43 Fridays 2024-01-05 to 2024-10-25 of the repository's fixture (`tests/fixtures/week_ahead/PL_noon.parquet`), horizons 3 to 9: 301 forecasts of each statistic from each list, on identical keys. Minimum: MAE 326.94 MW (default) against 327.39 MW (study list). Maximum: 469.03 MW against 468.01 MW. So dropping `load_actual_h-1` changes the MAE by -0.14 % and +0.22 %, noise next to the 20 to 24 % gain over the TSO; the honest list has no measured advantage or loss. Caveat: the fixture starts on 2021-10-20, so the windows before 2024-10-16 are shorter than 1092 days (the same for both lists), and no TSO benchmark was run here, so the +37 % and 23.6 % / 20.3 % figures are not claimed for the default list.
+
+The all-Fridays form can't be issued as it is on other days: see the page's "Issued every day".
+
+## Live Defaults
+
+`live_defaults(zone, exaa=False)` returns the settings of a day-ahead live run as a plain dict: `issue_time` and `issue_timezone`
+for `ModelPipeline`, `deadline` and `wait_for` for [`forecast()`](/epftoolbox2/operations/live/). The columns waited for are those
+a model reads on the issue row (`load_forecast_d+1`, tomorrow's forecast); the plain `load_forecast` there is today's, out since
+yesterday.
+
+```python
+from epftoolbox2.presets import live_defaults
+
+live_defaults("DE_LU")
+# {'issue_time': '11:45', 'issue_timezone': 'Europe/Berlin', 'deadline': '11:55', 'wait_for': {'load_forecast_d+1': '10:45'}}
+live_defaults("DE_LU", exaa=True)["wait_for"]  # also {'price_exaa_d+1': '11:40'}
+```
+
+| Zone | `issue_timezone` | Day-ahead load forecast waited for |
+|---|---|---|
+| `DE_LU`, `DE`, `AT`, `BE` | `Europe/Berlin`, `Europe/Berlin`, `Europe/Vienna`, `Europe/Brussels` | `load_forecast_d+1` |
+| `PL` | `Europe/Warsaw` | `pse_load_fcst_d+1` |
+
+Evidence: the issue time is the 11:45 local time that the docs' examples use for Berlin, Warsaw and Brussels
+([Information Set](/epftoolbox2/model-pipeline/information-set/)). The load forecast is published at 10:00 (ENTSO-E's rule; PSE's
+`load_fcst`), hence the 10:45 give-up time. The 11:55 deadline and the 11:40 EXAA wait are the live layer's design values, not
+measured on a live run. `exaa=True` is for `DE_LU` and `AT` only; any other zone raises.
 
 ## Checking the Data
 

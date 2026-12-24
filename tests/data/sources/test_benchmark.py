@@ -158,6 +158,29 @@ class TestFormat:
         with pytest.raises(ValueError, match="can't identify the 'wind' column"):
             fetch_all(source)
 
+    @pytest.mark.parametrize("unit", ["s", "us", "ns"])
+    def test_a_clean_file_gives_no_warning_at_any_resolution(self, tmp_path, monkeypatch, unit):
+        # pandas 3 parses timestamps to microseconds, earlier versions to nanoseconds: the check for hourly
+        # steps must not depend on it (it compared microsecond steps with a nanosecond hour and always warned).
+        real = pd.to_datetime
+        monkeypatch.setattr(pd, "to_datetime", lambda *args, **kwargs: real(*args, **kwargs).as_unit(unit))
+        source = EpftoolboxBenchmarkSource("DE", cache_dir=str(tmp_path))
+        mock_zenodo(source, benchmark_csv("DE", first="2016-03-26", days=3))
+        assert len(fetch_all(source)) == 72
+        source.logger.warning.assert_not_called()
+
+    @pytest.mark.parametrize("unit", ["us", "ns"])
+    def test_a_missing_hour_still_warns_at_any_resolution(self, tmp_path, monkeypatch, unit):
+        real = pd.to_datetime
+        monkeypatch.setattr(pd, "to_datetime", lambda *args, **kwargs: real(*args, **kwargs).as_unit(unit))
+        lines = benchmark_csv("DE", first="2016-03-26", days=3).decode().splitlines()
+        content = "\n".join(lines[:10] + lines[11:]).encode() + b"\n"  # drops 2016-03-26 08:00
+        source = EpftoolboxBenchmarkSource("DE", cache_dir=str(tmp_path))
+        mock_zenodo(source, content)
+        assert len(fetch_all(source)) == 71
+        source.logger.warning.assert_called_once()
+        assert "24 hourly values per day" in source.logger.warning.call_args.args[0]
+
     def test_fixed_offset_index_keeps_24_hours_on_dst_days(self, tmp_path):
         # 2016-03-27 is the spring DST switch in CET/CEST; the file still has a 02:00 row
         source = EpftoolboxBenchmarkSource("DE", cache_dir=str(tmp_path))
@@ -209,12 +232,16 @@ class TestPipelineTimezone:
         with pytest.raises(ValueError, match="Etc/GMT-1"):
             DataPipeline(sources=[source], timezone="Europe/Berlin")
 
-    def test_mismatch_raised_on_run_too_if_added_after_construction(self, tmp_path):
-        """The check also fires from `run()` (via `_validate_settings`), not only at construction, since a
-        source can be added afterwards with `add_source`."""
+    def test_mismatch_raised_when_added_and_on_run_if_the_zone_changed(self, tmp_path):
+        """The check fires at construction, from `add_source`, and from `run()` (via `_validate_settings`), since the pipeline's
+        zone is an attribute that can change in between."""
         source = EpftoolboxBenchmarkSource("DE", cache_dir=str(tmp_path))
         mock_zenodo(source, benchmark_csv("DE"))
-        pipeline = DataPipeline(timezone="Europe/Berlin").add_source(source)
+        pipeline = DataPipeline(timezone="Europe/Berlin")
+        with pytest.raises(ValueError, match="Etc/GMT-1"):
+            pipeline.add_source(source)
+        pipeline = DataPipeline(timezone="Etc/GMT-1").add_source(source)
+        pipeline.timezone = "Europe/Berlin"
         with pytest.raises(ValueError, match="Etc/GMT-1"):
             pipeline.run("2016-03-26", "2016-03-29")
 

@@ -13,8 +13,9 @@ Key patterns:
   `end` always includes the whole day it names (local here because `timezone`
   is set, UTC otherwise).
 - ModelPipeline uses forecast_only=True to skip evaluators and exporters.
-- ModelPipeline is given an InformationSet (issue_time + the data sources' rules), so every predictor is
-  checked against what is known at issue time before any fit.
+- ModelPipeline is given an InformationSet (issue_time + the data sources' rules) with availability="raise", so a
+  predictor not known at issue time stops this live forecast before any fit, rather than being listed in a report
+  nobody reads.
 - report.predictions() returns a clean DataFrame with no "actual" column.
 
 Output: 120 rows per model (24 hours × 5 horizons).
@@ -22,7 +23,6 @@ Output: 120 rows per model (24 hours × 5 horizons).
 
 import os
 
-os.environ["THREADS_PER_PROCESS"] = "8"
 os.environ["MAX_PROCESSES"] = "2"
 
 from epftoolbox2.pipelines import DataPipeline, ModelPipeline
@@ -34,9 +34,9 @@ from epftoolbox2.models import OLSModel, LassoCVModel
 ENTSOE_API_KEY = os.environ.get("ENTSOE_API_KEY", "YOUR_ENTSOE_API_KEY")
 
 
-def main(data_start="now_d-735", data_end="today_d+5"):
+def main(data_start="now_d-735", data_end="today_d+5", training_window=365):
     # Fetch 2 years of history + 5-day weather/calendar forecast.
-    # Adjust data_start to match your largest model's training_window.
+    # The data must start before the largest training_window, the horizon and the deepest lag (7 days here): a run raises if not.
     data_pipeline = (
         DataPipeline(timezone="Europe/Warsaw")
         .add_source(EntsoeSource(country_code="PL", api_key=ENTSOE_API_KEY, type=["load", "price"]))
@@ -88,12 +88,14 @@ def main(data_start="now_d-735", data_end="today_d+5"):
     ]
 
     # Forecasts are issued at 11:45, before the 12:00 CET day-ahead gate closure
-    information_set = InformationSet("11:45", "Europe/Warsaw").with_source_rules(data_pipeline.sources)
+    information_set = InformationSet("11:45", "Europe/Warsaw").with_source_rules(
+        [*data_pipeline.sources, *data_pipeline.transformers]
+    )
 
     report = (
-        ModelPipeline(information_set=information_set)
-        .add_model(OLSModel(predictors=predictors, training_window=365, name="OLS"))
-        .add_model(LassoCVModel(predictors=predictors, training_window=365, cv=7, name="LassoCV"))
+        ModelPipeline(information_set=information_set, availability="raise")
+        .add_model(OLSModel(predictors=predictors, training_window=training_window, name="OLS"))
+        .add_model(LassoCVModel(predictors=predictors, training_window=training_window, cv=7, name="LassoCV"))
         .run(data=df, target="price", horizon=5, forecast_only=True)
     )
 

@@ -4,10 +4,13 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from ..._date_utils import is_utc_index
+from ..._attrs import carry_attrs
+from ..._date_utils import is_utc_index, offset_name, zone_name
 from .base import Transformer
 
 FLAG_COLUMN = "is_dst_adjusted"
+# `DataFrame.attrs` key of the zone whose wall clock the naive index is on (`_attrs`).
+WALL_CLOCK_ATTR = "epftoolbox2_wall_clock"
 
 
 class DSTNormalizeTransformer(Transformer):
@@ -48,6 +51,12 @@ class DSTNormalizeTransformer(Transformer):
                 ZoneInfo(tz)
             except (KeyError, ValueError):
                 raise ValueError(f"Invalid timezone: {tz!r}")
+        # The zone of the last frame it made, for an information set told this transformer; None before.
+        self._zone: Optional[str] = None
+
+    def lookback_days(self) -> int:
+        """Its output on a row reads the row's own local day only."""
+        return 0
 
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
         index = df.index
@@ -97,8 +106,11 @@ class DSTNormalizeTransformer(Transformer):
         if filled is not None:
             data = pd.concat([data, filled]).sort_index()
             flag = pd.concat([flag, pd.Series(1.0, index=filled.index)]).sort_index()
+        self._zone = zone_name(index.tz) or offset_name(index.tz)
+        if self._zone is not None:
+            data.attrs[WALL_CLOCK_ATTR] = self._zone
         data[FLAG_COLUMN] = flag.astype(int)
-        return data
+        return carry_attrs(df, data)
 
     def _fill_skipped_slots(self, data: pd.DataFrame, numeric: list, tz) -> Optional[pd.DataFrame]:
         """Rows for the wall-clock slots the spring switch skips, within the span of the data."""

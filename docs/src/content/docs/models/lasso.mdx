@@ -35,12 +35,18 @@ model = LassoCVModel(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `predictors` | List | Required | Predictor specifications (strings, `{horizon}` templates, or callables) |
-| `training_window` | int | `365` | Days of training data |
-| `cv` | int | `5` | Cross-validation folds |
+| `predictors` | List or function | Required | Predictor specifications (strings, `{horizon}` templates, or callables), or a [function of `ctx`](/epftoolbox2/model-pipeline/predictor-functions/) returning the list for each forecast |
+| `training_window` | int, `"expanding"` or list | `365` | Days of training data (an int from 1), `"expanding"` for every row from the frame's first date, or a list such as `[56, 84, 728, "expanding"]` whose windows are fitted separately and averaged in the model. See [Training Windows](/epftoolbox2/model-pipeline/training-windows/) |
+| `cv` | int | `5` | Cross-validation folds, blocks of consecutive training rows. Cut by rows, not by dates: on a frame that keeps both rows of a doubled autumn hour the two can fall in different folds, in 3 or 4 fits an autumn per window of 49 to 84 days (a known issue; frames through [`DSTNormalizeTransformer`](/epftoolbox2/transformers/dst-normalize/) have no doubled rows) |
 | `max_iter` | int | `10000` | Max optimization iterations |
 | `name` | str | `"Model"` | Display name for reports |
-| `scaler` | str, dict or scaler | `"standard"` | `"standard"`, `"asinh"` or `"npit"`, or `{"name": ..., "params": {...}}`. See [Scalers and VSTs](/epftoolbox2/models/scalers/) |
+| `scaler` | str, dict or scaler | `"standard"` | `"standard"`, `"asinh"`, `"mlog"`, `"poly"` or `"npit"`, or `{"name": ..., "params": {...}}`. See [Scalers and VSTs](/epftoolbox2/models/scalers/) |
+| `newest_target` | str | `"d-1"` | The newest target a forecast issued on D trains on: `"d-1"`, or `"published"`, every target its rule says is known by the issue time, which needs an information set. See [The newest target](/epftoolbox2/model-pipeline/time-and-calendars/#the-newest-target) |
+| `refit` | str or None | `None` | How often the model is fitted: `None` fits every forecast on its own, `"kD"` once every k days and `"kMS"` on the first of every k-th month (k a whole number from 1), on a fixed calendar, such as `"7D"` (Mondays) or `"1MS"`; `"auto"` a window of up to 84 days daily and a longer one weekly. See [Refitting on a calendar](/epftoolbox2/model-pipeline/time-and-calendars/#refitting-on-a-calendar) |
+| `refit_from` | str, date or None | `None` | The local date the refit calendar counts from instead of the epoch (`"kMS"` from a first of a month); `refit="once"` needs it and fits each unit once on that date for every forecast issued on it or later: [`refit_from=` and `refit="once"`](/epftoolbox2/model-pipeline/time-and-calendars/#refit_from-and-refitonce) |
+| `binary_mask` | str or None | `None` | Which training rows decide the binary 0/1 columns the scaler leaves unscaled: `None` and `"fit"` each fit's own rows (each unit's with `refit`), so that no forecast depends on `test_start`; `"first_day"` the window's first day, the default up to 2.3 (raises with `refit`). See [Binary columns and `test_start`](/epftoolbox2/model-pipeline/time-and-calendars/#binary-columns-and-test_start) |
+| `normalise_by`, `bounds`, `zero_when` | str, (low, high), str | `None` | A per-row target: each training row's target divided by its value of the `normalise_by` column and the forecast multiplied by the issue row's, the forecast clipped to `bounds` (in multiples of that scale), and 0 with no fit where the issue row's `zero_when` column is 1. See [Generation targets](/epftoolbox2/models/common-parameters/#generation-targets) |
+| `fit_intercept` | bool | `True` | Keyword-only. scikit-learn's: fit an intercept on the standardised data. `False` fits none, as a study that standardises the target and every column does, see [What the study needs](/epftoolbox2/model-pipeline/week-ahead/#what-the-study-needs) |
 
 Callable predictors accept `(horizon)` or `(horizon, hour)`. See [OLSModel](/epftoolbox2/models/ols/#parameters) for details.
 

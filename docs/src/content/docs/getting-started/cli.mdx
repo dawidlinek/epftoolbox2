@@ -14,9 +14,19 @@ epf --help
 
 ---
 
+`epf --version` prints the installed version.
+
+## Errors
+
+A YAML file that is missing, isn't valid YAML or can't be built into its pipeline prints one line saying why, and a missing
+[extra](/epftoolbox2/getting-started/installation/) or missing model weights print what to install or fetch; both exit with 1,
+without a traceback.
+
+---
+
 ## Interactive Mode
 
-Running `epf` with no arguments launches a wizard-style interactive terminal where you can build and run pipelines without writing any YAML.
+Running `epf` with no arguments launches a wizard-style interactive terminal where you can build and run pipelines without writing any YAML. It needs a terminal: with its input or output redirected, `epf` alone prints one line and exits with 2.
 
 ```bash
 epf
@@ -36,7 +46,7 @@ You'll see a menu with arrow-key navigation:
 ```
 
 **Build & run data pipeline interactively** walks you through:
-1. Adding sources (EntsoeSource, OpenMeteoSource, CsvSource, CalendarSource, EpftoolboxBenchmarkSource) with prompted config
+1. Adding sources (EntsoeSource, OpenMeteoSource, CsvSource, CalendarSource, EpftoolboxBenchmarkSource, PseSource, FuelSource, EcmwfForecastSource) with prompted config
 2. Adding transformers (optional)
 3. Adding validators (optional)
 4. Setting date range and caching
@@ -48,7 +58,7 @@ You'll see a menu with arrow-key navigation:
 1. Loading an input CSV (from a previous data run, with a prompt for the time zone if the file doesn't name it)
 2. Adding models: available columns are shown as a checkbox list for predictor selection
 3. Adding evaluators and exporters
-4. Setting the test period, target column, horizon and resolution (`1h` or `15min`)
+4. Setting the test period, target column, horizon and resolution (`1h`, `15min` or `1D`)
 5. Saving a reusable `model_pipeline.yaml`
 6. Running immediately
 
@@ -70,7 +80,7 @@ epf run experiment.yaml
 
 | Flag | Description |
 |------|-------------|
-| `--model-index N` | Run only `models[N]` (array mode: needs `model_pipeline.save_dir`, see [`epf report`](#epf-report-merge-array-results)) |
+| `--model-index N` | Run only array task `N`: `models[N]`, or its block with `environment.models_per_task` (array mode: needs `model_pipeline.save_dir`, see [`epf report`](#epf-report-merge-array-results)) |
 | `--processes N` | Override `max_processes` |
 | `--threads N` | Override `threads_per_process` |
 | `--dry-run` | Build both pipelines without executing, validates config |
@@ -87,18 +97,34 @@ epf run experiment.yaml --model-index 2
 epf run experiment.yaml --dry-run
 ```
 
+**Exit code:** `0` when everything was made. `1` on an error, and also when the run finished but an exporter failed (a workbook that is
+open in Excel): the other exporters have run by then, the forecasts are in `model_pipeline.save_dir` if it is set, and the exporters that
+failed are printed last, so a script doesn't go on to a file that wasn't written. With a `save_dir`, run the command again or use
+`epf report`: neither fits anything that is already there. `epf report` and `epf model` exit the same way.
+
 ---
 
 ## `epf report`: Merge array results
 
-After a SLURM array in which each task ran one model (`--model-index`), merge every model's JSONL from `model_pipeline.save_dir` and run the evaluators and exporters once. Prints planned vs produced forecasts per model.
+After a SLURM array in which each task ran one model or a [block of them](/epftoolbox2/workflow/overview/#slurm-arrays-one-model-or-a-block-per-task) (`--model-index`), merge every model's results (JSONL or [Parquet](/epftoolbox2/model-pipeline/caching/#parquet-results)) from `model_pipeline.save_dir`, compute the [ensembles](/epftoolbox2/model-pipeline/ensembles/) from them and run the evaluators and exporters once. Prints planned vs produced forecasts per model, and what the ensembles chose.
 
 ```bash
 epf report experiment.yaml
 epf report experiment.yaml --allow-missing   # report the models that have results
 ```
 
-Without `--allow-missing` it fails if any model has no results file.
+Without `--allow-missing` it fails if any model has no results file, naming each of them. With it, an ensemble with a missing member is left out with a warning.
+
+---
+
+## `epf array`: The range of a SLURM array
+
+Print the range of array tasks that cover every model of a workflow, as `sbatch --array=` takes it: `0-` the last index, from the number of models and `environment.models_per_task`. Standard output holds the range and nothing else; logs and a count of the tasks go to standard error. Exits with code 1 if the YAML can't be used. `$SLURM_ARRAY_TASK_ID` need not be set.
+
+```bash
+epf array experiment.yaml             # 5 models, models_per_task: 2 prints 0-2
+sbatch --array=$(epf array experiment.yaml) run_task.sh
+```
 
 ---
 
@@ -107,7 +133,7 @@ Without `--allow-missing` it fails if any model has no results file.
 Run a DataPipeline YAML and save the result as a CSV.
 
 ```bash
-epf data data_pipeline.yaml --start 2022-01-01 --end 2024-01-01 --output data.csv
+epf data data_pipeline.yaml --start 2021-12-01 --end 2024-01-01 --output data.csv
 ```
 
 The CSV keeps the local time zone: the index header names it (e.g. `datetime[Europe/Warsaw]`), and `epf model` and the interactive mode read the data back in that zone, so days and hours match an in-process run.
@@ -124,7 +150,7 @@ The CSV keeps the local time zone: the index header names it (e.g. `datetime[Eur
 
 | Flag | Description |
 |------|-------------|
-| `--cache PATH` | Cache directory or CSV file for source data |
+| `--cache [PATH]` | Without a value, one cache per source under `.cache/sources/`. With a path, the whole merged output in one file (`.csv` or `.parquet`) or, for a directory, one Parquet file per configuration and range there: see [Data Caching](/epftoolbox2/data-pipeline/caching/) |
 
 **Example:**
 
@@ -149,28 +175,193 @@ epf model model_pipeline.yaml \
     --test-end 2024-01-01
 ```
 
+**Required flag:** `--data FILE`, the input CSV file. A window to forecast is also needed: `--test-start` and `--test-end`, `--validation`, or both. With none of them the command exits 1 and says so.
+
+**Optional flags:**
+
+| Flag | Description |
+|------|-------------|
+| `--test-start DATE` | Test period start |
+| `--test-end DATE` | Test period end |
+| `--validation START END` | Validation period, or `--validation previous_year` for each 12 months of the test period served by the 12 months before them. Without a test period only these days are forecast. See [Validation and Test](/epftoolbox2/model-pipeline/validation-and-test/) |
+| `--target COL` | Target column name (default: `price`) |
+| `--horizon N` | Forecast horizon in days: every horizon from 1 to N (default: `7`) |
+| `--horizons LIST` | Only these horizons, in place of `--horizon`: `3-9`, `1,3,7` or `1-3,7`. See [Some horizons only](/epftoolbox2/model-pipeline/time-and-calendars/#some-horizons-only) |
+| `--issue-days DAYS` | Issue forecasts on these weekdays only: weekday names joined by commas, in any case, e.g. `friday` or `monday,thursday` (default: every day). Training is untouched. See [Some weekdays only](/epftoolbox2/model-pipeline/time-and-calendars/#some-weekdays-only) |
+| `--freq {1h,15min,1D}` | Data resolution: one model per hour, per quarter-hour, or per day on a file with one row per date at one time of day (default: `1h`). Must match the data. See [Daily frames](/epftoolbox2/model-pipeline/time-and-calendars/#daily-frames) |
+| `--tz ZONE` | Local time zone of the data (e.g. `Europe/Warsaw`). Overrides the zone named in the file |
+| `--issue-time HH:MM` | Compare every predictor with this issue time before fitting ([information set](/epftoolbox2/model-pipeline/information-set/)). Overrides the YAML's `information_set`, or adds one if it has none |
+| `--issue-timezone ZONE` | Zone of `--issue-time` (default: the YAML's, else `Europe/Brussels`). Without `--issue-time`, the YAML's issue time is kept, or `11:45` if the YAML has no `information_set` |
+| `--availability {none,warn,raise}` | What a predictor known after the issue time does: `warn` lists it and goes on (the default with an issue time), `raise` refuses it before fitting, `none` checks nothing. Overrides the YAML's. `warn` and `raise` need an issue time |
+| `--save-dir DIR` | Save per-model prediction JSONL files to this directory |
+| `--forecast-only` | Skip evaluators and exporters. With `--save-dir` it exits 1 (the directory's forecasts would come back as new ones): drop one of the two |
+| `--allow-manifest-mismatch` | Resume even if `--save-dir`'s [manifest](/epftoolbox2/model-pipeline/caching/) disagrees with this run's configuration (overwrites it) |
+| `--require-manifest` | Refuse to resume from a `--save-dir` that has results but no manifest, instead of warning |
+
+---
+
+## `epf verify`: Check for leaks
+
+Check on sampled issue days that no forecast depends on anything unknown when it is issued: see [Verifying a Pipeline](/epftoolbox2/model-pipeline/verification/). It prints one row per model and what is wrong.
+
+```bash
+epf verify model_pipeline.yaml \
+    --data data.csv \
+    --test-start 2024-01-01 \
+    --test-end 2024-12-31
+```
+
+Exits with code 0 only if every model is `ok`, and with code 1 on a `leak`, an `inconclusive` model, or an error. The YAML needs an `information_set`, or pass `--issue-time`.
+
 **Required flags:**
 
 | Flag | Description |
 |------|-------------|
-| `--data FILE` | Input CSV file |
-| `--test-start DATE` | Test period start |
-| `--test-end DATE` | Test period end |
+| `--data FILE` | Input CSV file, already holding the columns the models use |
+| `--test-start DATE` | First issue day to sample from |
+| `--test-end DATE` | Last issue day to sample from |
 
 **Optional flags:**
 
 | Flag | Description |
 |------|-------------|
 | `--target COL` | Target column name (default: `price`) |
-| `--horizon N` | Forecast horizon in days (default: `7`) |
-| `--freq {1h,15min}` | Data resolution: one model per hour or per quarter-hour (default: `1h`). Must match the data |
+| `--horizon N` | Forecast horizon in days: every horizon from 1 to N (default: `1`, while `epf model` defaults to `7`: pass the horizon you run) |
+| `--horizons LIST` | Only these horizons, in place of `--horizon`: `3-9`, `1,3,7` or `1-3,7`, the list you run |
+| `--issue-days DAYS` | Sample issue days on these weekdays only, as `epf model` takes them: the weekdays you run (default: every day) |
+| `--freq {1h,15min,1D}` | Data resolution: one model per hour, per quarter-hour, or per day on a file with one row per date at one time of day (default: `1h`). Must match the data. See [Daily frames](/epftoolbox2/model-pipeline/time-and-calendars/#daily-frames) |
 | `--tz ZONE` | Local time zone of the data (e.g. `Europe/Warsaw`). Overrides the zone named in the file |
-| `--issue-time HH:MM` | Check every predictor against this issue time before fitting ([information set](/epftoolbox2/model-pipeline/information-set/)). Overrides the YAML's `information_set`, or adds one if it has none |
+| `--issue-time HH:MM` | Issue time to verify against. Overrides the YAML's `information_set`, or adds one if it has none |
 | `--issue-timezone ZONE` | Zone of `--issue-time` (default: the YAML's, else `Europe/Brussels`). Without `--issue-time`, the YAML's issue time is kept, or `11:45` if the YAML has no `information_set` |
-| `--save-dir DIR` | Save per-model prediction JSONL files to this directory |
-| `--forecast-only` | Skip evaluators and exporters |
-| `--allow-manifest-mismatch` | Resume even if `--save-dir`'s [manifest](/epftoolbox2/model-pipeline/caching/) disagrees with this run's configuration (overwrites it) |
-| `--require-manifest` | Refuse to resume from a `--save-dir` that has results but no manifest, instead of warning |
+| `--days N` | Issue days per model (default: `5`) |
+| `--seed N` | Picks the days and the noise (default: `0`) |
+| `--models NAME [NAME ...]` | Names of the models to verify (default: all) |
+| `--no-positive-control` | Skip the check that perturbing what is known moves the forecasts; a pass then only says nothing moved |
+| `--device DEVICE` | Run every model with an attribute named `device` on this one, e.g. `cpu` to verify a GPU model where it is deterministic, and name them; models without one run as they are |
+| `--rerun`, `--no-rerun` | Run each issue day twice first, from other seeds, and call a model whose forecasts differ `inconclusive` (default: for models that predict together, name their items or have a card) |
+| `--co-batch`, `--no-co-batch` | Probe again over runs widened to the other items of each issue day's call (default: as `--rerun`) |
+
+---
+
+## `epf results`: Convert, compact or verify results
+
+Work on the results in a `save_dir` (see [Parquet Results](/epftoolbox2/model-pipeline/caching/#parquet-results)). Each takes
+`--model NAME` for one model's results alone, and takes each model's lock, so it refuses results a run is writing.
+
+```bash
+epf results convert results --to parquet   # every model's JSONL into a Parquet directory; --to jsonl the other way
+epf results compact results                # each (model, year)'s Parquet parts into one; orphans removed
+epf results verify results                 # catalogs, part checksums, orphans, repeated forecast keys
+```
+
+| Action | What it does |
+|--------|--------------|
+| `convert SAVE_DIR --to parquet\|jsonl` | Every record, in its order and with its keys in theirs; the new results are read back and compared with the old ones before those are removed, and the manifest records the format. JSONL to Parquet and back gives the same lines byte for byte. Ensembles are left as they are: every report computes them again |
+| `compact SAVE_DIR` | Merges the parts of each (model, year) into one, keeping every record, and removes files no catalog line lists (what a crash leaves) and parts a compaction superseded. A second compaction changes nothing |
+| `verify SAVE_DIR` | Reads everything and changes nothing: each catalog line's CRC-32, each part's size, sha256 and rows, superseded and orphan files, repeated keys, results in both formats. Prints what it found; exits with code 1 on an error (a damaged catalog or part, two forecasts on one key), 0 when there are only notes (an orphan, a repeat of the same forecast) |
+
+---
+
+## `epf weights`: Fetch, list and verify model weights
+
+The pretrained weights of a family with a model card (see [Licences and Weights](/epftoolbox2/models/licences-and-weights/)). A
+run never downloads: this command is the one that does, into the cache `EPFTOOLBOX2_WEIGHTS_DIR` (default
+`~/.cache/epftoolbox2/weights`), which every run then reads offline.
+
+```bash
+epf weights fetch mypackage.models:MyFamilyModel --accept 'CC-BY-NC-4.0'
+epf weights list
+epf weights verify
+```
+
+| Action | What it does |
+|--------|--------------|
+| `fetch MODEL` | Shows the licence, size, repository, revision and destination, downloads the card's files from Hugging Face and checks each sha256 against the card (says "recorded" where the card pins none). `MODEL` is a registered model class, `module:Class` for one of your own, or `all` (every registered class whose card has weights; a failure doesn't stop the others). A failed download (a gated or missing repository, no network) records nothing. Exits with code 1 when any fetch failed or was refused |
+| `fetch ... --size SIZE` | One of the class's sizes (`_card_variants`) |
+| `fetch ... --accept LICENCE` | Accepts the licence the card names: needed for a non-commercial or revenue-capped one, refused without it before anything downloads. Repeat it for `all` |
+| `fetch ... --revision REV` | The card's revision given explicitly, or another one (a branch, tag or commit name; a path is refused): files whose sha256 differs from the card's are then recorded (runs warn: not the reference weights) instead of refused. Another revision is in its own directory, and a model runs on it with `weights='<repo>@<rev>'` |
+| `list` | What the cache holds: repository and revision, family, files, size, licence (and whether it was accepted), fetch time |
+| `verify` | Re-hashes every file the cache recorded and compares it with its fetch, and names files in its directories that no fetch recorded (`unlisted`); exits with code 1 when a file changed, is missing or is unlisted |
+
+---
+
+## `epf tune`: Run a search in parallel workers
+
+Runs a Python script that runs a `BayesSearch` with `storage=` (a journal file) in N processes, which share its trials (the
+`[tune]` extra; see [Hyper-parameter Search](/epftoolbox2/model-pipeline/hyperparameter-search/#parallel-workers)).
+
+```bash
+epf tune search.py --workers 16
+epf tune --requeue runs/search.journal   # with no worker running: put back the trials killed workers left running
+```
+
+| Flag | What it does |
+|------|--------------|
+| `--workers N` | N processes run the whole script (default 1): the search, then what follows it, such as `result.save`, which writes the same file from each. `MAX_PROCESSES`, if not set, is the usable CPUs divided by N for each worker's model runs. Exits with code 1 if a worker failed |
+| `--requeue JOURNAL...` | Instead of running a script, with no worker running: marks the trials left running in each journal file interrupted and puts them back (a later rung's trial with its parent's settings, a warm-start trial with its own; any other rung-0 slot is proposed again), and sets up a later rung whose creator was killed before it did. Reads no data, so it covers every search of a script. Exits with code 2 for a file that isn't a search's journal |
+
+---
+
+## Live commands: `forecast`, `refit`, `mark-delivered`, `status`, `monitor`, `snapshot`
+
+The commands of a scheduled operation. The first five read a [Workflow YAML](/epftoolbox2/workflow/overview/#the-live-section) with a `live:` section (`save_dir`, `deadline`, `wait_for`, `poll`, `budget`, `timeout`, `retries`, `on_failure`, `grace`, `fit_missing`, `deliver`, `export`); the data range is computed from the models, so the file needs no `data_pipeline.start` and `end`. Each prints a line or a table and **exits with a code your scheduler can act on**. A usage mistake (a flag that doesn't parse) exits with 2, as argparse does.
+
+```bash
+epf forecast experiment.yaml --issue today --ensure --deadline 11:55 --wait-for load_forecast=10:45
+epf refit experiment.yaml --if-due --issue tomorrow
+epf mark-delivered experiment.yaml --issue 2026-10-21 --revision 2 --receipt receipt.json
+epf status experiment.yaml --issue today
+epf monitor experiment.yaml --windows 7,30,90 --alert alerts.yaml
+epf snapshot data_pipeline.yaml --archive archive/de
+```
+
+| Command | Exit codes |
+|---------|-----------|
+| `epf forecast` | `0` every target day from the first rung (also an `--ensure` no-op on such an issue, and an unchanged rerun of it), `10` fallback (complete, a lower rung served some day), `20` skipped (a planned key of the delivered model has no forecast), `30` late (the deadline passed; nothing written but the call line), `75` busy (another call holds `live.lock`), `1` an error (the message is printed, and the call line says so when it could be written) |
+| `epf refit` | `0` fitted, or nothing was due; `1` refused (a training target not yet known by its rule, another call holding the lock) or failed |
+| `epf mark-delivered` | `0` recorded; `1` an unknown or uncommitted revision, a missing receipt, no live directory, another call holding the lock |
+| `epf status` | `0` it read the directory; `1` it could not (no live directory yet) |
+| `epf monitor` | `0`, or `3` when an alert fires; `1` on an error |
+| `epf snapshot` | `0`; `4` when a fetch was written with a warning (no rows, fewer columns than before); `1` when a source has no download in this recording (it failed, ran out of the budget or got none of it), or on an error |
+
+**`epf forecast`** issues one day into `live.save_dir` ([Live Forecasts](/epftoolbox2/operations/live/)) and writes `live.export` (`path` with `{issue}` filled in, `format`, `grid`), relative to the YAML, for a call that has forecasts (not `busy`, `late` or a `--dry-run`). The status line is printed first, then a `note: ...` line for [what the status doesn't say](/epftoolbox2/operations/live/#what-the-status-leaves-out): the models no stored fit serves (run `epf refit` before the first `epf forecast`), and the products a call issued on the spring switch day has no forecast for. If the export then fails, its error is printed and the exit code is `1`, the revision stays committed, and `--ensure` (or any call that writes no new revision) writes the missing file from the committed revision's records. An export file that exists is left alone by those calls.
+
+| Flag | Description |
+|------|-------------|
+| `--issue DAY` | `today` (the default, read in the issue zone on the clock), `tomorrow`, `yesterday` or `YYYY-MM-DD` |
+| `--ensure` | Do nothing, exit `0`, when the issue already has a committed revision (ok or fallback) by the deadline: the safe call for a catch-up slot |
+| `--deadline HH:MM` | No revision is committed after it; replaces `live.deadline` |
+| `--wait-for COLUMN=HH:MM` | Poll until the column has its cells on the issue day's rows (a column the models read there, such as `load_forecast_d+1`), giving up at that time; repeat for more columns, or `rules` alone (mixing them exits 2); replaces `live.wait_for` |
+| `--refresh never` | Read the per-source caches only and send no request |
+| `--dry-run` | Do everything and write nothing (no revision, call line, export, lock file or cache entry): the exit code the call would give |
+| `--as-of INSTANT` | Run on a fake clock that starts at this instant, which must carry a UTC offset (`2026-10-21T08:45+02:00`): sleeps pass at once. **For replays over cached or offline data**: it needs `--refresh never`, because a real fetch would build a past revision on today's values (exit 2 otherwise) |
+
+**`epf refit`** fits and stores each model's fits for the issue day into `live.save_dir/fits/` (see [Stored Fits](/epftoolbox2/model-pipeline/stored-fits/)). `--if-due` fits only what isn't stored with this configuration (a second call changes nothing); without it everything is refitted. `--refresh never` reads the caches only, and is required with `--as-of`, as for `forecast`. `--issue` defaults to `today`; `tomorrow` fits tonight for tomorrow's forecast.
+
+`mark-delivered` records that a revision was delivered, with the receipt file's sha256 and path (what the platform answered: delivering is yours). `--dry-run` checks everything and writes nothing.
+
+**`epf status`** and **`epf mark-delivered`** read the live directory's files alone (`live.json`, the logs): they build no pipeline and need no API key or model extra. `status` lists the issue day's calls (time, revision, status, committed or not), its newest call's deadline, the newest committed revision and its status, and the deliveries.
+
+**`epf monitor`** scores the live directory against what happened ([Monitoring](/epftoolbox2/operations/monitoring/)): it reads the actuals from the workflow's data pipeline for the days the directory has revisions for, cuts each issue day's revisions at `live.deadline` (the deadline each commit recorded when there is none), and passes the workflow's `issue_days`. `--windows 7,30,90` are numbers of issue days. `--alert alerts.yaml` is a YAML list of rules; one that fires prints `ALERT ...` and the exit code is `3`.
+
+**`epf snapshot`** takes no `--as-of` (exit 2): an archive records what the sources answer now, and a fake time would stamp today's values as a past vintage. It records every source's raw download of a DataPipeline (or a workflow's `data_pipeline`) YAML into an [archive](/epftoolbox2/operations/snapshots/): `--days-back N` and `--days-ahead N` (3 and 2) set the range. The key comes from the environment; the library never edits a crontab.
+
+```bash
+epf snapshot data_pipeline.yaml --archive archive/de --budget 10min --timeout 30s --retries 2
+```
+
+| Flag | Description |
+|------|-------------|
+| `--archive DIR` | The archive directory (required) |
+| `--days-back N`, `--days-ahead N` | Whole local days before and after today to download (default 3 and 2) |
+| `--budget DURATION` | The time all downloads may take together: `120s`, `5min`, `2h`, or a number of seconds, as the `live:` section spells them. A source that runs out of it is a `timeout` line in the catalog, one that got none of it a `skipped` line; neither stores a part of an answer |
+| `--deadline HH:MM` | No request is sent after it: a time of today in the data pipeline's `timezone`, or a full timestamp. The earlier of `--budget` and `--deadline` counts |
+| `--timeout DURATION` | Each request's timeout, in place of each source's own |
+| `--retries N` | How often a failed request is asked again, in place of each source's own |
+
+They mean what they mean for a refresh ([Recording within a budget](/epftoolbox2/operations/snapshots/#recording-within-a-budget)). A workflow's `live.budget`, `live.timeout` and `live.retries` are its forecasts' and aren't read here.
+
+In Python, `epftoolbox2.cli.main(argv, clock=None)` runs any command in process and returns its exit code; `clock` is a `FakeClock`.
 
 ---
 
@@ -184,15 +375,28 @@ epf validate model_pipeline.yaml
 epf validate experiment.yaml
 ```
 
-The file type is auto-detected from its top-level keys. Exits with code 1 if validation fails.
+The file type is auto-detected from its top-level keys. Exits with code 1 if validation fails: a key nothing reads is an error too, with
+the closest one named (``model_pipeline: unknown key(s) 'evaluator' (did you mean 'evaluators'?)``).
 
 ---
 
 ## `epf init`: Scaffold template files
 
-Create `experiment.yaml`, `data_pipeline.yaml`, and `model_pipeline.yaml` with placeholder values in the current directory.
+Create `experiment.yaml`, `data_pipeline.yaml`, and `model_pipeline.yaml` in the current directory: a one-model experiment
+(OLS on yesterday's price) over your own prices. They expect `data/prices.csv`, hourly, with a `datetime` column (with a UTC
+offset; times without one are read as UTC) and a `price` column, from 2022-01-01 to 2024-01-01.
 
 ```bash
 epf init
 epf init --force   # overwrite existing files
+
+# with data/prices.csv in place
+epf validate experiment.yaml
+epf run experiment.yaml
+# or step by step
+epf data data_pipeline.yaml --start 2022-01-01 --end 2024-01-01 --output data.csv
+epf model model_pipeline.yaml --data data.csv --test-start 2023-01-01 --test-end 2023-12-31
+epf verify model_pipeline.yaml --data data.csv --test-start 2023-01-01 --test-end 2023-12-31 --issue-time 11:45 --issue-timezone Europe/Warsaw
 ```
+
+Until that file exists, `epf validate` says which file the YAML reads and exits with 1.

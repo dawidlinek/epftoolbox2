@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from ..._native_periods import read_naive_as_utc
 from .._market_timezone import resolve as _resolve_timezone
 from .._market_timezone import require as _require_timezone
 from .base import Transformer
@@ -94,6 +95,10 @@ class TimezoneTransformer(Transformer):
     def _require_market_timezone(self) -> str:
         return _require_timezone(self.market_timezone, "TimezoneTransformer.target_tz")
 
+    def lookback_days(self) -> int:
+        """Its output on a row reads the row's own local day only."""
+        return 0
+
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
         if not isinstance(df.index, pd.DatetimeIndex):
             raise ValueError("DataFrame index must be a DatetimeIndex")
@@ -103,6 +108,7 @@ class TimezoneTransformer(Transformer):
 
         if result.index.tz is None:
             result.index = result.index.tz_localize("UTC").tz_convert(tz)
+            read_naive_as_utc(result)
         else:
             result.index = result.index.tz_convert(tz)
 

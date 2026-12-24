@@ -1,8 +1,6 @@
 import html
 import re
-import time
 import xml.etree.ElementTree as ET
-from email.utils import parsedate_to_datetime
 from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -17,8 +15,10 @@ from rich.progress import (
     TaskProgressColumn,
     TimeRemainingColumn,
 )
+from epftoolbox2._clock import current_clock
 from epftoolbox2.logging import get_logger
 from .._market_timezone import resolve as _resolve_timezone
+from . import _http
 from .base import DataSource
 
 # Bump whenever the output for the same parameters changes, so that cached frames are rebuilt instead of served.
@@ -240,6 +240,10 @@ _PERIOD_COLUMN_PREFIXES = {
     "installed_capacity_": "P1Y",
 }
 
+# Bidding zones whose A44 document also carries the EXAA auction (classificationSequence position 2) next to SDAC.
+EXAA_AREAS = ("AT", "DE_LU")  # DE_AT_LU (before 2018-10-01) has none: checked live on 2018-01-15 and 2018-07-15
+_EXAA_SEQUENCE = "2"
+
 VALID_TYPES = ("load", "generation", "price", "transfer_capacity", "installed_capacity")
 
 _RESOLUTION_RE = re.compile(r"^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$")
@@ -286,19 +290,6 @@ def _combine(parts: List[pd.Series]) -> pd.Series:
     return combined[~combined.index.duplicated(keep="first")]
 
 
-def _retry_after_seconds(value: Optional[str]) -> Optional[float]:
-    if not value:
-        return None
-    try:
-        return max(0.0, float(value))
-    except ValueError:
-        pass
-    try:
-        return max(0.0, (parsedate_to_datetime(value) - pd.Timestamp.now(tz="UTC")).total_seconds())
-    except (TypeError, ValueError):
-        return None
-
-
 def _acknowledgement_reason(text: str) -> Optional[str]:
     """The <Reason><text> of an ENTSO-E Acknowledgement document."""
     match = re.search(r"<Reason>.*?<text>(.*?)</text>", text or "", re.S)
@@ -321,6 +312,11 @@ class EntsoeSource(DataSource):
     ``fetch(start, end)`` returns the half-open range [start, end) with a UTC index. Prices come on a uniform grid:
     hourly (quarter-hours averaged into hours) with ``prefer_15min=False``, 15-minute (hourly periods step-filled)
     with ``prefer_15min=True``. Other series keep the resolution ENTSO-E publishes.
+
+    ``price`` is the single day-ahead coupling (SDAC) price. For ``CH``, which is not in SDAC, it is the Swiss
+    day-ahead auction (closing 11:00 local time on D-1). ``price_exaa=True`` (AT and DE_LU only, with ``"price"`` in
+    ``type``; ENTSO-E publishes no EXAA for DE_AT_LU) adds a ``price_exaa`` column: the EXAA auction (A44,
+    classificationSequence position 2), cleared at 10:15 on D-1, before SDAC, on the same grid as ``price``.
 
     The week-ahead daily columns (``load_forecast_daily_min/max``, A31) hold one value per **this area's own**
     local day D. When this source is part of a ``DataPipeline``, that value is stamped at the *market's* local
@@ -356,6 +352,7 @@ class EntsoeSource(DataSource):
         prefer_15min: bool = False,
         neighbours: Optional[Union[List[str], str]] = None,
         prefix: str = "",
+        price_exaa: bool = False,
     ):
         self.country_code = country_code
         self.api_key = api_key
@@ -365,6 +362,7 @@ class EntsoeSource(DataSource):
             neighbours = [n.strip() for n in neighbours.split(",") if n.strip()]
         self.neighbours = list(neighbours) if neighbours else None
         self.prefix = prefix or ""
+        self.price_exaa = price_exaa
         self._area_name, self._area_code = lookup_area(country_code)
         self._timezone = AREA_TIMEZONES.get(self._area_name, _DEFAULT_TIMEZONE)
         self.session = requests.Session()
@@ -437,6 +435,22 @@ class EntsoeSource(DataSource):
         if not isinstance(self.prefix, str):
             raise ValueError(f"prefix must be a string, got {self.prefix!r}")
 
+        if not isinstance(self.price_exaa, bool):
+            raise ValueError(f"price_exaa must be True or False, got {self.price_exaa!r}")
+        if self.price_exaa:
+            if "price" not in self.type:
+                raise ValueError("price_exaa=True adds a column to the prices, so type must include 'price'")
+            if self._area_name not in EXAA_AREAS:
+                raise ValueError(
+                    f"price_exaa=True is available for {' and '.join(EXAA_AREAS)} only (the EXAA auction is "
+                    f"published by ENTSO-E for those zones), not for '{self.country_code}'"
+                    + (
+                        ": ENTSO-E publishes no EXAA position 2 for DE_AT_LU (checked live 2026-11-18)"
+                        if self._area_name == "DE_AT_LU"
+                        else ""
+                    )
+                )
+
         return True
 
     def fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
@@ -446,7 +460,7 @@ class EntsoeSource(DataSource):
         if end <= start:
             raise ValueError(f"End timestamp ({end}) must be after start timestamp ({start})")
 
-        start_time = time.time()
+        start_time = current_clock().monotonic()
 
         chunks = self._generate_chunks(start, end, months=3)
 
@@ -457,6 +471,7 @@ class EntsoeSource(DataSource):
         # that lands mid-hour splits that hour's quarter-hours across two API responses, and gridding each chunk
         # on its own would see an incomplete hour in both and drop it.
         price_by_resolution: Dict[pd.Timedelta, List[pd.Series]] = {}
+        exaa_by_resolution: Dict[pd.Timedelta, List[pd.Series]] = {}
 
         with Progress(
             SpinnerColumn(),
@@ -482,6 +497,9 @@ class EntsoeSource(DataSource):
                         for step, series in chunk_data.get("price", {}).items():
                             if series is not None and not series.empty:
                                 price_by_resolution.setdefault(step, []).append(series)
+                        for step, series in chunk_data.get("price_exaa", {}).items():
+                            if series is not None and not series.empty:
+                                exaa_by_resolution.setdefault(step, []).append(series)
                         continue
                     chunk_df = chunk_data.get(dtype)
                     if chunk_df is not None and not chunk_df.empty:
@@ -490,9 +508,13 @@ class EntsoeSource(DataSource):
 
         if "price" in self.type:
             merged = {step: _combine(parts) for step, parts in price_by_resolution.items()}
-            graded = self._prices_to_grid(merged)
-            if not graded.empty:
-                all_results["price"].append(pd.DataFrame({"price": graded}))
+            price_columns = {"price": self._prices_to_grid(merged)}
+            if self.price_exaa:
+                exaa_merged = {step: _combine(parts) for step, parts in exaa_by_resolution.items()}
+                price_columns["price_exaa"] = self._prices_to_grid(exaa_merged)
+            price_columns = {name: series for name, series in price_columns.items() if not series.empty}
+            if price_columns:
+                all_results["price"].append(pd.DataFrame(price_columns))
 
         dataframes = []
         for dtype in self.type:
@@ -508,7 +530,7 @@ class EntsoeSource(DataSource):
             self._warn_on_late_start(dtype, df, start)
             dataframes.append(df)
 
-        elapsed = time.time() - start_time
+        elapsed = current_clock().monotonic() - start_time
         if not dataframes:
             self.logger.warning(
                 f"ENTSOE [{self._area_name}]: no {', '.join(self.type)} data between {start} and {end} "
@@ -517,7 +539,7 @@ class EntsoeSource(DataSource):
             return pd.DataFrame()
 
         self._log_success(elapsed)
-        result = pd.concat(dataframes, axis=1)
+        result = pd.concat(dataframes, axis=1, sort=True)
         if self.prefix:
             result.columns = [f"{self.prefix}_{column}" for column in result.columns]
         return result
@@ -549,6 +571,8 @@ class EntsoeSource(DataSource):
         if "price" in self.type:
             # Ungridded: by native resolution. Gridding happens once in fetch(), over all chunks together.
             result["price"] = self._fetch_price_raw(start, end)
+            if self.price_exaa:
+                result["price_exaa"] = self._fetch_price_raw(start, end, sequence=_EXAA_SEQUENCE)
 
         if "transfer_capacity" in self.type:
             result["transfer_capacity"] = self._fetch_transfer_capacity(start, end)
@@ -652,7 +676,7 @@ class EntsoeSource(DataSource):
         if not dfs:
             return pd.DataFrame()
 
-        return pd.concat(dfs, axis=1)
+        return pd.concat(dfs, axis=1, sort=True)
 
     def _fetch_generation(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
         dfs = []
@@ -680,20 +704,24 @@ class EntsoeSource(DataSource):
         dfs.append(self._parse_generation(xml).add_prefix("generation_").add_suffix("_forecast"))
 
         dfs = [df for df in dfs if not df.empty]
-        return pd.concat(dfs, axis=1) if dfs else pd.DataFrame()
+        return pd.concat(dfs, axis=1, sort=True) if dfs else pd.DataFrame()
 
-    def _fetch_price_raw(self, start: pd.Timestamp, end: pd.Timestamp) -> Dict[pd.Timedelta, pd.Series]:
-        """Day-ahead prices for one chunk, by native resolution and not yet put on a grid (see fetch())."""
-        xml = self._api_request(
-            {
-                "documentType": "A44",
-                "in_Domain": self._area_code,
-                "out_Domain": self._area_code,
-            },
-            start,
-            end,
-        )
-        return self._parse_prices(xml)
+    def _fetch_price_raw(
+        self, start: pd.Timestamp, end: pd.Timestamp, sequence: Optional[str] = None
+    ) -> Dict[pd.Timedelta, pd.Series]:
+        """Day-ahead prices for one chunk, by native resolution and not yet put on a grid (see fetch()).
+
+        Without ``sequence`` the request is the plain A44 one and SDAC is kept. With ``sequence="2"`` the request asks
+        for classificationSequence position 2, the EXAA auction of AT and DE_LU."""
+        params = {
+            "documentType": "A44",
+            "in_Domain": self._area_code,
+            "out_Domain": self._area_code,
+        }
+        if sequence is not None:
+            params["classificationSequence_AttributeInstanceComponent.position"] = sequence
+        xml = self._api_request(params, start, end)
+        return self._parse_prices(xml, sequence=sequence)
 
     def _fetch_transfer_capacity(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
         """Day-ahead forecasted transfer capacity (A61, contract type A01) per direction and neighbour, in MW.
@@ -741,62 +769,50 @@ class EntsoeSource(DataSource):
 
     def _api_request(self, params: Dict, start: pd.Timestamp, end: pd.Timestamp) -> Optional[str]:
         """GET one document. Returns None for "No matching data"; retries 429/5xx and network errors; raises
-        EntsoeApiError otherwise. The key travels in the SECURITY_TOKEN header, never in the URL."""
+        EntsoeApiError otherwise. The key travels in the SECURITY_TOKEN header, never in the URL. Every error raised
+        is redacted and carries no exception context (`_http.request` raises outside its `except`)."""
         query = dict(params, periodStart=self._format_time(start), periodEnd=self._format_time(end))
         label = "/".join(v for v in (params.get("documentType"), params.get("processType")) if v)
         label = f"{label} {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC"
-        error = ""
-        fatal = None
+        where = f"ENTSOE [{self._area_name}]: {label}"
 
-        for attempt in range(self.MAX_RETRIES + 1):
-            wait = None
-            try:
-                response = self.session.get(
-                    url=self.API_URL,
-                    params=query,
-                    headers={"SECURITY_TOKEN": self.api_key},
-                    timeout=self.REQUEST_TIMEOUT,
+        def read(response) -> Union[None, str, _http.Retry]:
+            status = response.status_code
+            text = response.text
+            if "No matching data found" in text:
+                self.logger.warning(f"ENTSOE [{self._area_name}]: no matching data for {label}")
+                return None
+            if status < 400 and "Acknowledgement_MarketDocument" not in text[:1000]:
+                return text
+            reason = _acknowledgement_reason(text) or response.reason or text[:200]
+            error = f"HTTP {status}: {reason}"
+            if status < 400 or (status != 429 and status < 500):
+                raise EntsoeApiError(self._redact(f"{where} failed with {error}"))
+            return _http.Retry(error, wait=_http.retry_after_seconds(response.headers.get("Retry-After")))
+
+        def log(attempt: int, retries: int, retry: _http.Retry, wait: Optional[float]) -> None:
+            if wait is not None:
+                self.logger.warning(
+                    self._redact(f"{where}: {retry.error}; retrying in {wait:.0f} s ({attempt + 1}/{retries})")
                 )
-            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
-                error = f"{type(exc).__name__}: {exc}"
-            except requests.RequestException as exc:
-                # Not retried. Record the message and raise once we're outside the except block, like the
-                # retries-exhausted raise below: raising here would leave __context__ pointing at exc even
-                # with `from None`, which only clears __cause__ and traceback display.
-                fatal = self._redact(f"ENTSOE [{self._area_name}]: {label} failed: {exc}")
-                break
-            else:
-                status = response.status_code
-                text = response.text
-                if "No matching data found" in text:
-                    self.logger.warning(f"ENTSOE [{self._area_name}]: no matching data for {label}")
-                    return None
-                if status < 400 and "Acknowledgement_MarketDocument" not in text[:1000]:
-                    return text
-                reason = _acknowledgement_reason(text) or response.reason or text[:200]
-                error = f"HTTP {status}: {reason}"
-                if status < 400 or (status != 429 and status < 500):
-                    raise EntsoeApiError(self._redact(f"ENTSOE [{self._area_name}]: {label} failed with {error}"))
-                wait = _retry_after_seconds(response.headers.get("Retry-After"))
 
-            if attempt == self.MAX_RETRIES:
-                break
-            if wait is None:
-                wait = self.RETRY_BACKOFF_SECONDS * 2**attempt
-            wait = min(wait, self.MAX_RETRY_WAIT_SECONDS)
-            self.logger.warning(
-                self._redact(
-                    f"ENTSOE [{self._area_name}]: {label}: {error}; retrying in {wait:.0f} s "
-                    f"({attempt + 1}/{self.MAX_RETRIES})"
-                )
-            )
-            time.sleep(wait)
-
-        if fatal is not None:
-            raise EntsoeApiError(fatal)
-
-        raise EntsoeApiError(
-            self._redact(f"ENTSOE [{self._area_name}]: {label} failed after {self.MAX_RETRIES + 1} attempts: {error}")
+        return _http.request(
+            self.session,
+            self.API_URL,
+            params=query,
+            headers={"SECURITY_TOKEN": self.api_key},
+            timeout=self.REQUEST_TIMEOUT,
+            retries=self.MAX_RETRIES,
+            backoff=self.RETRY_BACKOFF_SECONDS,
+            max_wait=self.MAX_RETRY_WAIT_SECONDS,
+            read=read,
+            refuse=lambda exc: EntsoeApiError(self._redact(f"{where} failed: {exc}")),
+            give_up=lambda last, attempts: EntsoeApiError(
+                self._redact(f"{where} failed after {attempts} attempts: {last.error}")
+            ),
+            log=log,
+            label=where,
+            redact=self._redact,
         )
 
     def _redact(self, text: str) -> str:
@@ -835,20 +851,22 @@ class EntsoeSource(DataSource):
             return pd.DataFrame()
         return pd.DataFrame({name: _combine(parts) for name, parts in columns.items()}).sort_index()
 
-    def _parse_prices(self, xml_text: Optional[str]) -> Dict[pd.Timedelta, pd.Series]:
-        """Day-ahead prices by native resolution. Only the SDAC series is kept: classificationSequence position 1,
-        or no classificationSequence. DE_LU and AT also publish a separate 15-minute auction as position 2."""
+    def _parse_prices(self, xml_text: Optional[str], sequence: Optional[str] = None) -> Dict[pd.Timedelta, pd.Series]:
+        """Day-ahead prices by native resolution. By default only the SDAC series is kept: classificationSequence
+        position 1, or no classificationSequence. DE_LU and AT also publish a separate 15-minute auction (EXAA) as
+        position 2, kept only with ``sequence="2"`` and then the only series kept."""
         by_resolution: Dict[pd.Timedelta, List[pd.Series]] = {}
         skipped = set()
+        accepted = (None, "1") if sequence is None else (sequence,)
         for meta, series in self._parse_timeseries(xml_text, "price.amount"):
-            if meta["sequence"] not in (None, "1"):
+            if meta["sequence"] not in accepted:
                 skipped.add(meta["sequence"])
                 continue
             step = parse_resolution(meta["resolution"])
             if not isinstance(step, pd.Timedelta):
                 continue
             by_resolution.setdefault(step, []).append(series)
-        if skipped and not by_resolution:
+        if skipped and not by_resolution and sequence is None:
             self.logger.warning(
                 f"ENTSOE [{self._area_name}]: only price series with classificationSequence {sorted(skipped)} were "
                 "published; they are not the day-ahead coupling price and were ignored"
@@ -982,6 +1000,8 @@ class EntsoeSource(DataSource):
             config["neighbours"] = sorted(lookup_area(n)[0] for n in self.neighbours)
         if self.prefix:
             config["prefix"] = self.prefix
+        if self.price_exaa:
+            config["price_exaa"] = True
         # Only "load" fetches week-ahead daily values (A31), whose local-midnight anchor depends on this (see
         # _daily_zone): a pipeline bound to a different market zone must not share a cache entry with another.
         if "load" in self.type:

@@ -9,112 +9,202 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from epftoolbox2.evaluators import rMAEEvaluator
-from epftoolbox2.information_set import Availability, InformationSet, perturb_unknown
-from epftoolbox2.models import OLSModel
-from epftoolbox2.results.report import EvaluationReport
-from tests.synthetic import PREDICTORS, calendar_shift, make_market_data
+from epftoolbox2.data.transformers import DailyProfileTransformer
+from epftoolbox2.information_set import Availability, InformationSet
 
 
-@pytest.fixture(autouse=True)
-def single_process(monkeypatch):
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="criterion='cv' cuts its five blocks by rows: the two rows of a doubled autumn hour can fall on either side of an edge",
+)
+def test_cv_keeps_both_rows_of_a_doubled_autumn_hour_in_one_block(monkeypatch):
+    """On a Warsaw frame 2023-10-29 02:00 happens twice: two training rows of period 2 with one date and one target. Issued on
+    2023-11-08 with a 49-row window, `LEARModel(criterion="cv")` cuts those rows at 10, 20, 30 and 40 (KFold's sizes) and the
+    pair sits at rows 39 and 40, so the fold that holds out the last block trains on one copy and is scored on the other. Over
+    September to December that is 4 of 2928 fits at W 49 and 56 and 3 at 84 (about 0.05 % of hourly keys); moving the edge
+    changed 2 of the 4 W-49 forecasts, by 0.03 and 0.07 EUR/MWh. Frames through DSTNormalizeTransformer have no doubled rows."""
+    import epftoolbox2.models.lear as lear_module
+    from epftoolbox2.models import LEARModel
+    from tests.models.test_lear import NAMES, InProcessPool, with_noise
+    from tests.synthetic import make_market_data
+
     monkeypatch.setenv("MAX_PROCESSES", "1")
     monkeypatch.setenv("THREADS_PER_PROCESS", "1")
+    monkeypatch.setattr("epftoolbox2.models.base.ProcessPoolExecutor", InProcessPool)
+    blocks_of = lear_module.cv_stats
+    seen = []
 
+    def noting(x, y, folds=5):
+        stats = blocks_of(x, y, folds)
+        edges = np.cumsum([block.n for block in stats.blocks])[:-1]
+        pairs = np.flatnonzero(np.asarray(y)[1:] == np.asarray(y)[:-1]) + 1  # row i and i - 1: the doubled hour
+        seen.extend((int(i), tuple(int(e) for e in edges)) for i in pairs)
+        return stats
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="rMAE divides MAEs computed on different forecast sets")
-def test_rmae_compares_models_on_shared_forecast_keys():
-    def row(run_date, hour, prediction, actual):
-        target = (pd.Timestamp(run_date) + pd.Timedelta(days=1)).date().isoformat()
-        return {"run_date": run_date, "target_date": target, "hour": hour, "horizon": 1, "day_in_test": 0,
-                "prediction": prediction, "actual": actual}  # fmt: skip
-
-    benchmark = [row("2024-01-01", 0, 11.0, 10.0), row("2024-01-01", 1, 19.0, 10.0)]  # errors 1 and 9
-    candidate = [row("2024-01-01", 0, 12.0, 10.0)]  # error 2; the hour-1 forecast is missing
-
-    report = EvaluationReport({"base": benchmark, "model": candidate}, [rMAEEvaluator(base_model="base")])
-    summary = report.summary().set_index("model")
-
-    # On the shared key the candidate's error is 2 vs the benchmark's 1.
-    assert summary.loc["model", "rMAE"] == pytest.approx(2.0)
-
-
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="duplicated hour after fall-back DST shifts the training cut by one row"
-)
-@pytest.mark.parametrize("run_day", ["2023-10-30", "2023-10-31"])
-def test_no_lookahead_in_days_after_fall_back_dst(run_day):
-    df = make_market_data(start="2023-08-01", days=120, noise=5.0, seed=1)
-    predictors = PREDICTORS + ["price_d-1"]
-    scrambled = df.copy()
-    future = pd.Series(df.index.date >= pd.Timestamp(run_day).date(), index=df.index)
-    scrambled.loc[future, "price"] = 1e4 + np.arange(future.sum())
-    scrambled["price_d-1"] = calendar_shift(scrambled["price"], -1)
-
-    def predictions(data):
-        ref = OLSModel(predictors, training_window=40).run(data, test_start=run_day, test_end=run_day, horizon=2)
-        return {(r["hour"], r["horizon"]): r["prediction"] for r in ref._results}
-
-    original, perturbed = predictions(df), predictions(scrambled)
-    changed = [key for key in original if abs(original[key] - perturbed[key]) > 1e-9]
-    assert changed == []
-
-
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="on the spring DST day the missing hour uses the previous day's row"
-)
-def test_spring_dst_day_forecasts_carry_their_own_target():
-    df = make_market_data(noise=5.0, seed=1)
-    ref = OLSModel(PREDICTORS, training_window=40).run(df, test_start="2023-03-26", test_end="2023-03-26", horizon=2)
-
-    produced = {(r["hour"], r["horizon"]) for r in ref._results}
-    mislabelled = [
-        (r["hour"], r["horizon"])
-        for r in ref._results
-        if r["actual"]
-        != pytest.approx(df.loc[pd.Timestamp(f"{r['target_date']} {r['hour']:02d}:00", tz=df.index.tz), "price"])
-    ]
-    assert mislabelled == []
-    assert len(produced) == ref.count
+    monkeypatch.setattr(lear_module, "cv_stats", noting)
+    frame = with_noise(make_market_data(start="2023-07-01", days=190, noise=5.0, seed=3, horizon=1))
+    LEARModel(NAMES, training_window=49, criterion="cv").run(frame, "2023-11-08", "2023-11-08", horizon=1)
+    if not seen:
+        pytest.fail("no fit held both rows of the doubled hour: the case isn't exercised")
+    assert all(i not in edges for i, edges in seen), seen
 
 
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="issue time inside the data zone's repeated autumn hour is compared in wall-clock minutes, not UTC instants",
+    reason="LassoCVModel cuts its folds by rows: the two rows of a doubled autumn hour can fall on either side of an edge",
 )
-def test_weather_cutoff_known_after_issue_across_the_repeated_autumn_hour():
-    """A New York index, issue time 01:30 on 2024-11-03 (ambiguous: that day repeats 01:00-02:00), resolves to
-    its earliest reading, 05:30Z. A weather_cutoff value known at 06:00Z (run="00", delay="6h") is therefore
-    not yet known -- but the comparison is done in New York wall-clock minutes (01:00 < 01:30), not the UTC
-    instants (06:00Z > 05:30Z), so it is let through unperturbed."""
-    idx = pd.date_range("2024-11-01", "2024-11-05", freq="1h", tz="America/New_York")
-    data = pd.DataFrame({"temp": np.arange(len(idx), dtype=float)}, index=idx)
-    info = InformationSet("01:30", "America/New_York", rules={"temp": Availability.weather_cutoff("00", "6h")})
+@pytest.mark.parametrize("engine", ["off", "on"])
+def test_lassocv_keeps_both_rows_of_a_doubled_autumn_hour_in_one_fold(monkeypatch, engine):
+    """The same defect as `criterion="cv"` above, in `LassoCVModel` on both of its paths: `engine="off"` hands the rows to
+    scikit-learn's `LassoCV(cv=5)`, whose KFold counts rows, and `engine="on"` cuts the same blocks from the span's rows
+    (`_cv_stats.block_rows`). On the Warsaw frame of 2023 the 2023-10-29 rows of period 2 share a date and a target; issued on
+    2023-11-08 with a 49-day window they sit at rows 39 and 40 and the last fold starts at 40, so it is scored on one copy by a
+    fit that trained on the other. On this frame over November and December that is 4 fits at W 49 and 56 and 3 at 84, all of
+    period 2; moving the edge by a row changed the penalty and the forecast of all 4 at W 49 (by up to 0.07 EUR/MWh) and of 1
+    at W 56 (0.02). Frames through DSTNormalizeTransformer have no doubled rows."""
+    from sklearn.model_selection import check_cv
 
-    perturbed, _counts, unchecked = perturb_unknown(data, "2024-11-03", info, freq="1h")
+    from epftoolbox2.models import LassoCVModel
+    from epftoolbox2.models._engine_worker import EngineFits
+    from epftoolbox2.models._worker import current_fit
+    from epftoolbox2.pipelines import ModelPipeline
+    from tests.models.test_engine_groups import InProcessPool as EnginePool
+    from tests.models.test_lear import InProcessPool
+    from tests.synthetic import PREDICTORS, make_market_data
 
-    assert unchecked == []
-    nov_3 = np.asarray(data.index.tz_localize(None).normalize() == pd.Timestamp("2024-11-03"))
-    assert (perturbed.loc[nov_3, "temp"].to_numpy() != data.loc[nov_3, "temp"].to_numpy()).all()
+    monkeypatch.setenv("MAX_PROCESSES", "1")
+    monkeypatch.setenv("THREADS_PER_PROCESS", "1")
+    monkeypatch.setattr("epftoolbox2.models.base.ProcessPoolExecutor", InProcessPool)
+    monkeypatch.setattr("epftoolbox2.models._engine.ProcessPoolExecutor", EnginePool)
+    seen = []  # of each fit holding a date twice: the second row of the pair, and the row each fold after the first starts at
+
+    def note(days, edges):
+        seen.extend((int(i), tuple(int(e) for e in edges)) for i in np.flatnonzero(days[1:] == days[:-1]) + 1)
+
+    if engine == "off":
+        fit_predict = LassoCVModel._fit_predict
+
+        def noting(self, train_x, train_y, test_x):
+            folds = check_cv(self._estimator().cv).split(train_x, train_y)
+            note(np.asarray(current_fit().row_days), sorted(int(held_out.min()) for _, held_out in folds)[1:])
+            return fit_predict(self, train_x, train_y, test_x)
+
+        monkeypatch.setattr(LassoCVModel, "_fit_predict", noting)
+    else:
+        statistics = EngineFits._statistics
+
+        def noting(self, fit):
+            made = statistics(self, fit)
+            days = self.spans.hour_arrays[fit.period]["days"][fit.rows][fit.finite]
+            note(days, np.cumsum([block.n for block in made.stats.blocks])[:-1])
+            return made
+
+        monkeypatch.setattr(EngineFits, "_statistics", noting)
+    pipeline = ModelPipeline(engine=engine)
+    pipeline.add_model(LassoCVModel(PREDICTORS + ["price_d-1"], training_window=49, name="lasso"))
+    frame = make_market_data(start="2023-07-01", days=190, noise=5.0, seed=3, horizon=1)
+    pipeline.run(frame, "2023-11-08", "2023-11-08", horizon=1)
+    if not seen:
+        pytest.fail("no fit held both rows of the doubled hour: the case isn't exercised")
+    assert all(i not in edges for i, edges in seen), seen
 
 
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="realised/weather_run availability adds elapsed time to a wall-clock number instead of a UTC instant",
+    reason="a first_day run resumed over an earlier test start mixes masks read on two first days in one file, without an error",
 )
-def test_realised_load_actual_known_after_issue_across_a_spring_forward():
-    """A Warsaw index, issue time 03:30 on the 2024-03-31 spring-forward day (01:30Z). load_actual at 01:00 CET
-    (00:00Z) is realised 1h after its period plus a 1h delay -- known at 02:00Z, after the 01:30Z issue -- but
-    `point + step + delay` adds those as wall-clock minutes (01:00 + 1h + 1h = 03:00), which reads as before the
-    issue time's own wall-clock reading (03:30), so it is let through unperturbed."""
-    idx = pd.date_range("2024-03-29", "2024-04-02", freq="1h", tz="Europe/Warsaw")
-    data = pd.DataFrame({"load_actual": np.arange(len(idx), dtype=float)}, index=idx)
-    info = InformationSet("03:30", "Europe/Warsaw")  # default rules: load_actual = Availability.realised("1h")
+def test_a_first_day_run_resumed_over_an_earlier_start_equals_the_fresh_run(monkeypatch, tmp_path):
+    """`binary_mask="first_day"` (the default up to 2.3), fixed list, no validation or predictor function: a run over [S+5, E]
+    and then one over [S, E] into the same `save_to` resumes without a word. The stored records read their mask on S+5, the new
+    ones on S, so with `turning` 0/1 on S and continuous from S+3 (`OLSModel(MASKED, 21)`, spring frame) 286 of 812 records over
+    [S, E] differ from a fresh [S, E] run. Correct is the fresh run's records or a refusal. The default, `"fit"`, gives 0
+    differences (`tests/models/test_binary_mask.py`)."""
+    from tests.models.test_binary_mask import InProcessPool, resumed_and_fresh
 
-    perturbed, _counts, unchecked = perturb_unknown(data, "2024-03-31", info, freq="1h")
+    monkeypatch.setenv("MAX_PROCESSES", "1")
+    monkeypatch.setenv("THREADS_PER_PROCESS", "1")
+    monkeypatch.setattr("epftoolbox2.models.base.ProcessPoolExecutor", InProcessPool)
 
-    assert unchecked == []
-    row = pd.Timestamp("2024-03-31 01:00", tz="Europe/Warsaw")
-    assert perturbed.loc[row, "load_actual"] != data.loc[row, "load_actual"]
+    resumed, fresh = resumed_and_fresh("first_day", tmp_path)
+
+    assert len(fresh) > 0
+    assert resumed == fresh, f"{len(set(resumed) ^ set(fresh)) // 2} of {len(fresh)} records differ from the fresh run"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="a 'published' row model's last issue days train on targets after test_end, which data_columns_hash doesn't cover",
+)
+def test_a_resume_over_another_target_after_test_end_gives_the_fresh_run(monkeypatch, tmp_path):
+    """`newest_target="published"` issued at 14:00, when the prices of D+1 are out: at h=2 the newest training target of the
+    last issue day is the price of the day after `test_end` (k = 1), which the manifest's `data_columns_hash` (rows up to
+    `test_end`) doesn't cover. The h=1 records are deleted and the run resumed over a frame whose price of that day moved by 50:
+    the resume is accepted, and the last day's 24 records at h=2, kept, aren't what a fresh run on that frame gives. Correct is
+    the fresh run's records or a refusal (`ManifestMismatchError`). A model that reads history hashes what it reads after
+    `test_end` (`Manifest.history_ahead`)."""
+    import json
+
+    from epftoolbox2.models import OLSModel
+    from epftoolbox2.pipelines import ModelPipeline
+    from epftoolbox2.results.manifest import ManifestMismatchError
+    from tests.models.test_newest_target import InProcessPool
+    from tests.synthetic import PREDICTORS, make_market_data
+
+    monkeypatch.setenv("MAX_PROCESSES", "1")
+    monkeypatch.setenv("THREADS_PER_PROCESS", "1")
+    monkeypatch.setattr("epftoolbox2.models.base.ProcessPoolExecutor", InProcessPool)
+    frame = make_market_data(start="2023-01-01", days=120, horizon=2)
+    rules = {name: Availability.published("10:00", 7) for name in ("load", "wind")}
+    rules.update(is_weekend=Availability.static(), is_weekday=Availability.static())
+    info = InformationSet("14:00", rules=rules)
+    changed = frame.copy()
+    changed.loc["2023-03-11", "price"] += 50.0
+    test = ("2023-03-01", "2023-03-10")
+
+    def run(data, save_dir):
+        out = ModelPipeline(information_set=info)
+        out.add_model(OLSModel(PREDICTORS, 28, newest_target="published", name="OLS"))
+        out.run(data, *test, horizon=2, save_dir=save_dir)
+        path = ModelPipeline.results_path(save_dir, type("Ref", (), {"name": "OLS"}), "jsonl")
+        return path, {
+            (r["run_date"], r["hour"], r["horizon"]): r.get("prediction")
+            for r in map(json.loads, path.read_text().splitlines())
+        }
+
+    _, fresh = run(changed, tmp_path / "fresh")
+    path, _ = run(frame, tmp_path / "resumed")
+    path.write_text("".join(f"{line}\n" for line in path.read_text().splitlines() if json.loads(line)["horizon"] != 1))
+    try:
+        _, resumed = run(changed, tmp_path / "resumed")
+    except ManifestMismatchError:
+        return
+    stale = sorted(key for key in fresh if resumed.get(key) != fresh[key])
+    assert resumed == fresh, f"{len(stale)} of {len(fresh)} records aren't the fresh run's, e.g. {stale[:3]}"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="an information set that wasn't told a profile's slot length (no `with_source_rules` of its transformer: "
+    "`ModelPipeline.load`, the CLI, a hand-built set) reads each `_sNN` as a quarter-hour",
+)
+def test_a_half_hour_profile_slot_is_judged_at_its_own_time_without_being_told():
+    """The same as the judged-at-its-own-time test next to `InformationSet`, with the information set not told the slot length:
+    `load_actual_s30` (15:00, an hourly row known at 17:00) is read as quarter-hour 30 (07:30, known 08:45) and accepted at every
+    period of an 11:45 issue, and `_s20` (10:00, known 12:00) as 05:00. A warning says so (`_warn_untold_slot`); what would
+    judge it is `with_source_rules([..., transformer])`."""
+    index = pd.date_range("2024-01-01", periods=24 * 30, freq="h", tz="Europe/Warsaw")
+    raw = pd.DataFrame({"load_actual": np.arange(len(index), dtype=float)}, index=index)
+    DailyProfileTransformer(columns="load_actual", freq="30min").transform(raw)
+    info = InformationSet("11:45", "Europe/Brussels", rules={"load_actual_s*": Availability.realised("1h")})
+    expanded = {(period, 1): ["load_actual_s20", "load_actual_s30"] for period in range(24)}
+
+    found, _ = info.violations(expanded, "price", "1h", index, "2024-01-10", "2024-01-16")
+
+    assert {(v.predictor, v.period) for v in found} == {
+        (name, p) for name in ("load_actual_s20", "load_actual_s30") for p in range(24)
+    }

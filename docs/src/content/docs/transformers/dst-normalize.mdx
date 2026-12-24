@@ -62,8 +62,43 @@ pipeline = (
 - Columns that describe the slot itself, such as hour-of-day dummies from `CalendarSource(hour="onehot")`, come
   out averaged on the filled spring slot. Build them after normalising if you need them.
 
-With one row per hour and day, the models' DST caveats go away: every hour has exactly one training row per day,
-and the spring switch day gets its own 02:00 forecast.
+## Normalise on the Issue Zone's Clock
+
+The output carries no zone, so an [information set](/epftoolbox2/model-pipeline/information-set/) reads it on the clock of its
+`issue_timezone`, `"Europe/Brussels"` by default. Central European markets are on that clock. Portugal, Ireland, Finland, Greece
+or the United States aren't: a Lisbon frame read on Brussels' clock looks an hour older than it is, so at an 11:45 issue
+`load_forecast_d+2` of 00:00, out at 10:00 of D+1, passed for a value of D+1, out at 10:00 of D. Two ways out:
+
+```python
+from epftoolbox2.data.transformers import DSTNormalizeTransformer
+from epftoolbox2.information_set import InformationSet
+
+# the frame on the issue zone's clock: its days are then Brussels' delivery days
+transformer = DSTNormalizeTransformer(tz="Europe/Brussels")
+
+# or the issue on the frame's clock: 11:45 Brussels is 10:45 Lisbon
+information_set = InformationSet("10:45", issue_timezone="Europe/Lisbon")
+```
+
+A frame on another clock raises `InformationSetError` before any fit, naming both zones and how far they are apart. The zone comes from:
+
+- the frame: this transformer leaves its zone in `df.attrs`, which every later transformer keeps and a model's run, `explain`
+  and `verify` read (a CSV file, `join`, `merge` and `pd.concat` lose it);
+- the pipeline's transformers, as the information set was told them, checked as well;
+- without either, the markets of the sources it was told: ENTSO-E, Energy-Charts, weather, fuel, calendar and benchmark ones.
+
+`with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])` tells it both, which a `Workflow` does. Told the
+sources alone about a frame that lost its zone, it can't know in which one you normalised: a source of a market on another
+clock then raises even where the frame is on Brussels' clock, such as a Portuguese frame normalised there, or a Finnish
+neighbour in a German one. Pass the transformers too, or give the pipeline its market (`DataPipeline(timezone=...)`), which its sources then answer with.
+
+Zones are compared by the time they show over the frame's days, not by name. An index with a zone needs none of this: it is
+judged in its own.
+
+## One Row per Hour and Day
+
+With one row per hour and day, [what a clock change does](/epftoolbox2/model-pipeline/time-and-calendars/#what-a-clock-change-does) to a
+model goes away: every hour has exactly one training row per day, and the spring switch day gets its own 02:00 forecast.
 
 ## Synthetic Actuals
 

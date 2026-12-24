@@ -3,12 +3,14 @@ from typing import Any, Dict, Tuple, Type, Union
 
 from .base import BaseScaler
 from .standard import StandardScaler
-from .vst import AsinhScaler, NPITScaler
+from .vst import AsinhScaler, MirrorLogScaler, NPITScaler, PolyScaler
 
 SCALERS: Dict[str, Type[BaseScaler]] = {
     "standard": StandardScaler,
     "asinh": AsinhScaler,
     "npit": NPITScaler,
+    "mlog": MirrorLogScaler,
+    "poly": PolyScaler,
 }
 
 ScalerSpec = Union[str, Dict[str, Any], BaseScaler]
@@ -48,6 +50,7 @@ def scaler_spec(spec: ScalerSpec = "standard") -> Union[str, Dict[str, Any]]:
     """Validate ``spec`` and return its YAML-safe form: the name, or ``{"name": ..., "params": {...}}``."""
     name, params = _split_spec(spec)
     scaler = make_scaler({"name": name, "params": params})
-    if not params:
+    # A scaler whose parameters are all at their defaults and left out by `get_params` (StandardScaler) is its name.
+    if not params or not scaler.get_params():
         return name
     return {"name": name, "params": scaler.get_params()}

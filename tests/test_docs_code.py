@@ -11,6 +11,10 @@ Fast and offline (part of CI). Every ```python block in README.md and docs/src/c
 The class stubs in reference/api.md are not code to run: they are checked against the real signatures instead
 (every real parameter documented, in the real order, with the real literal defaults).
 
+An epftoolbox2 import that raises MissingExtraError for an extra this environment lacks (`epftoolbox2.nets` without torch) is
+not a problem of the block: its names stay unresolved and its calls unchecked here, and the CI job that installs the extra
+(`torch-extra`) checks them.
+
 A block that is deliberately not runnable Python opts out with a meta string on its fence, which Starlight ignores
 when it renders the block:
 
@@ -38,6 +42,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from epftoolbox2._extras import EXTRAS, MissingExtraError, has_extra
+
 from tests.live import (
     DATA_END,
     DATA_START,
@@ -46,6 +52,7 @@ from tests.live import (
     RUN_DAYS,
     TEST_END,
     TEST_START,
+    TRAINING_WINDOW,
     assert_data_frame,
     assert_excel,
     assert_forecasts,
@@ -63,15 +70,19 @@ PUBLIC_PACKAGES = (
     "epftoolbox2",
     "epftoolbox2.pipelines",
     "epftoolbox2.data.sources",
+    "epftoolbox2.data.archive",
     "epftoolbox2.data.transformers",
     "epftoolbox2.data.validators",
     "epftoolbox2.models",
+    "epftoolbox2.ensembles",
     "epftoolbox2.scalers",
     "epftoolbox2.evaluators",
     "epftoolbox2.exporters",
     "epftoolbox2.results",
     "epftoolbox2.information_set",
     "epftoolbox2.presets",
+    "epftoolbox2.clock",
+    "epftoolbox2.data.refresh",
 )
 
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
@@ -236,6 +247,12 @@ def dotted(node):
     return None
 
 
+def extra_missing(exc: MissingExtraError) -> bool:
+    """Whether the extra a `MissingExtraError` names is one of `EXTRAS` and isn't installed here."""
+    names = [name.strip() for name in exc.extra.split(",")]
+    return all(name in EXTRAS for name in names) and not all(has_extra(name) for name in names)
+
+
 def is_epf(obj) -> bool:
     return getattr(obj, "__module__", "").startswith("epftoolbox2") or (
         inspect.ismodule(obj) and obj.__name__.startswith("epftoolbox2")
@@ -267,6 +284,13 @@ class PageChecker:
                 continue
             try:
                 exec(compile(ast.Module(body=[node], type_ignores=[]), where, "exec"), self.namespace)
+            except MissingExtraError as exc:
+                if not extra_missing(exc):
+                    self.problems.append(
+                        f"line {node.lineno}: `{ast.unparse(node)}` fails: {type(exc).__name__}: {exc}"
+                    )
+                # Else the module needs an extra this environment lacks (`epftoolbox2.nets` without torch): its names stay
+                # unresolved, so the block's calls to them go unchecked here, and the job that installs the extra checks them.
             except Exception as exc:  # ImportError, AttributeError, or anything the import itself raises
                 self.problems.append(f"line {node.lineno}: `{ast.unparse(node)}` fails: {type(exc).__name__}: {exc}")
 
@@ -635,6 +659,21 @@ def test_the_checker_accepts_a_right_block(code):
     assert check_source(PageChecker(), code, "snippet") == []
 
 
+def test_a_module_of_a_missing_extra_is_left_to_the_job_that_installs_it(monkeypatch):
+    """Without torch, `epftoolbox2.nets` raises MissingExtraError: not a problem of the block, whose calls to its names go
+    unchecked here (the torch-extra job checks them); with torch, a wrong call to them is flagged."""
+    code = "from epftoolbox2.nets import MLP\nMLP(n_inputs=3, n_outputs=1, bogus=1)"
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "torch", None)
+        patch.delitem(sys.modules, "epftoolbox2.nets", raising=False)
+        assert check_source(PageChecker(), code, "snippet") == []
+        patch.setitem(EXTRAS, "torch", ("json",))  # the extra counts as installed: then the failed import is a problem
+        patch.delitem(sys.modules, "epftoolbox2.nets", raising=False)
+        assert any("MissingExtraError" in p for p in check_source(PageChecker(), code, "snippet"))
+    if has_extra("torch"):
+        assert any("bogus" in p for p in check_source(PageChecker(), code, "snippet"))
+
+
 def test_blocks_of_a_page_share_their_imports_and_variables():
     checker = PageChecker()
     assert (
@@ -729,11 +768,13 @@ README_EDITS = [
     ('pd.Timestamp("2024-06-01", tz="UTC")', 'pd.Timestamp("2024-01-08", tz="UTC")'),
     ('pipeline.run("2024-01-01", "2024-06-08", cache=True)', f'pipeline.run("{DATA_START}", "{DATA_END}", cache=True)'),
     ('test_start="2024-04-01", test_end="2024-06-01"', f'test_start="{TEST_START}", test_end="{TEST_END}"'),
+    ("training_window=56", f"training_window={TRAINING_WINDOW}"),
 ]
 QUICKSTART_EDITS = [
     ('"your-api-key-here"', 'os.environ["ENTSOE_API_KEY"]'),
     ('start="2023-01-01", end="2024-04-01"', f'start="{DATA_START}", end="{DATA_END}"'),
     ('test_end="2024-03-01"', f'test_end="{TEST_END}"'),
+    ("training_window=365", f"training_window={TRAINING_WINDOW}"),
 ]
 README_COLUMNS = [
     "price",

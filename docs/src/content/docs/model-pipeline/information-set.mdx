@@ -1,20 +1,25 @@
 ---
 title: Information Set
-description: Check that every predictor only uses data known at the time a forecast is issued
+description: Check, at the level you choose, that every predictor only uses data known at the time a forecast is issued
 ---
 
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 A forecast issued on day D may only use values that are actually known at the moment it is issued, not
 everything that ends up in the historical data. `epftoolbox2.information_set` declares when each column
-becomes known and checks every expanded predictor (and the newest training target) against that boundary
-before any model is fitted.
+becomes known and compares every expanded predictor (and the newest training target) with that boundary
+before any model is fitted. What happens then depends on the [level](#three-levels) you choose.
+
+A [predictor function of `ctx`](/epftoolbox2/model-pipeline/predictor-functions/) chooses each forecast's list with
+`ctx.published()` and `ctx.value()`, which answer through these rules, and its lists are compared the same way, on the cells
+each list reads.
 
 **The convention:** a predictor's availability, including a raw, unshifted (lag 0) column such as `price`
 used to forecast a different target, is decided purely by comparing its publication time to `issue_time`,
 never by a fixed lag cutoff. This is independent of the model's own training-target boundary (the newest
-training target is always `day - 1`, see [Model Pipeline Overview](/epftoolbox2/model-pipeline/overview/)).
-Changing one is not a side effect of changing the other.
+training target is that of D-1 by default; a model with `newest_target="published"` reads it from the target's rule, see
+[The newest target](/epftoolbox2/model-pipeline/time-and-calendars/#the-newest-target)). Changing one is not a side effect of
+changing the other.
 
 ---
 
@@ -27,8 +32,42 @@ pipeline = ModelPipeline(issue_time="11:45", issue_timezone="Europe/Brussels")
 ```
 
 `issue_time`/`issue_timezone` is a shortcut for `InformationSet(issue_time, issue_timezone)` with the built-in
-availability rules. `ModelPipeline.run()` (and `Workflow.run()`) then check every model's predictors before
-fitting anything and raise `InformationSetError` (a `ValueError`) if one uses a value that is not known yet:
+availability rules. `InformationSet()` with no arguments issues at `11:45` `Europe/Brussels`, 15 minutes before the 12:00
+CET gate closure of the day-ahead auction. `issue_timezone="data"` issues at `issue_time` in the zone of the frame the models read,
+as if it were written out: in a [run over several zones](/epftoolbox2/model-pipeline/zones/) each market at noon on its own clock.
+
+---
+
+## Three levels
+
+```python
+from epftoolbox2.information_set import InformationSet
+from epftoolbox2.pipelines import ModelPipeline
+
+ModelPipeline()                                                          # none: no issue time, no checks
+ModelPipeline(issue_time="11:45", issue_timezone="Europe/Berlin")        # warn: late predictors listed, run goes on
+ModelPipeline(issue_time="11:45", issue_timezone="Europe/Berlin", availability="raise")  # raise: late predictors refused
+ModelPipeline(information_set=InformationSet("11:45"), availability="raise")             # the same with your own rules
+```
+
+| `availability` | Default | A predictor (or the newest training target) known after the issue time | A column without a rule |
+|---|---|---|---|
+| `"none"` | without an issue time | Nothing is checked or listed | Nothing |
+| `"warn"` | with an issue time or an information set | Listed, and the run goes on | Listed as `no rule`, whatever `unknown` says, and named in a warning at run start |
+| `"raise"` | | `InformationSetError` before any fit | Follows `unknown` |
+
+`"raise"` suits published results and CI. `"none"` with an issue time is allowed: nothing is listed, and the information set
+still answers a [predictor function's](/epftoolbox2/model-pipeline/predictor-functions/#the-issue-time-check) `published()`.
+`"warn"` or `"raise"` without an issue time or an information set raises `ValueError`, and so does an unknown level.
+
+**The level doesn't change a number.** With fixed lists, forecasts and records are bit for bit the same at every level, and so
+are those of a predictor function that passes `"raise"`, as long as it doesn't catch the error a late `ctx.value()` raises and
+choose another list. The manifest doesn't compare the level, so changing only the level resumes a run. `pipeline.verify()` [tests the same boundary at every level](/epftoolbox2/model-pipeline/verification/#at-each-level):
+a late predictor is a `leak` also where `run()` only lists it.
+
+### What `"raise"` says
+
+`ModelPipeline.run()` and `Workflow.run()` check every model's predictors before fitting anything:
 
 ```
 OLS: 98 use(s) of inputs not known at the issue time (11:45 Europe/Brussels on the issue day D):
@@ -38,25 +77,185 @@ Use values known by then (e.g. `x_d-1` instead of `x`), or, if a rule is too str
 with InformationSet(rules={...}).
 ```
 
-`InformationSet()` with no arguments issues at `11:45` `Europe/Brussels`, 15 minutes before the 12:00 CET gate
-closure of the day-ahead auction.
+### What `"warn"` lists
 
-Passing no `issue_time` and no `information_set` (the default) skips the check entirely, so existing pipelines
-are unaffected until you opt in.
+One `UserWarning` for all models before any fit, then a table at the top of what the run reports:
+
+```python
+from epftoolbox2.exporters import TerminalExporter
+from epftoolbox2.models import OLSModel
+from epftoolbox2.pipelines import ModelPipeline
+
+pipeline = ModelPipeline(issue_time="11:45", issue_timezone="Europe/Brussels")
+pipeline.add_model(OLSModel(predictors=["load_actual", "price_d-1", "my_forecast_d+1"], name="OLS"))
+pipeline.add_exporter(TerminalExporter())
+
+report = pipeline.run(df, test_start="2024-01-01", test_end="2024-12-31", horizon=2)
+print(report.availability().to_string(index=False))
+```
+
+```text
+model       predictor      role  status list periods horizons                                 rule     known  issued note
+  OLS     load_actual predictor    late       10-23      1-2 known 1h after the end of the period D+1 01:00 D 11:45
+  OLS my_forecast_d+1 predictor no rule        0-23      1-2
+```
+
+| Column | Meaning |
+|---|---|
+| `model` | The model's name |
+| `predictor` | The column |
+| `role` | `predictor`, `training target` (the newest one is the value of D-1; with `refit` it is the value of the day before the refit day, checked at the issue time on the refit day, where the fit's rows are cut; a model with `newest_target="published"` has no such row, since what it trains on is known by construction), or what a predictor function read it with: `ctx.value`, `ctx.published` |
+| `status` | `late` or `no rule` |
+| `list` | The hash of the [predictor function's](/epftoolbox2/model-pipeline/predictor-functions/#results) list, which is listed per list. Empty for fixed lists and for what a function only read |
+| `periods`, `horizons` | Exactly the uses of this row: a predictor used at other periods on other horizons gets one row per set of periods |
+| `rule` | What the rule says, empty for `no rule` |
+| `known`, `issued` | Relative to the issue day D, on the day and period it comes latest |
+| `note` | An assumption or setting that would make it known in time |
+
+The table is empty, with the same columns, when there is nothing to list. Otherwise the same rows are in three more places:
+
+- **the warning**, up to five rows per model;
+- **the terminal**: [`TerminalExporter`](/epftoolbox2/exporters/terminal/) prints them first, without `rule`;
+- **the manifest** next to the results, under `availability`, with the level. So `ModelPipeline.report()` after array jobs, and
+  a resumed run, show what the run listed, once. A resumed run lists what a fresh one does. A run over a narrower test period
+  into the same directory keeps what was listed for the records it leaves out, unless the rules changed, in which case
+  this run's rows replace them and the earlier ones go under `stored_under_other_rules` (kept by every later resume): the file
+  holds records judged by other rules, and a [`ForecastSource`](/epftoolbox2/data-sources/forecast/) reading it takes the model
+  as unchecked. A run at level `"none"` lists nothing in its own report and writes nothing there, but leaves what
+  an earlier run wrote, unless the rules changed: results that were flagged don't read as clean because of how they were last
+  resumed.
+
+A column of a data source that needs the index in the market's zone raises `InformationSetError` at `"warn"` too (see below):
+nothing true can be said about it.
+
+### Reading a model's predictors: `explain`
+
+`pipeline.explain()` shows what a forecast's predictors hold, relative to the target day T = D + horizon, and when each is known.
+It is an optional view and has no effect on a later run. Suffixes are relative to the row's date D, so at horizon 2 `price_d-1`
+is `T-3` and `x_d+2` is `T`:
+
+```python
+from epftoolbox2.models import OLSModel
+from epftoolbox2.pipelines import ModelPipeline
+
+pipeline = ModelPipeline(issue_time="11:45", issue_timezone="Europe/Warsaw")
+pipeline.add_model(OLSModel(predictors=lear_names, name="LEAR"))
+
+tables = pipeline.explain(df, model="LEAR", test=("2024-01-01", "2024-12-31"), horizon=1, hour=12)
+tables["predictors"]  # one row per predictor
+tables["grouped"]     # what it prints: runs of slots as one row
+```
+
+```text
+LEAR: horizon 1, period 12 (12:00); T = D + 1; issued 11:45 Europe/Warsaw on D; issue days 2024-01-01 … 2024-12-31
+                             predictor   target-relative                                                                                                                             rule               known status
+    price_h00_d-1 … price_h23_d-1 (24) T-2 00:00 … 23:00                                                                               published 13:00 Europe/Brussels on D-1 of delivery           D-2 13:00     ok
+                     load_forecast_d+1           T 12:00 published 10:00 Europe/Brussels on D-1 of delivery (delivery days of the data's local dates, never before Europe/Brussels dates)             D 10:00     ok
+load_actual_h00 … load_actual_h09 (10) T-1 00:00 … 09:00                                                                                             known 1h after the end of the period   D 02:00 … D 11:00     ok
+load_actual_h10 … load_actual_h23 (14) T-1 10:00 … 23:00                                                                                             known 1h after the end of the period D 12:00 … D+1 01:00   late
+                     price_day_max_d-1 T-2 00:00 … 23:00                                                                               published 13:00 Europe/Brussels on D-1 of delivery           D-2 13:00     ok
+```
+
+| Argument | Meaning |
+|---|---|
+| `model` | The model's name |
+| `test` | (first, last) issue day to judge on; `None` takes every day of the data, for fixed lists only |
+| `horizon`, `hour` | The forecast shown: days ahead, and the period of the target day (0-23, 0-95 for 15-minute data, 0 for a daily frame). `hour=None`, the default, is 12, or 0 at `"1D"` |
+| `target`, `freq`, `echo` | Target column, `"1h"`, `"15min"` or `"1D"`, and whether to print |
+
+At `"1D"` the header gives the time the rows are stamped at, `period 0 (12:00)`, and `target-relative` counts from it: `load_actual_h-1`
+of a noon row is `T-1 11:00` at horizon 1 (see [Daily Rows](#daily-rows)).
+
+`target-relative` reads the name the way the check does: a [profile](#profile-columns) at its slot, a [day
+aggregate](#day-aggregates) over the whole day, an [hour aggregate](#hour-aggregates) over its hour, an hour lag in elapsed time. On a DST day labels stay wall-clock times and
+calendar days, and a day aggregate still ends at 23:00. An hour lag lands on another hour next to a switch, so across such a
+window the label is the usual one and says how many days differ: `T-2 12:00 (else on 1 of 4 days)`. `status` is `ok`,
+`late`, `late on 3 of 10 days`, `no rule`, `no issue time`, `not in data` or `no row` (a period no issue day of `test`
+has, as on the day the clocks go forward), judged on every issue day of `test` with a row at that period, and
+`known` is that of the day it comes latest, as an instant shown on the data's clock (see [Clock Changes](#clock-changes)). A
+period the issue day doesn't have (02:00 on the day clocks go forward) is
+noted under the table. On hourly data an `_sNN` whose slot length the information set wasn't told (`with_source_rules` of its transformer) can be a slot of any length, so its time is `?`.
+
+For a predictor function it shows [the distinct lists first](/epftoolbox2/model-pipeline/predictor-functions/#seeing-the-lists).
 
 ---
 
 ## Built-in Availability Rules
 
-| Column | Available from |
-|---|---|
-| `price` (ENTSO-E A44) | published ~13:00 Brussels on D-1 (within about 1h of the 12:00 gate closure) |
-| `load_actual` (A65/A16) | 1h after the end of the delivery period |
-| `load_forecast` (A65/A01) | published 10:00 Brussels on D-1 |
-| `load_forecast_daily_min`/`_max` (A65/A31) | published Friday 10:00, for the whole following week (Brussels by default, a bound `EntsoeSource` overrides this with the market's own zone, see below) |
-| `generation_*_forecast` (A69 wind/solar) | published 18:00 Brussels on D-1 (legal deadline, Reg. 543/2013 Art. 14(2)(d)) |
-| `generation_*` (A75 actual generation) | 1h after the end of the delivery period |
-| Calendar columns (`is_holiday`, weekday/month dummies, `sunrise`/`sunset`/`daylight_hours`, ...) | static, known in advance |
+| Column | Available from | [Class](#vintage-classes) |
+|---|---|---|
+| `price` (ENTSO-E A44) | published ~13:00 Brussels on D-1 (within about 1h of the 12:00 gate closure) | `snapshot` |
+| `price_exaa` (A44, `EntsoeSource(price_exaa=True)`, AT and DE_LU; prefixed `<prefix>_price_exaa` too) | published 11:15 Vienna (Berlin for DE_LU) on D-1: one hour after the EXAA gate at 10:15 (legal bound, Art. 12.1.d; first seen about 10:35 in one check, unmeasured) | `snapshot` |
+| `price` of an `EntsoeSource("CH", ...)` | published 12:00 Zurich on D-1: the legal bound for the Swiss auction (gate 11:00). Its first-seen time, about 11:05 to 11:30, is unmeasured: measure it before issuing at 11:45 | `snapshot` |
+| `load_actual` (A65/A16) | 1h after the end of the delivery period ([its own](#values-spread-over-finer-slots), where an hourly value is spread over quarter-hours) | `latest_revision` |
+| `load_forecast` (A65/A01) | published 10:00 Brussels on the date before the delivery day: the later of the data's local date and Brussels' (an `EntsoeSource` names its area's zone, see below) | `latest_revision` |
+| `load_forecast_daily_min`/`_max` (A65/A31) | published Friday 10:00 Brussels for the whole following Monday-to-Sunday week: the later of the data's week and Brussels', each market's own east of Brussels (a bound `EntsoeSource` names its market's zone, see below) | `latest_revision` |
+| `generation_*_forecast` (A69 wind/solar) | published 18:00 Brussels on the date before the delivery day (legal deadline, Reg. 543/2013 Art. 14(2)(d)), the delivery day read as for `load_forecast` | `latest_revision` |
+| `generation_*` (A75 actual generation) | 1h after the end of the delivery period | `latest_revision` |
+| `installed_capacity_*` (A68 installed capacity per production type; an `EntsoeSource`'s, prefixed or not, through `with_source_rules` in its market's dates and clock) | published 00:00 seven days before the delivery day, both of the data's zone (an `EntsoeSource`'s of its market's zone, so a frame west of the market, UTC or New York, doesn't read 1 January a day early): one value a year, due a week before the year begins (Art. 14(1)(a)), so exact for 1 January and early enough for every other day; a lead of up to 7 days (`_d+7`) is known, a longer one can reach next year's value and is late | `latest_revision` |
+| `PseSource` columns (`pse_*`) | `load_fcst` 10:00 Warsaw on D-1, the prices (`csdac_pln`, `rce_pln`) 15:00 on D-1, `usage_fcst` at the source's `pdgsz_cutoff` on D-1; `load_actual`, `his-wlk-cal` and `flow_*` columns 13:00 on D+1 (see [PseSource](/epftoolbox2/data-sources/pse/#availability-rules)) | `snapshot` for the prices and `usage_fcst`, `last_write_stamp` for the rest |
+| Calendar columns (`is_holiday`, weekday/month dummies, `sunrise`/`sunset`/`daylight_hours`, ...) | static, known in advance. Except the holiday columns (`is_holiday`, `holiday_name`, `holiday_*`) of a `CalendarSource` passed through `with_source_rules` (`Workflow` does): a one-off holiday of the `holidays` package (a state funeral, a centenary, a bridge day a decree makes a day off) is known from the end of its announcement date, see [CalendarSource](/epftoolbox2/data-sources/calendar/#one-off-holidays). `days_to_holiday`, `days_since_holiday` and `is_bridge_day` have no built-in rule | none |
+| [`SolarGeometryTransformer`](/epftoolbox2/transformers/solar-geometry/) columns (`sun_elevation`, `sun_sin_elevation`, `clear_sky_ghi`, `is_night`; a prefixed transformer's `<prefix>_sun_elevation` and so on through `with_source_rules`) | static: a function of the row's instant, known in advance at any shift. Exact names, so a series of yours named `sun_...` or `..._is_night` gets no rule from them | none |
+
+The rule of an `OpenMeteoSource` or `EcmwfForecastSource` column (below) is a `snapshot`, and so is an `EpftoolboxBenchmarkSource`'s `price`.
+
+An `EnergyChartsSource`'s columns (prefixed `ec_` by default, so none falls to a default above) have rules from `source_rules` only, in Europe/Berlin: `*_forecast_day_ahead` is published 18:00 on D-1 and
+`*_forecast_intraday` 08:00 on the delivery day (both `latest_revision`), `actual_*`, `cbet_*` and `cbpf_*` are known 1h after the period
+(`latest_revision`), `price_day_ahead` is published 13:00 on D-1 (`snapshot`; CH, which has its own auction, 12:00), and
+`*_forecast_current` has no rule that holds on any day (`latest_revision`), so a model that reads it, at any shift, is refused. See
+[EnergyChartsSource](/epftoolbox2/data-sources/energy-charts/#vintages-and-availability).
+
+A `FuelSource`'s columns (`fuel_<series>` and `fuel_<series>_age`) are built as known at the source's `issue_time` on D, so their rule is `Availability.published(issue_time, 0)` in the market zone (class from the series: `snapshot` or `latest_revision`): usable unshifted and as `_d-1`, while a lead `_d+1` is the value as known on D+1 and is refused, as is a model issued before that time. A `FuelCostTransformer` given to `with_source_rules` (a `Workflow` passes the pipeline's sources and transformers) declares its outputs through `derived_columns()`: each is judged by a rule of your own on its name, otherwise by the latest rule of its input columns, with the weakest vintage class among them. An output of a `ForecastSource` or `ArchiveSource` column keeps that column's rule, which nothing replaces. See [FuelSource](/epftoolbox2/data-sources/fuel/) and [FuelCostTransformer](/epftoolbox2/transformers/fuel-cost/).
+
+A31 holds one value per local date of each market's Monday-to-Sunday week, and every TSO publishes the next week on Friday two hours
+before the 12:00 CET gate closure. A built-in rule can't tell whose week a column holds, and the data's dates are the market's only on
+a frame in the market's zone: with `DataPipeline(timezone=None)` Warsaw's Monday starts at 23:00Z on Sunday, in the week before by
+UTC's dates. So the built-in rule is `Availability.weekly("friday", "10:00", week_zone="later_of_data_and_rule")`: the week is the
+later of the data's (read as `week_zone="data"` reads it) and Brussels', and the publication instant is 10:00 Brussels in every zone.
+That is never earlier than the week of the hour's Brussels date, on any frame and issue clock. On an hourly frame in Helsinki the
+first hour of a Monday belongs to the week it starts, though it is Sunday in Brussels. On Brussels' clock (DE_LU, AT, PL and every
+other CET zone) every instant is the data's week's, to the bit, on a frame in the market's zone and on one left in UTC issued on the
+market's or Brussels' clock.
+
+`week_zone="data"` alone reads the week in the data's dates, and on a frame in another zone than the issue time's (left in UTC, or at
+a fixed offset) in the issue zone's dates too, the later of the two weeks counting: exact when the issue zone is the market's, a week
+late on the last hour of a Sunday where neither is (a Lisbon frame issued on Brussels time), and early on a market's frame left in UTC
+and issued in UTC, where both weeks are UTC's (15 cells of three January weeks on a Warsaw frame, which the built-in rule's Brussels
+week closes). Where the built-in rule isn't exact:
+
+- West of Brussels (Lisbon, Dublin) it keeps the Brussels week in the hours that are Monday there already: the last hour of a Sunday,
+  and a daily row of a Sunday (read at its last hour), is taken as published a week late, so `load_forecast_daily_*_d+9` is late on
+  Fridays at noon.
+- East of Brussels on a frame in another zone than the market's, issued on such a clock (Helsinki's hours on a UTC frame issued in
+  UTC or on Brussels time, the default issue zone), the first hour of a Monday can still be read a week early, as the Brussels week always read it.
+
+A rule from `with_source_rules` (below), which `Workflow` applies, or one of your own with `week_zone=` the market's zone reads the
+market's week exactly on any frame and issue clock; `week_zone="data"` does on a frame in the market's zone, or with the issue time
+in it.
+
+The day-ahead load forecast `load_forecast` (A65/A01) and wind and solar forecast `generation_*_forecast` (A69) are submitted by
+each TSO per local day of its own area: every period starts at the area's local midnight (checked live for FI, GR, PT and IE, both
+documents, winter and summer). In Helsinki, Athens or Bucharest the hour from 00:00 belongs to the day it starts, though it is the day
+before in Brussels, and in Lisbon or Dublin the hour from 23:00 to the day it ends. The rules used to read a Brussels day: east of
+Brussels that hour was taken as published a day early (`load_forecast_d+2` at period 0, or A69's `_d+1`, called known at a noon issue
+on D, one hour a day), and west of it a day late.
+
+A built-in rule can't tell which area a column belongs to, and the data's dates are the area's only on a frame in the area's zone (a
+Madrid value on a Lisbon frame at 23:00 is Madrid's next day). So the built-in rules are `Availability.published("10:00", 1,
+day_zone="later_of_data_and_rule")` and `published("18:00", 1, day_zone="later_of_data_and_rule")`: the delivery day is the later of
+the data's local date (read as `day_zone="data"` reads it) and Brussels', and the publication instant is 10:00 (18:00) Brussels on
+the date before it. That is never earlier than the Brussels day, on any frame and issue clock, and is each area's own day east of
+Brussels on a frame in the area's zone. On Brussels' clock (DE_LU, AT, PL and every other CET zone) nothing moved, except on a
+frame east of Brussels (`Etc/GMT-2`, say), where the frame's later date makes the last hour of a CET market's day a day stricter. What the built-in
+rules don't get right, an `EntsoeSource`'s rule (below, through `with_source_rules`, which `Workflow` applies) does:
+
+- West of Brussels (Lisbon, Dublin) the built-in rules keep the Brussels day, a day late in the last hour.
+- East of Brussels on a frame in another zone (UTC, Brussels, a market west of the area), or issued on such a clock, the Brussels day
+  can still be a day early in the first hour, as it always was. The exact answer there needs the source's rule, or the frame and the
+  issue time in the market's zone. This gap predates the change; the built-in rules only stopped being earlier than the Brussels day.
+
+The accepted assumption `entsoe_a69_by_10` keeps the delivery day of the rule it replaces (a source's where there is one) and moves
+the publication time only.
 
 <Aside type="caution">
   A69 wind/solar's *legal* deadline (18:00 D-1) is after the day-ahead gate closure (12:00 D-1), and ENTSO-E
@@ -68,16 +267,36 @@ are unaffected until you opt in.
 Column names are parsed the same way predictors are: `price_d-1` resolves to the base column `price` shifted
 one calendar day back. There is no built-in default rule for weather columns, a `*_temperature_2m`-style
 name alone doesn't say whether it's a forecast or an observed value. A `DataPipeline`'s sources refine the
-check: `with_source_rules()` (called automatically by `Workflow`) teaches it about a `CalendarSource(prefix=...)`,
-overrides the default week-ahead rule for an `EntsoeSource`'s own columns, and assigns a rule to exactly the
-columns an `OpenMeteoSource` emits:
+check: `with_source_rules()` (called automatically by `Workflow`, with the data pipeline's transformers too) teaches it about a
+`CalendarSource(prefix=...)` (the calendar's own columns under its prefix), overrides the default week-ahead, day-ahead load and
+wind/solar rules for an `EntsoeSource`'s own columns, gives an `EntsoeSource`'s `installed_capacity_*` the built-in rule in its market's zone, and assigns a rule to
+exactly the columns an `OpenMeteoSource`, an `EcmwfForecastSource`, an `EpftoolboxBenchmarkSource` or a prefixed `SolarGeometryTransformer` emits:
 
 - An `EntsoeSource` with `"load"` in `type` gets its own `load_forecast_daily_min`/`_max` rule (prefixed the
-  same way as its other columns), evaluated in the source's own bound market zone (`EntsoeSource._daily_zone`)
-  instead of the `Europe/Brussels` default: the zone the value's local midnight is actually anchored to. A
-  neighbouring area combined into another market's `DataPipeline` (e.g. `EntsoeSource("FI", ..., prefix="fi")`
-  inside `DataPipeline(timezone="Europe/Warsaw")`) is checked in the market's zone, not Finland's own, matching
-  where the value is stamped.
+  same way as its other columns): published Friday 10:00 Brussels like the built-in one, for the week of the source's
+  bound market zone (`EntsoeSource._daily_zone`, as `week_zone=`), the zone the value's local midnight is stamped at,
+  rather than of the data's, so it holds on a frame left in UTC too. A neighbouring area combined into another market's
+  `DataPipeline` (e.g. `EntsoeSource("FI", ..., prefix="fi")` inside `DataPipeline(timezone="Europe/Warsaw")`) is read on
+  the market's week, not Finland's own, matching where the value is stamped.
+- An unprefixed `EntsoeSource` gets its own `load_forecast` (with `"load"`) and `generation_*_forecast` (with `"generation"`)
+  rule: published 10:00 (18:00) Brussels on the date before the delivery day, a local date of the area's own zone
+  (`day_zone=` the zone `EntsoeSource` gives the area, Helsinki for FI, Lisbon for PT, Brussels for DE_LU), so it is exact on a
+  frame in any zone, issued on any clock. That holds for an area whose zone is never behind Brussels (only ever later, so never a
+  look-ahead) and for PT and IE, checked live; every other area west of Brussels (GB, GB_NIR, IE_SEM, IS) keeps the Brussels day,
+  since its own would be looser and nobody has checked it. These values keep their own instants (only A31 is restamped at the
+  market's midnight), so the day is the area's, not the bound market's: Finnish values on a Warsaw frame read Helsinki's days. A prefixed
+  `fi_load_forecast` or `fi_generation_solar_forecast` has no rule, as `fi_load_actual` and `fi_price` haven't: give it one,
+  e.g. `Availability.published("10:00", 1, day_zone="Europe/Helsinki")`.
+- A [`ForecastSource`](/epftoolbox2/data-sources/forecast/) column, another pipeline's stored forecasts, gets
+  `published(issue time, days_before=horizon, timezone=issue zone, day_zone=data zone, vintage="snapshot")` from the
+  upstream's manifest, and `with_source_rules` registers its upstream (`InformationSet.chained_inputs()`), which the
+  downstream's input check reads for coverage and late upstream inputs: see [Chaining](/epftoolbox2/model-pipeline/chaining/).
+  Only this knows when such a column is out: outside a `Workflow`, pass `with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])`. Unlike every
+  other source rule it comes first: no rule, accepted assumption or pattern replaces it, for the column, its shifts, profiles and
+  day aggregates, and a rule in `rules=` that names it is refused (`InformationSetError`), as it would be ignored.
+- An `EpftoolboxBenchmarkSource` gets its rules on the files' own wall clock, its `index_timezone`: `price` published
+  13:00 on D-1 and the two exogenous forecasts 10:00 on D-1. That index only labels the wall clock, one hour off the
+  true instants in summer, so a Brussels rule would read the file's 23:00 on D as 00:00 on D+1 all summer.
 - `weather_cutoff(source.run, f"{delay}h")`, `delay` coming from `publication_delay_hours(source.model)`, known
   `delay` after `source.run`:00 UTC on the issue day itself, unaffected by a leading `_d+k`. A shift after
   the leading `_d+k` moves the day the run is read from: `temperature_2m_d+1_d+1` (a `LagTransformer` with
@@ -85,12 +304,15 @@ columns an `OpenMeteoSource` emits:
   flagged, while `temperature_2m_d+1_d-1` comes from D-1's run. This is a conservative, model-side estimate of the run's real-world publication lag (ICON 4.5h, GFS 6.5h, ECMWF IFS 9h,
   JMA 9.6h, 10h for an unknown model): `OpenMeteoSource` itself has no notion of issue time or delay, only of
   the nominal cutoff `run`.
+- An `EcmwfForecastSource` gets the same rule with the ECMWF IFS delay, known 9h after `source.run`:00 UTC on the
+  issue day: its hourly leads come from that run, its S2S leads from a run released before it, see
+  [Choosing `run`](/epftoolbox2/data-sources/ecmwf/#choosing-run).
 
 `run` and `model` are read with `getattr` and default when a source doesn't set them, so this works with any
 `OpenMeteoSource`-like object.
 
-An `OpenMeteoSource` column cut each local day D of its market zone off at D's own run. The check and the probe
-read a row's issue day D from the data's index, so they need the index in that zone. On a UTC index (a pipeline
+An `OpenMeteoSource` or `EcmwfForecastSource` column cut each local day D of its market zone off at D's own run. The
+check and the probe read a row's issue day D from the data's index, so they need the index in that zone. On a UTC index (a pipeline
 without `TimezoneTransformer`) the row at 22:00Z in summer belongs to the next day of `Europe/Warsaw`, whose run is
 published only the next morning, and the check would read the wrong run. `check()`, `violations()` and
 `leakage_probe` therefore raise `InformationSetError` when such a column sits on an index whose wall clock differs
@@ -123,33 +345,462 @@ pipeline = ModelPipeline(information_set=info)
     Availability.static()                                   # known in advance (calendar)
     Availability.realised(delay="1h")                        # known `delay` after the period ends
     Availability.published("13:00", days_before=1)           # published at a fixed local time, days_before delivery
+    Availability.published("09:30", 1, day_zone="Europe/Helsinki")  # the delivery day a Helsinki date, published
+                                                                # 09:30 Brussels: another zone's dates (below)
     Availability.daily_close("18:00")                        # published(time, days_before=0)
-    Availability.weekly(weekday="friday", time="10:00")       # published once for the whole next week
+    Availability.weekly(weekday="friday", time="10:00")       # published once for the whole next week,
+                                                                # a week of `timezone`'s dates
+    Availability.weekly("friday", "10:00", week_zone="data")  # the week of the data's local dates, published
+                                                                # 10:00 Brussels
+    Availability.weekly("friday", "10:00", week_zone="later_of_data_and_rule")
+                                                                # the later of that week and Brussels': the
+                                                                # built-in A31 rule
     Availability.weather_run(delay="6h")                      # a rolling forecast run ~ row time + delay
     Availability.as_of("09:00", "Europe/Brussels")             # known at a fixed time on the issue day D;
                                                                 # a leading `_d+k` doesn't change that, a
                                                                 # shift after it moves the day
-    Availability.weather_cutoff(run="00", delay="9.6h")        # OpenMeteoSource: known `delay` after `run`:00
-                                                                # UTC on the issue day D; used by source_rules
+    Availability.weather_cutoff(run="00", delay="9.6h")        # OpenMeteoSource, EcmwfForecastSource: known `delay` after `run`:00
+                                                                # UTC on the issue day D; used by source_rules.
+                                                                # Always UTC: another zone raises
     ```
+
+    Every constructor also takes `vintage=`, the [class](#vintage-classes) of what the archive holds, and every rule has
+    `.during(valid_from=..., valid_until=...)` for the days it holds on ([Rules over time](#rules-over-time)).
   </TabItem>
   <TabItem label="Rule keys">
     Keys in `rules=` may be exact column names or glob patterns (`fuel_*`), and take precedence over accepted
-    assumptions, rules learned from data sources, and the built-in defaults, in that order.
+    assumptions, rules learned from data sources, and the built-in defaults, in that order. A
+    [profile](#profile-columns) or a [day aggregate](#day-aggregates) takes the rule of the column it was built from,
+    unless a key in `rules=` matches its own name. A value is an `Availability`, a dict of one, or a list of them with disjoint
+    periods ([Rules over time](#rules-over-time)).
   </TabItem>
 </Tabs>
 
-**Unknown columns.** A predictor whose base column has no rule anywhere is, by default, a hard error
-(`unknown="raise"`): a check that silently skipped columns it knows nothing about would report a pass it
+## Vintage Classes
+
+A rule says when a value was first out. A class says what the frame you backtest on holds of it, which is another question: the
+archive of most series keeps only the newest revision, not the value a forecast saw on its issue day.
+
+| Class | What the archive holds | Examples |
+|---|---|---|
+| `snapshot` | each value as published at a stated time | an auction's price (also PSE's), A69's 18:00 vintage, Open-Meteo's previous runs, PSE `pdgsz` as of its cutoff |
+| `row_stamp` | every value with a trustworthy stamp of its first publication | |
+| `last_write_stamp` | a stamp of each value's last write: it can tell a leak, but it is no vintage | the PSE load and generation tables |
+| `latest_revision` | the newest value only | ENTSO-E A65, A68, A69 `current`, A75, SMARD, Energy-Charts `current` |
+
+`PseSource` has these classes on its columns (prices and `pdgsz` are `snapshot`, the other tables `last_write_stamp`), and
+`EnergyChartsSource` has its own rules and classes. The library has no source for SMARD yet: they are here to say what each
+class means, and a rule of yours for such a column can carry its class.
+
+```python
+from epftoolbox2.information_set import Availability, InformationSet
+
+info = InformationSet(rules={
+    "de_wind_forecast_da": Availability.published("18:00", 1, vintage="snapshot"),
+    "flows": Availability.realised("2h", vintage="latest_revision"),
+})
+```
+
+A class decides no number: the check, the probes and every forecast are the same with it or without it. What it changes is how
+far a backtest can be taken at its word. In one measurement (Germany, 2025, Energy-Charts), the TSO's own wind and solar forecasts
+had an RMSE against actual generation 29–45 % lower in their latest revision than in their day-ahead vintage, with the vintages matched
+by name only; what that does to a price model reading them was not measured. ENTSO-E's load was revised after the gate on 22 of 42
+days. So a model that reads a `latest_revision` series can look more accurate in a backtest than it would have been live.
+
+- A rule of yours has no class unless you give it one, and is shown as `unknown`. The [built-in rules](#built-in-availability-rules)
+  have theirs, and a rule of yours for the same name replaces the class too.
+- [`report.vintages()`](/epftoolbox2/model-pipeline/results/#vintage-classes-of-the-inputs) lists the class of every input of every
+  model, and the [terminal exporter](/epftoolbox2/exporters/terminal/#output) prints the revised ones next to the availability
+  listing. A run records them in its manifest as `vintages`, never compared on resume.
+- Compared models that read one series with different classes [warn](/epftoolbox2/model-pipeline/comparing-models/#vintage-classes),
+  and don't refuse: almost all usable history today is a latest revision.
+- [`verify`](/epftoolbox2/model-pipeline/verification/#the-positive-control) calls a predictor function `inconclusive` when a
+  `train_on="matching"` list reads a `latest_revision` or `last_write_stamp` column on a day it trains on.
+
+None of this replays what was known then: that needs data with its vintages, which this library doesn't read yet. The classes make
+visible what a backtest reads.
+
+## Rules Over Time
+
+A publication lag can change in the middle of a history. An observed example: PSE's settlement prices for the business dates from 14
+September to 7 October 2026 were first out four days after the business date, at about 14:30, and from 8 October one day after it;
+weekends varied. A list of rules with disjoint validity periods says so (the library has no PSE source yet):
+
+```python
+from epftoolbox2.information_set import Availability, InformationSet
+
+info = InformationSet("11:45", "Europe/Warsaw", rules={
+    "sk": [
+        Availability.published("14:30", -4, "Europe/Warsaw").during(valid_until="2026-10-07"),
+        Availability.published("14:30", -1, "Europe/Warsaw").during(valid_from="2026-10-08"),
+    ],
+})
+```
+
+- **Which rule.** A rule holds for the values whose day is in its period, both ends included: the day the value is delivered, a date
+  of the rule's `timezone` for `published` (of `day_zone` where it is set), of its week's zone for `weekly` (`week_zone`, else its `timezone`), and of the data's
+  zone for `realised`, `weather_run` and `static`. For
+  `as_of` and `weather_cutoff` it is the day the value is read on, the issue day moved by a shift after a leading `_d+k`. So
+  `sk_d-1` on 9 October holds 8 October's value, which the one-day rule describes.
+- **Date a switch by delivery day.** The rules are read on the delivery day, so a period's dates are business dates, not
+  publication dates. That is conservative when a lag shortens, as above, and exact when the switch is dated by delivery day. When a
+  lag lengthens and you know only when publication slowed, the values delivered just before that day were published under the
+  slower lag: start the slower rule early enough to cover them.
+- **Outside every period** a value is never known: it is late, conservatively, and a gap between two periods is allowed. Two
+  periods that share a day raise `ValueError`.
+- **Everywhere alike.** The check, the listing (its `known` reads `never (no rule holds then)`), `ctx.published()` and
+  `ctx.value()`, `explain`, `leakage_probe` and `newest_target="published"` all read through it. With the rules above, at 11:45 the
+  newest known settlement price is that of D-5 up to issue day 11 October, though 8 October's value is out on the 9th, since 7
+  October's comes only on the 11th at 14:30; from 12 October it is D-2.
+- **Older values aren't implied.** With a rule that doesn't change, a value known on the issue day's row says every older one is
+  known. Under rules over time an older value can come later (`sk_d-2` of 10 October is the 8th's, out on the 9th, while the row of
+  the 8th, which a forecast at horizon 1 trains on, holds the 6th's, out on the 10th at 14:30). So for such a column the check reads
+  every row the fits read, the training target on every target they read, and a day aggregate, or a daily row whose date reaches two
+  delivery days of the rule's zone, on every slot of its day; `newest_target="published"` needs every target of its window known back
+  to the oldest, and raises otherwise. With `refit` the rows are those of the refit day's fit, the forecast's own, judged as of the
+  issue time of D. A row dated before the frame's first date doesn't exist and isn't judged, so a rule that starts on the frame's
+  first date passes whatever the window. A use late on a training row is listed with a note that says so. Any other column is
+  checked as before, and no slower.
+- A single rule takes a period too, `Availability.realised("1h").during(valid_from="2024-06-13")`: before it nothing is known.
+- In YAML the list is written as a list, and the new keys only when set, so a file without them is written back as it was:
+
+```yaml
+information_set:
+  issue_time: '11:45'
+  issue_timezone: Europe/Warsaw
+  rules:
+    sk:
+    - kind: published
+      time: '14:30'
+      days_before: -4
+      timezone: Europe/Warsaw
+      vintage: last_write_stamp
+      valid_until: '2026-10-07'
+    - kind: published
+      time: '14:30'
+      days_before: -1
+      timezone: Europe/Warsaw
+      vintage: last_write_stamp
+      valid_from: '2026-10-08'
+```
+
+`info.rules["sk"]` is then a `RuleChain`, the rules in the order of their periods.
+
+**Unknown columns.** With `availability="raise"`, a predictor whose base column has no rule anywhere is, by default, a hard
+error (`unknown="raise"`): a check that silently skipped columns it knows nothing about would report a pass it
 cannot vouch for. Pass `unknown="warn"` to log instead, or `"ignore"` to skip silently once you've reviewed
-which columns that affects.
+which columns that affects. With `availability="warn"` such a column is listed as `no rule` and is no error, whatever
+`unknown` says, and one warning at the start of the run names every such column once, with the models that read it, and points to
+`InformationSet.with_source_rules(data_pipeline.sources)` (a `Workflow` applies it) and to `rules=`: the forecasts read the column as
+known at the issue time, and nothing can tell whether it is. The built-in rules match exact names only, with no name pattern, so
+a prefixed `ch_price` or a gas price named `*_price` never gets the day-ahead price's rule by its name. The warning names at most 30 columns, and three models per column; `report.availability()` lists all of them. The training
+target isn't named: at `newest_target="d-1"` it ends at D-1 by construction, and a target without a rule is refused at `"published"`. A
+`report()` of stored results warns again, as it does for late inputs. `leakage_probe` and `verify` follow `unknown` at every level, because they can't perturb such a column.
+
+---
+
+## Delivery Days of Another Zone
+
+A `published` rule's delivery day is a date of its `timezone` by default: `published("13:00", 1)` is out at 13:00 Brussels on the
+Brussels date before the value's. Some values are delivered on the dates of another zone than the one they are published on. The
+forecasts of another pipeline are: a Helsinki model issued at 09:30 Brussels forecasts Helsinki's dates, and its forecast for
+Helsinki 00:00 of D+1 (Brussels 23:00 of D) was issued on D. Read in Brussels dates it would count as issued on D-1, a day early.
+`day_zone` names the zone whose dates are the delivery days:
+
+```python
+from epftoolbox2.information_set import Availability, InformationSet
+
+info = InformationSet("09:00", "Europe/Brussels", rules={
+    "helsinki_fc": Availability.published("09:30", 1, timezone="Europe/Brussels", day_zone="Europe/Helsinki"),
+    "my_series": Availability.published("10:00", 1, day_zone="data"),   # the data's own dates
+})
+```
+
+- **None** (the default, and every rule written before it): the delivery day is a date of `timezone`, as it always was.
+- **A zone's name**: a date of that zone. A [`ForecastSource`](/epftoolbox2/data-sources/forecast/) rule is so, with the upstream's
+  data zone.
+- **`"data"`**: a date of the data's zone. On a frame in another zone than the issue time's (left in UTC) the issue zone's date is
+  read too, and the later counts, as a weekly rule's `week_zone="data"` is: exact when the issue zone is the values' own, never
+  earlier than the issue zone's date.
+- **`"later_of_data_and_rule"`**: the later of the date `"data"` reads and `timezone`'s, so never earlier than `timezone`'s day:
+  the built-in A65/A01 and A69 rules', each market's own day east of Brussels and the Brussels day elsewhere. A weekly rule's
+  `week_zone` takes it too, for the week: the built-in A31 rule's.
+
+The publication instant stays `time` in `timezone`, on the date `days_before` before the delivery day. A validity period
+(`.during()`) holds for the delivery days of `day_zone`. `daily_close` takes it too; any other kind raises. YAML and manifests write
+`day_zone` only when it is set, so every file written before reads as it did.
+
+---
+
+## Profile Columns
+
+A [`DailyProfileTransformer`](/epftoolbox2/transformers/daily-profile/) column holds one slot of its row's local
+day, the same value on every row of that day: `price_h05` is the price of 05:00–06:00 on D, and `_s00` … `_s95` are
+the quarter-hours of 15-minute data. The check and the probe judge it at that slot, not at the row's period, and
+the shifts after the slot pick the day: `load_actual_h23_d-1` is 23:00 on D-1, and `load_actual_h23_h-12` reads the
+profile of the row 12 elapsed hours earlier: D-1's on the rows before noon and D's from noon on, except on a DST day,
+where that boundary moves to 11:00 in autumn and 13:00 in spring. A profile of a lag (`LagTransformer` before
+`DailyProfileTransformer`) keeps its lag: `load_actual_d+1_h05` is the load at 05:00 on D+1.
+
+A profile needs no rule of its own. It takes the whole resolution of the column it was built from: your rules, a data
+source's rule, the built-in rules and accepted assumptions. So `price_h05_d-1` is judged by the rule of `price` and
+`generation_solar_forecast_h12` by that of `generation_*_forecast`, not by `generation_*`, and a rule you write for a
+column covers its profiles too. A key in `rules=` that matches the profile's own name comes first. It still describes
+the series the profile was built from and is read at the slot:
+
+```python
+from epftoolbox2.information_set import Availability, InformationSet
+
+info = InformationSet(
+    "11:45", "Europe/Brussels",
+    rules={
+        "fuel_ttf": Availability.daily_close("18:00"),               # also fuel_ttf_h05, fuel_ttf_day_max, ...
+        "price_h*": Availability.published("12:45", days_before=1),  # only the profiles of price
+    },
+)
+```
+
+With the built-in rules `load_actual_h05` (known 07:00 on D) passes at every period, and `load_actual_h23` (known
+01:00 on D+1) fails at every period. On a DST day the skipped spring slot is NaN, and the repeated autumn slot holds
+its first occurrence, as the transformer fills them. A `_d+k` after the slot always shifts the row, so `as_of`,
+`weather_cutoff` and `weather_run` rules read `x_h05_d+1` from D+1 and never treat it as a source's own lead. An exact
+key on a shifted name (`x_h05_d+1`) describes that very column at its row, as for any column.
+
+<Aside type="caution">
+  `_hNN` is read as an hour. `_sNN` carries no slot length in its name (every slot but an hour's is `_sNN`), so the
+  information set is told it: `with_source_rules([..., DailyProfileTransformer(columns="x", freq="30min")])` (a `Workflow` passes
+  its transformers), and `_s05` of that profile is then 02:30, not 01:15, taking the rule of its column like any slot. Untold, a
+  two-digit `_sNN` is a quarter-hour, which on 15-minute data is all it can be; on an hourly model it doesn't take the rule of its
+  column and needs a key of its own in `rules=`, and is then read as a quarter-hour, which for a profile of another slot length is
+  the wrong time. A slot shorter than the data's period holds a whole row: the 30-minute slot of hourly data at 15:00 is the hour
+  15:00 to 16:00, so a `realised("1h")` rule knows it at 17:00. A column that is read as a quarter-hour while untold, on a model whose period isn't 15 minutes, takes a rule of your own only with a
+  warning (once per column) saying so. Names of three or more digits (5-minute slots) aren't read as slots.
+</Aside>
+
+---
+
+## Day Aggregates
+
+A [`DailyStatsTransformer`](/epftoolbox2/transformers/daily-stats/) column (`_day_min`, `_day_max`, `_day_mean`,
+`_day_last`, `_day_peak`) holds a statistic of its row's whole local day, the same value on every row of that day, so it is known
+only when the day's last slot is: 23:00 for hourly data and 23:45 for 15-minute data, on the 23- and 25-hour DST days
+as on any other. The check and the probe judge it at that slot, not at the row's period, and the shifts after it
+pick the day, as for profile columns: `load_actual_day_max_d-1` is the maximum of D-1, and
+`load_actual_day_max_h-12` reads D-1's maximum on the rows before noon and D's from noon on, with the same boundary
+of 11:00 on the 25-hour day and 13:00 on the 23-hour day.
+
+An aggregate of a lag (`LagTransformer` before `DailyStatsTransformer`) keeps its lag, so `load_actual_d-1_day_max` is
+also judged at the last slot of D-1. It is not the same column as `load_actual_day_max_d-1`, though. It summarises the
+lagged column over the rows of D, so across a DST switch it isn't the maximum of D-1: on the day after the spring
+switch the lag has no value for the skipped 02:00, the day is incomplete and the aggregate is NaN on all 24 rows, so
+all of that day's forecasts are skipped (and reported), and on the day after the autumn switch it leaves out the second
+02:00. Use `load_actual_day_max_d-1`, which lags the finished statistic and only misses its 02:00 row after the spring
+switch.
+
+An aggregate takes its rule as a profile does: a key in `rules=` that matches its own name first, then the whole
+resolution of the column it was built from. With the built-in rules alone `price_day_max` (the expert model's maximum
+price of D, published 13:00 on D-1) passes at every period, `load_actual_day_max` (known 01:00 on D+1) fails at every
+period, `load_actual_day_max_d-1` (known 01:00 on D) passes, and `generation_solar_forecast_day_max` passes as the
+forecast it summarises.
+
+A `_d+k` after the aggregate always shifts the row, so `as_of`, `weather_cutoff` and `weather_run` rules read
+`x_day_max_d+1` from D+1, while a `_d+k` before it (`temperature_2m_d+1_day_max`) stays the source's own lead.
+`is_day_mean` and `warsaw_is_day_max` are never read as aggregates, whoever's rule covers them: they are an
+`OpenMeteoSource`'s `is_day` averaged over locations.
+
+A profile or aggregate of an `OpenMeteoSource` column also gets that source's `run` and its check that the index is in
+the market zone. A key that matches the derived name replaces the source's timing but not the zone check, which only a
+rule for the plain column itself lifts.
+
+The peak (`_day_peak`, the mean from 08:00 to 19:59) is judged at the day's last slot too, not at 19:45: it is NaN unless the whole
+day is there, so its value depends on the slots after the peak. A chained day statistic, `ForecastSource(agg=...)`'s
+`price_fc_day_max`, is no aggregate of the frame's day but a column of its own, the statistic of the upstream's target date: it
+takes the source's rule and is known exactly when the latest forecast of that date is, the issue instant they share (see
+[ForecastSource](/epftoolbox2/data-sources/forecast/#a-day-statistic-agg)).
+
+<Aside type="caution">
+  The day's last slot can be delivered on the next day of the rule's zone. On an index at a true fixed offset
+  (`Etc/GMT-1`) with Brussels rules, 23:00 is 00:00 CEST on D+1 in summer, so on summer days `price_day_max` of D is
+  published only at 13:00 on D and is refused at every period, like `price_h23`. `EpftoolboxBenchmarkSource` is not
+  such a case, although it uses that zone: its 23:00 is 23:00 on D of the files' wall clock, and its rules
+  (`with_source_rules`) say so, so `price_day_max` and `price_h23` pass all year.
+</Aside>
+
+## Values Spread over Finer Slots
+
+A `realised` value is known `delay` after its delivery period ends. The period is the frame's slot, unless
+[`ResampleTransformer`](/epftoolbox2/transformers/resample/#when-an-upsampled-value-is-known) spread a coarser value over several: the four
+quarter-hours from 10:00 of an hourly load all hold the 10:00-11:00 value, so with `realised("1h")` all four are known at 12:00.
+
+| Column, 15-minute model, 11:45 issue | Reads | Natively 15-minute | Hourly, spread |
+|---|---|---|---|
+| `load_actual_h-2` at 12:00 | 10:00 of D | 11:15 | 12:00: late |
+| `load_actual_h-2` at 12:15 | 10:15 of D | 11:30 | 12:00: late |
+| `load_actual_h-2` at 12:45 | 10:45 of D | 12:00: late | 12:00: late |
+
+The frame says which columns were spread, and from what: the transformer writes it into `df.attrs`, per column and stretch of
+time (a series that turned from hourly to quarter-hourly is read at each part's own period), a daily value as its whole local
+day of 23, 24 or 25 hours. `ModelPipeline` and a model's `run` read it from the frame they are given, zone by zone in a run over zones, through every
+transformer that ran after, live runs included; `InformationSet.for_frame(df)` does the same for a check of your own.
+It holds for shifted columns, profiles and aggregates alike.
+
+- **A frame that lost its `attrs`** (a CSV file, `join`, `merge`, `pd.concat`) is read by the transformers the information set was told,
+  `with_source_rules([*data_pipeline.sources, *data_pipeline.transformers])`, and without either as native quarter-hours. That accepts
+  values not known yet, so a column that repeats over whole hours for a week warns.
+- **Resuming.** Where the periods decide which forecasts are made or what they train on (`newest_target="published"`,
+  `known_only`, a series read by a foundation model), the manifest's `training_cut` records their lengths (`native_periods`) and a
+  resume compares them. A live directory doesn't: its frame rolls on, and with it the periods in it.
+- **Other rules don't read a period's end** (`published`, `weekly`, `as_of`, the weather rules, `static`), so nothing changes for them.
+
+---
+
+## Rolling Statistics
+
+A [`RollingStatsTransformer`](/epftoolbox2/transformers/rolling-stats/) column, `x_roll365max_d-1`, holds a statistic of `x`'s
+days over a window of local days: `x_roll365max` the 365 days ending on the row's day D, and its day shifts move the whole window
+(`_d-1`: ending on D-1). It is judged by the rule of `x`, as a day aggregate of the window's newest day, at that day's last slot:
+no earlier day of the window is known later, and the newest is known only when its last slot is. So with the built-in rule of
+`generation_*`, `generation_solar_roll365max_d-1`, the renewables study's capacity proxy, is known at 01:00 on D and passes at
+every period, and `generation_solar_roll365max` is late at every period, the early ones too: matched by `generation_*` as a plain
+column it would have been judged at its row's hour, and passed from 00:00 to 09:00 with values of the rest of D in it. A rolling
+statistic of a day-ahead series follows that series' rule: `price_roll7max`, the window ending D, is known on D, published with
+D's prices at 13:00 on D-1.
+
+Under [rules over time](#rules-over-time) an older day can be out after the newest (a lag that shortened, a day no rule holds
+for): the column is then known when every slot of every day of its window is. A key of `rules=` that matches the rolling column's
+own name replaces the timing of the column it was built from, as for a day aggregate. `explain` shows the window's whole span,
+`T-366 00:00 … T-2 23:00` for the proxy at horizon 1. A column of yours named like one (`load_roll24mean`, a rolling mean of 24
+hours) is read as one, a window of 24 days ending on its row's day, so it is never called known earlier than it is but may be
+called late: rename it.
+
+---
+
+## Hour Aggregates
+
+A [`PeriodStatsTransformer`](/epftoolbox2/transformers/period-stats/) column holds a statistic of its row's hour: `_hour_mean`
+the mean of the column over the hour's slots, the same on every row of the hour, and `_hour_dev` the row's value less that
+mean. Either is known only when the hour's **last slot** is (10:45 for the hour from 10:00 on 15-minute data), whatever the row's
+slot: the deviation at 10:15 holds the mean, and the mean holds 10:45. The check and the probe judge it there, by the rule of the
+column it was built from (a key in `rules=` matching its own name first, as for a profile or a day aggregate), and the shifts
+after it pick the hour: `price_hour_mean_d-1` is the hour of D-1, `x_hour_mean_h-1` the hour of the row an elapsed hour earlier.
+
+So the quarter-hourly shape of a day-ahead forecast or price is known with it, and that of a realised series only after its hour:
+
+| Column | Rule | Known (row 10:15 of D) |
+|---|---|---|
+| `price_hour_dev` | `published("13:00", 1)` | D-1 13:00 |
+| `price_hour_dev_d+1` | `published("13:00", 1)` | D 13:00: late at an 11:45 issue |
+| `load_actual_hour_mean` | `realised("1h")` | D 12:00 (the 10:45 slot ends at 11:00, plus 1 h): late from the 10:00 hour on |
+| `load_actual` | `realised("1h")` | D 11:30, and late only from 10:45 |
+| `load_actual_hour_mean_d-1` | `realised("1h")` | D-1 12:00 |
+
+The hour the clocks repeat in autumn is two hours, one per occurrence, as the transformer makes them: the first occurrence's mean
+is known when its 02:45 is, the second's when the second 02:45 is, and the check reads the second, the row a model forecasts from.
+The hour the clocks skip has no rows and no verdict. Under [rules over time](#rules-over-time) an earlier slot can come later than
+the last, so the aggregate is known when every slot of its hour is. On a [daily row](#daily-rows) an hour aggregate is judged as a
+day aggregate, at the date's last slot: the row stands for its whole date, so `load_actual_hour_mean` after
+`ResampleTransformer("1D")` is known only after D, not at the stamp's hour.
+
+---
+
+## Clock Changes
+
+The check and the probe compare instants, not clock readings, so on a day the clocks change a value known after the
+issue can't read as known before it:
+
+- **Clock times in a rule** (`published("13:00")`, `as_of("09:00", ...)`, `weekly(...)`) are wall-clock times in the
+  rule's own zone, converted at the instant they denote on that day. A time the clocks repeat is read at its second
+  occurrence and one they skip at the switch, so a rule never reads earlier than it may be: `as_of("02:30")` on
+  2024-10-27 in Warsaw is 01:30Z. A `weather_cutoff` run is a UTC hour: its rule is in UTC, `timezone=None` means UTC
+  too, and any other zone raises. A `weekly` rule's week can be another zone's dates (`week_zone`), and a `published` rule's
+  delivery day too (`day_zone`), the publication time staying in `timezone`.
+- **A period the clocks skip** (02:00 on the day they go forward) has no row, so it holds no value and gets no verdict:
+  it is never late, `ctx.published()` is False there, and `explain` shows its status as `no row`.
+- **Delays and period lengths are elapsed time.** When Warsaw's clocks go forward, the hour starting at 01:00 ends at
+  03:00, so `realised(delay="1h")` makes it known at 04:00.
+- **Shifts match `LagTransformer`.** A `_d` shift keeps the row's wall-clock time; `_h` and `_min` shifts are elapsed
+  time. Several shifts apply from the end of the name: `x_d+1_h-24` is `x_d+1` of the row 24 elapsed hours earlier.
+- **An issue time the clocks skip** is read at its earliest, so the issue is never later than asked: 02:30 Brussels
+  on 2024-03-31 is 00:30Z. An issue time the clocks repeat is its first occurrence.
+- **A row in the repeated autumn hour** is checked at its second occurrence, the row the model forecasts from. Times
+  inside that hour are shown with their UTC offset, in messages, `report.availability()` and `explain`, because the clock
+  alone can't order them: `known D 01:00 (UTC-05:00), issued D 01:30 (UTC-04:00)`.
+- **A naive index** (after `DSTNormalizeTransformer`) is read in `issue_timezone` and shifted on its own wall clock,
+  as `LagTransformer` does; its averaged repeated hour counts as the second occurrence. Normalise the data in that
+  same zone, or in one with the same clock (Berlin, Warsaw and Brussels share one). A frame known to be on another clock
+  [raises](/epftoolbox2/transformers/dst-normalize/#normalise-on-the-issue-zones-clock); from a naive index nobody told it of,
+  the information set can't tell.
+- **`ctx.published()` and `ctx.value()`** read the same instants, so a predictor function can answer otherwise on such a
+  day than a clock reading would, and get another list there. A forecast is otherwise untouched: availability never reads
+  a number.
+
+---
+
+## Daily Rows
+
+A frame run with `freq="1D"` has one row per local date, stamped at the time of day the row stands for (see
+[Daily frames](/epftoolbox2/model-pipeline/time-and-calendars/#daily-frames)). The stamp is read from the index. Each kind of
+rule reads a daily row like this, with the rule's own clock times and delays as everywhere:
+
+| Rule | Read on a daily row |
+|---|---|
+| `static` | Always known |
+| `published`, `weekly`, with no `h`, `min` or `s` shift | The value of its whole local date, known when the date's last slot is: a date that spans two of the rule's delivery days (a Helsinki date against Brussels rules) is known when the later one is, whatever the stamp |
+| `published`, `weekly`, with an hour shift | That hour, counted from the stamp |
+| `realised`, with no `h`, `min` or `s` shift | The value of its whole local date, known `delay` after that date ends |
+| `realised`, with an hour shift | That hour, counted back from the stamp |
+| `weather_run`, `as_of`, `weather_cutoff` | As on an hourly row, from the stamp |
+| A profile or a day aggregate | The column it was built from, at its slot or the day's last slot, as on an hourly row |
+| An hour aggregate | As a day aggregate, over its whole date (a resample's maximum of the hour means holds every hour), whatever shift follows it: stricter than needed for one that holds a single hour, such as `x_hour_mean_h-3` on a noon-stamped frame (09:00), refused where `x_h-3` passes |
+| A `_sNN` slot | As on hourly data: told its slot length, the rule of its column; else a rule of your own |
+
+With `realised("1h")` and a noon stamp:
+
+| Column | Holds | Known |
+|---|---|---|
+| `actual_daily_max` | The maximum of D | D+1 01:00: late at every issue time on D |
+| `actual_daily_max_d-1` | The maximum of D-1 | D 01:00 |
+| `load_actual_h-1` | The load of 11:00 to 12:00 on D | D 13:00: late at a 12:00 issue |
+| `load_actual_h-2` | The load of 10:00 to 11:00 on D | D 12:00, which counts as known at a 12:00 issue |
+
+A plain `realised` column is the date's value, not an hour's. Read from the stamp like `load_actual_h-1`, a daily maximum would be
+known at 13:00 on its own date, when the date isn't over. That holds for the column named alone: what a profile or an aggregate is
+built from is read at its slot, as on hourly rows. A plain `published` or `weekly` column is read the same way, at its date's last slot: a Helsinki date runs from 23:00 to 23:00 Brussels time, so read at a midnight stamp, `price_daily_max_d+1` under `published("13:00", 1)` would pass as known a day before D+1's prices are out. With `newest_target="published"`, `realised("1h")` on a daily target gives k = -1:
+the newest training row at horizon 1 is D-2 (see [The newest target](/epftoolbox2/model-pipeline/time-and-calendars/#the-newest-target)).
+
+<Aside type="caution">
+  A frame stamped at midnight that holds what is true at noon hides the hour before noon: `load_actual_h-1` reads as 23:00 on D-1
+  and passes. Restamp it to noon, as [Daily frames](/epftoolbox2/model-pipeline/time-and-calendars/#stamp-at-noon-not-at-midnight)
+  shows. Neither the check nor `verify` can see this; a run warns when the stamp is at or near midnight and a predictor counts hours from it.
+</Aside>
 
 ---
 
 ## Leakage Probe
 
-`InformationSet.check()` is a static analysis of predictor *names*. `leakage_probe` checks the same boundary
-empirically, against real data and a real model:
+`InformationSet.check()`, which `availability="raise"` runs, is a static analysis of predictor *names*, and
+`InformationSet.late_uses()`, which `availability="warn"` runs, returns what it refuses. A model run tells both which rows its fits
+read, `training_rows=TrainingRows(window, reach=0, to_issue=False, refit=None, first_day=None, members=())`, which matters only for a
+column whose [rules change over time](#rules-over-time); a model passes the frame's first local date as `first_day`, before which no
+row is judged, and with [`refit="auto"`](/epftoolbox2/model-pipeline/time-and-calendars/#refitauto) each training window's
+`(window, rule)` as `members`, so that each window's own rows are judged and none between them. Called without it they judge the issue day's row alone, and say so in a warning for such a
+column:
+
+```python
+from epftoolbox2.information_set import Availability, InformationSet, TrainingRows
+
+info = InformationSet("11:45", "Europe/Warsaw", rules={"sk": [
+    Availability.published("14:30", -4, "Europe/Warsaw").during(valid_until="2026-10-07"),
+    Availability.published("14:30", -1, "Europe/Warsaw").during(valid_from="2026-10-08"),
+]})
+rows = TrainingRows(60)  # training_window=60; reach, to_issue and refit as the model's newest target and refit say
+```
+
+Both take `check_target=False`, which
+leaves out the newest training target, as a model with `newest_target="published"` does: it trains on what
+`InformationSet.newest_targets(target, freq, index, days, horizon)` says the target's rule calls known, period by period (see
+[The newest target](/epftoolbox2/model-pipeline/time-and-calendars/#the-newest-target)). `leakage_probe` checks the same
+boundary empirically, against real data and a real model:
 
 ```python
 from epftoolbox2.information_set import leakage_probe
@@ -166,7 +817,9 @@ regression test for a specific model and information set, alongside (not instead
 **`check_target_boundary=True`** additionally perturbs the target column for every row on or after `run_day`,
 regardless of its own Availability rule: the model's own boundary (training targets end at D-1) is a deliberate,
 conservative choice that can be stricter than a column's factual publication time, a day-ahead price, for
-example, really is published before its own delivery day.
+example, really is published before its own delivery day. A model with `newest_target="published"` trains on what the
+target's rule says is known, D's prices for example, so for it the rule is the boundary: `check_target_boundary=True` raises,
+and the probe perturbs what the rule calls unknown, as for any column.
 
 **`rebuild`** catches a leak a transformer bakes into a derived column, which perturbing the already-built
 column by its parsed name cannot see (a wrong shift moves the *right* raw value into the *wrong* row, and
@@ -186,6 +839,24 @@ result = leakage_probe(model, source_data, run_day="2024-06-03", information_set
 Perturbation is applied to the raw `data` by its own columns' availability, then `rebuild` is called on both
 the original and the perturbed raw data before the model runs.
 
+**`availability`** (default `"raise"`) is the level a predictor function is planned at. With `"raise"` a late `ctx.value()`
+stops the probe with `InformationSetError`. With `"warn"` or `"none"` it returns the value, and the forecasts that read it are in
+`changed` and `late_reads`.
+
+**`positive_control`** tests the probe. A probe that finds nothing is evidence only if its perturbation reaches the
+model, so this one perturbs the freshest values that *are* known, with `perturb_recent`, and reports which forecasts
+moved. For a model with `newest_target="published"`, whose row of D-1 may train, it changes only rows dated D or later
+(`perturb_recent(first_row_day=0)`). `ModelPipeline.verify()` runs both on sampled issue days and turns them into a verdict: see
+[Verifying a Pipeline](/epftoolbox2/model-pipeline/verification/).
+
+```python
+from epftoolbox2.information_set import positive_control
+
+control = positive_control(model, data, run_day="2024-06-03", information_set=info, target="price", horizon=7)
+assert control.ok  # at least one forecast moved
+print(control.moved, control.perturbed)
+```
+
 ---
 
 ## YAML and the CLI
@@ -196,15 +867,20 @@ model_pipeline:
     issue_time: "11:45"
     issue_timezone: Europe/Brussels
     assumptions: [entsoe_a69_by_10]
+  availability: raise   # none, warn or raise; left out it is warn with an information_set, none without
   models: [...]
 ```
 
-`epf model` accepts `--issue-time HH:MM` and `--issue-timezone ZONE`, which override the YAML's
-`information_set` (or add one if the YAML has none):
+`save()` writes `availability` when you asked for a level, and leaves it out when you didn't, so a file made before the levels
+existed loads with today's default. A file with an issue time and no `availability` therefore warns where it used to
+refuse ([release notes](/epftoolbox2/reference/release-notes/)): add `availability: raise` to keep refusing.
+
+`epf model` accepts `--issue-time HH:MM`, `--issue-timezone ZONE` and `--availability {none,warn,raise}`, which override
+the YAML (or add an information set if the YAML has none):
 
 ```bash
 epf model model_pipeline.yaml --data data.csv --test-start 2024-02-01 --test-end 2024-03-01 \
-  --issue-time 11:45 --issue-timezone Europe/Brussels
+  --issue-time 11:45 --issue-timezone Europe/Brussels --availability raise
 ```
 
 ---
@@ -213,3 +889,5 @@ epf model model_pipeline.yaml --data data.csv --test-start 2024-02-01 --test-end
 
 - [Model Pipeline Overview](/epftoolbox2/model-pipeline/overview/): `run()` parameters and the other pre-fit data checks
 - [ModelPipeline Serialization](/epftoolbox2/model-pipeline/serialization/): the full YAML format
+- [Verifying a Pipeline](/epftoolbox2/model-pipeline/verification/): `pipeline.verify()`, the probe on sampled issue days
+- [Chaining Pipelines](/epftoolbox2/model-pipeline/chaining/): another pipeline's forecasts as an input, known from its issue time

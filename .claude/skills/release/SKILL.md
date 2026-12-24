@@ -12,7 +12,7 @@ Requested version: `$ARGUMENTS`. If it is empty, ask which bump the user wants a
 ## 1. Preconditions
 - The working tree is clean. Check which branch you are on and confirm it with the user if it isn't `main`.
 - These pass:
-  - `uv run pytest -m "not integration" -q`
+  - `uv run pytest -m "not integration" -n auto --dist worksteal -q`
   - `uv run ruff check .`
   - `uv run ruff format --check .`
   - `uv run python .claude/skills/docs-sync/scripts/check_docs.py` (no errors)
@@ -31,17 +31,17 @@ uv run python -c "import epftoolbox2, importlib.metadata as m; assert epftoolbox
 ```
 
 ## 3. Release notes
-The repo has no tags. The previous release is the last commit whose subject starts with `chore: bump version to`:
+The previous release is the newest `vX.Y.Z` tag. Releases before 2.3.0 have none: there it is the last commit whose subject starts with `chore: bump version to`.
 
 ```bash
-prev=$(git log --format=%H --grep='^chore: bump version to' -n1)
+prev=$(git describe --tags --abbrev=0 --match 'v*')
 git log "$prev"..HEAD --no-merges --format='%s'
 ```
 
-Group the subjects by prefix (feat, fix, docs, test, chore, ci, style). Put user-visible changes first, and add a "Breaking changes" section if there are any. Show the notes to the user. There is no CHANGELOG file; only create one if the user asks.
+Group the subjects by prefix (feat, fix, docs, test, chore, ci, style). Put user-visible changes first, and add a "Breaking changes" section if there are any. Show the notes to the user. Breaking and other notable changes are kept in `docs/src/content/docs/reference/release-notes.md`: move what has gathered there under the new version's heading and use it as the "Breaking changes" section.
 
 ## 4. Commit
-Commit only `pyproject.toml`, `epftoolbox2/__init__.py` and `uv.lock`, with the message `chore: bump version to X.Y.Z` (the repo's convention). Create a `vX.Y.Z` tag only if the user wants tags.
+Commit only `pyproject.toml`, `epftoolbox2/__init__.py` and `uv.lock`, with the message `chore: bump version to X.Y.Z` (the repo's convention). Offer a `vX.Y.Z` tag, and create it only when the user agrees.
 
 Never push, and never publish to PyPI yourself. Finish by telling the user the commands:
 

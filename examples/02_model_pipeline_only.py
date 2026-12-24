@@ -9,7 +9,6 @@ Run 01_data_pipeline_only.py first: it writes the "data_output.csv" this example
 
 import os
 
-os.environ["THREADS_PER_PROCESS"] = "16"
 os.environ["MAX_PROCESSES"] = "2"
 
 from pathlib import Path
@@ -23,7 +22,9 @@ from epftoolbox2.evaluators import MAEEvaluator, RMSEEvaluator, rMAEEvaluator
 from epftoolbox2.exporters import ExcelExporter, TerminalExporter, CsvExporter
 
 
-def main(data_path="data_output.csv", test_start="2024-02-01", test_end="2024-03-01", output_dir="."):
+def main(
+    data_path="data_output.csv", test_start="2024-02-01", test_end="2024-03-01", training_window=365, output_dir="."
+):
     output = Path(output_dir)
     df = pd.read_csv(data_path, index_col=0)
     df.index = pd.to_datetime(df.index, utc=True).tz_convert("Europe/Warsaw")
@@ -59,14 +60,14 @@ def main(data_path="data_output.csv", test_start="2024-02-01", test_end="2024-03
         .add_model(
             OLSModel(
                 predictors=predictors,
-                training_window=365,
+                training_window=training_window,
                 name="OLS Baseline",
             )
         )
         .add_model(
             LassoCVModel(
                 predictors=predictors,
-                training_window=365,
+                training_window=training_window,
                 cv=7,  # 7-fold cross-validation
                 name="Lasso CV",
             )

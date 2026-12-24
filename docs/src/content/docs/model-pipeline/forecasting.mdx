@@ -5,7 +5,13 @@ description: Produce operational forecasts for the next days without back-testin
 
 import { Steps, Tabs, TabItem, Aside, Code } from '@astrojs/starlight/components';
 
-`forecast_only=True` runs models in operational mode: trains on all available history and predicts the next `horizon` days from today. No evaluators run, no exporters fire, and `report.predictions()` returns a clean DataFrame with no "actual" column.
+`forecast_only=True` runs models in operational mode: trains on all available history and predicts the next `horizon` days from today, the issue zone's date when the pipeline has an information set. No evaluators run, no exporters fire, and `report.predictions()` returns a clean DataFrame with no "actual" column.
+
+<Aside type="caution">
+A forecast-only run keeps its forecasts in memory: with a `save_dir` it raises, since a rerun into the directory resumed the
+earlier forecast and returned it as today's. For a daily live pipeline (revisions, stored fits, waits, deadlines, fallbacks, exit
+codes) use `ModelPipeline.forecast()`, see [Live Forecasts](/epftoolbox2/operations/live/).
+</Aside>
 
 ---
 
@@ -13,7 +19,6 @@ import { Steps, Tabs, TabItem, Aside, Code } from '@astrojs/starlight/components
 
 ```python
 import os
-os.environ["THREADS_PER_PROCESS"] = "8"
 os.environ["MAX_PROCESSES"] = "2"
 
 from epftoolbox2.pipelines import DataPipeline, ModelPipeline
@@ -64,12 +69,21 @@ Both pipelines accept runtime date keywords so the script runs correctly every d
 
 | Keyword | Resolves to |
 |---------|-------------|
-| `"today"` / `"now"` | Today's local date |
+| `"today"` / `"now"` | Today's local date (see below for which zone's) |
 | `"today_d+7"` / `"now_d+7"` | Today + 7 days |
 | `"now_d-735"` | Today − 735 days |
 | `"2024-01-01"` | Passed through unchanged |
 
-The offset `N` in `_d±N` accepts **any integer**, so it can match any model's `training_window`.
+The offset `N` in `_d±N` accepts **any integer**, so it can match any model's `training_window`. The data must start W + h days and the
+deepest lag before today (`"now_d-378"` for a window of 365, `horizon=6` and `price_d-7`), or the run
+[raises](/epftoolbox2/model-pipeline/training-windows/#a-frame-that-starts-too-late). A market with less history than that takes a shorter
+window, or `training_window="expanding"`, which trains on every row there is.
+
+Which zone's date: `DataPipeline.run` counts its keywords in the pipeline's `timezone` (the host's without one).
+`forecast_only`'s default `test_start`/`test_end`, and `"today"` in them or in `test=("today", "today")`, is today in the
+information set's issue zone (`issue_timezone`, or the frame's zone with `"data"`), so a run at 00:30 Warsaw time on a host in
+UTC issues for the Warsaw day, not the UTC one; without an information set it is the host's date. A run reads the day once and
+issues every model on it. Over zones (`run(data={zone: frame})` with `"data"`) each zone issues on its own zone's today.
 
 <Aside type="tip">
   Set `end="today_d+6"` in `DataPipeline` so that `OpenMeteoSource` and `CalendarSource` fetch forecast data for the full prediction window. ENTSOE columns will be `NaN` beyond today, but lag features (price/load from past days) remain valid and are what models use as predictors.
@@ -105,7 +119,7 @@ Save once and schedule via cron: no date changes needed. The referenced `data_pi
 
 ```yaml
 data_pipeline:
-  start: now_d-730    # adjust to cover largest training_window + horizon
+  start: now_d-730    # adjust to cover the largest training_window + horizon + deepest lag
   end: today_d+6       # whole horizon-6 day, given `timezone` in data_pipeline.yaml
   cache: true
 
@@ -122,9 +136,53 @@ report = Workflow.load("forecast_workflow.yaml").run()
 forecast = report.predictions()
 ```
 
+---
+
+## Many Models: the Engine
+
+A backtest of thousands of model variants spends much of its time on what each model's run costs before and after its fits:
+starting a pool of processes, reading the data into its periods, freeing it. `ModelPipeline()` runs the models it can in
+**engine groups** instead (the default, `engine="on"`; `engine="off"` runs each on its own, as up to 2.3), one per refit rule: a group reads the data once for all its models, runs one pool whose jobs are one
+issue day (or refit block) and period of every model, and writes each model's results into its own file, as before. OLS, Ridge,
+LassoCV and LEAR (`solver="lars"`) are fitted there from exact sums shared by every model that trains on the same rows: a model's
+forecasts are the same bits alone and in any group, and within 1e-8 EUR/MWh (Ridge 1e-9) of `engine="off"`, with the same penalty
+and kink. `forecast_only=True` runs, as this page's, go through each model's own run.
+
+```python
+from epftoolbox2.models import OLSModel
+from epftoolbox2.pipelines import ModelPipeline
+
+pipeline = ModelPipeline()  # engine on, the default
+for window in range(28, 365, 7):
+    pipeline.add_model(OLSModel(["price_d-1", "load_d+{horizon}"], training_window=window, name=f"ols_{window}"))
+```
+
+[The Engine](/epftoolbox2/model-pipeline/engine/) has the rest: what groups and when, what is bitwise and what isn't, the
+tolerance per class, every fit that goes back to `"off"`'s fit and its bound, memory and the `ENGINE_*` variables,
+`engine="check"`, resuming, and the measured speed.
+
+## The Clock
+
+Every "now" and "today" the library reads, and every wait, goes through one clock (see [Clock](/epftoolbox2/reference/api/#clock)).
+A test or a simulation runs code at another time with a `FakeClock`, which stands still until it is advanced: its `sleep`
+returns at once, so a source's retries and Retry-After waits take no time.
+
+```python
+from epftoolbox2.clock import FakeClock, use_clock
+from epftoolbox2.information_set import InformationSet
+from epftoolbox2.models import OLSModel
+
+clock = FakeClock("2026-10-21 23:30")  # UTC; 01:30 on 2026-10-22 in Warsaw
+with use_clock(clock):
+    ref = OLSModel(["price_d-1"], training_window=365).run(
+        df, target="price", horizon=1, forecast_only=True, information_set=InformationSet("11:45", "Europe/Warsaw")
+    )  # issued on 2026-10-22
+    clock.sleep(3600)  # returns at once; clock.now() is 00:30 UTC
+```
 
 ## See Also
 
 - [Model Pipeline Overview](/epftoolbox2/model-pipeline/overview/): full `run()` parameter reference
 - [Workflow](/epftoolbox2/workflow/overview/): YAML-based orchestration
+- [The Engine](/epftoolbox2/model-pipeline/engine/): engine groups for studies of many models
 - [examples/05_forecast_only.py](https://github.com/dawidlinek/epftoolbox2/blob/main/examples/05_forecast_only.py)

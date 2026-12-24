@@ -24,38 +24,205 @@ report = pipeline.run(
 2. If the script is interrupted, re-running loads completed tasks
 3. Only missing tasks are computed
 
+On one machine a resumed file is bit for bit a fresh run's. On another, the linear algebra library (BLAS) rounds sums differently, so
+records can differ in their last digits, by up to about 3e-9 EUR/MWh for [`LEARModel`](/epftoolbox2/models/lear/#kernels) on the
+benchmark data: resume where a file was started if it must be one machine's. A resume on the other backend of LEAR's kernels warns,
+and so does a resume of OLS, Ridge or LassoCV under another scikit-learn release than the file's (the manifest's `scikit_learn`).
+
+**A resume under another epftoolbox2 release or commit** than the file's warns too, any model's: a release can change numbers (its
+[release notes](/epftoolbox2/reference/release-notes/) say where), and the file then mixes forecasts of both. The resume goes on, the
+manifest lists every release and commit in `version_history`, each later run into the file warns, and
+[`report.provenance()`](/epftoolbox2/models/licences-and-weights/#in-the-report) shows them. For results of one release, use a new
+`save_dir`. Finished results read back after an upgrade mix nothing: a run that adds no forecast changes none of this.
+
 ## Cache Directory Structure
 
-Each model gets a results file and a manifest next to it:
+Each model gets a results file (a directory with [Parquet results](#parquet-results)) and a manifest next to it, and a lock file that a run holds while it writes them:
 
 <FileTree>
 
 - results/
     - ols.jsonl
     - ols.manifest.json
+    - ols.lock
     - lasso.jsonl
     - lasso.manifest.json
+    - lasso.lock
 
 </FileTree>
 
+The files carry the model's or ensemble's name in lower case, with `_` for a space. So with a `save_dir` a name can't be a path: one
+that holds `/` or `\`, or is `.`, `..` or empty, raises `ValueError` before anything is fitted. Without a `save_dir` any name goes.
+
+A second run into the same model's results, from another process or the same one, raises `ResultsLockedError` naming the lock
+file at once, before it reads or writes anything: two writers would put two forecasts on one key. The lock is the operating system's
+(`flock`), so a run that is killed holds none. On a file system that refuses locks the run warns and goes on, and nothing then stops
+a second writer: run one writer per model's results there. The empty `.lock` file stays in the directory.
+
 ## Results File Format
 
-Each line in `results.jsonl` is a JSON object:
+Each line of `<model>.jsonl` is a JSON object, written as UTF-8. A forecast:
 
 ```json
-{"run_date": "2024-02-01", "target_date": "2024-02-02", "hour": 1, "horizon": 1, "day_in_test": 0, "prediction": 92.08884109589042, "actual": 58.0, "coefficients": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
-{"run_date": "2024-02-01", "target_date": "2024-02-02", "hour": 0, "horizon": 1, "day_in_test": 0, "prediction": 92.33908219178082, "actual": 58.62, "coefficients": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"run_date": "2023-04-12", "target_date": "2023-04-13", "run_weekday": 2, "hour": 3, "horizon": 1, "day_in_test": 0, "prediction": 72.41, "actual": 70.84, "coefficients": [0.16, -0.75, 0.65, -0.25], "freq": "1h", "status": "ok", "list_hash": "6fc96c3892ad", "refit_anchor": "2023-04-12", "revision": 1}
 ```
 
-A task is considered already done by its `(hour, horizon, run_date)`, the actual calendar date, not the
-`day_in_test` offset from `test_start`, so extending or shifting `test_start` between runs into the same
-directory can't make an unrelated date look already computed.
+and a key that has none, a **skip record**:
+
+```json
+{"run_date": "2023-04-12", "target_date": "2023-04-13", "run_weekday": 2, "hour": 4, "horizon": 1, "day_in_test": 0, "prediction": null, "actual": 71.02, "coefficients": [], "freq": "1h", "status": "missing_test_predictors", "list_hash": "6fc96c3892ad", "refit_anchor": "2023-04-12", "revision": 1}
+```
+
+Every record ends with four keys, after the ones before them, which keep their order and values:
+
+- `status`: `"ok"` for a forecast, the [skip reason](/epftoolbox2/model-pipeline/results/#forecast-counts) for a key without one
+  (`missing_test_predictors`, `missing_test_row`, `not_published`, `too_few_rows`, `no_finite_training_rows`, `no_matching_days`,
+  `fit_error`, `non_finite_forecast`, and with [checks before export](/epftoolbox2/model-pipeline/checks/) `check_failed`).
+- `list_hash`: a hash of the forecast's predictor list and its training rule, for a fixed list the one a
+  [predictor function](/epftoolbox2/model-pipeline/predictor-functions/#results) returning that list gets.
+- `refit_anchor`: the date of the fit the forecast came from, its own `run_date` without `refit`.
+- `revision`: 1 for every record a backtest writes, but for a key a [check](/epftoolbox2/model-pipeline/checks/#in-backtests)
+  overruled on file: its `check_failed` record is one revision above the forecast, and what is written for the key later has its
+  revision.
+
+A skip record has the key fields, `prediction` null, `actual` the target of the row the forecast would have been issued from (null
+when there is no such row), `coefficients` empty, the four keys, and `detail` where the reason has one (`"window 56"`: the member of a
+[training window list](/epftoolbox2/model-pipeline/training-windows/) that failed). Records a run keeps in memory, without `save_dir`,
+are the forecasts alone. An [ensemble](/epftoolbox2/model-pipeline/ensembles/)'s records end with `status` and `revision` only.
+
+A record also has `window` in a run with [validation](/epftoolbox2/model-pipeline/validation-and-test/) (its `day_in_test` counts from
+the start of that window), `predictor_list` for a predictor function, `member_predictions` for a training window list, and a model with
+[`refit`](/epftoolbox2/model-pipeline/time-and-calendars/#refitting-on-a-calendar) has `refit_anchor` after `freq`, where it always
+had it.
+
+**What is read.** Every table, count, ensemble and exporter reads the forecasts alone: records with `status` `"ok"`, or without
+`status` (written before it). **Code that reads the lines of a results file itself must do the same**: keep the records whose
+`status` is `"ok"`, and take a record without `status` as one, or skip records come in with `prediction` null. A forecast whose
+`prediction` is NaN or infinite, which only files written before runs skipped those hold, is read as the `non_finite_forecast` skip record
+it would be now: it is in no table or count of forecasts, and the next run into the file tries its key again. Per key
+`(hour, horizon, run_date)` the highest `revision` counts, and within it a forecast counts over skip records. A forecast repeated with
+the same numbers (equal but for the four keys, so an old line and a new one of one forecast are one) is read once, with a warning; a
+key with two different forecasts raises `ValueError` naming the file and a key, since they are two configurations' forecasts and no
+table may pick one: two runs that wrote one file at once, or files joined by hand. The per-window skip counts of
+`report.forecast_counts()` come from the manifest, as before. Files written before these keys resume and report as they did, and a
+file holding both kinds reads as one.
+
+**Resuming.** A task is done by its `(hour, horizon, run_date)`, the actual calendar date, not the `day_in_test` offset from
+`test_start`, so extending or shifting `test_start` between runs into the same directory can't make an unrelated date look already
+computed. A record resumed over an earlier `test_start` keeps the `day_in_test` it was written with in the file; reports and exporters count it from their own `test_start`. A key is done when the record a reader takes for it is a forecast: a skipped key is tried again by every run, and gets a new
+skip record only when its reason changed, so resuming again doesn't grow the file. What a run writes for a key whose records reach a
+higher `revision` gets that revision, so that it is the record read. A forecast counts as done once its line is written: a write
+that fails raises from the run (and the store writes nothing more after it, so a half-written line stays last), and its keys are
+forecast again by the next one.
+
+**A crash while writing** can leave the last line half-written. Reading skips it with a warning, and the next run into the file cuts
+it off, with a warning naming its bytes, before it appends: its key is forecast again, and the file ends as a fresh run's would. A line
+that isn't a record anywhere else raises `ValueError` with its line number, if it is read: a damaged line that a later record replaces
+(a lower `revision`, or a skip record under a forecast) isn't parsed, so it isn't reported, while the line read for a key, and a line
+repeating it, raise with their line numbers. A file replaced while it is read (an ensemble's, rewritten by every `report()`) is read as
+it was when opened; one written in place meanwhile raises.
+
+**The lock** is taken on a lock file the run can't write as well (another user's, in a shared directory), since `flock` needs no
+write access; only a lock file that can't be opened at all counts as a file system that refuses locks (on NFS, where `flock` is
+emulated by an `fcntl` lock that needs write access, such a run warns). Pool workers don't inherit it,
+so a worker outliving a killed run doesn't keep the next run out.
 
 <Aside type="tip">
   For long training runs, use `save_dir` to avoid losing progress if the script crashes or is interrupted.
 </Aside>
 
+## Parquet Results
+
+For studies of thousands of models, `save_format="parquet"` writes each model's results as a directory of Parquet files in place
+of `<model>.jsonl`. The records are the JSONL records, read by the same rules, so every table and count is the same to the last
+bit; JSONL stays the default and defines the record. On 10,000 models over a year of hourly forecasts (87.6 million records, no
+coefficients) Parquet results take 1.2 GB where JSONL takes about 26 GB, a model's year is read in under 10 ms where JSONL takes
+about 110 ms, and `report.summary()` over all 10,000 models takes under two minutes.
+
+```python
+report = pipeline.run(
+    data=df,
+    test_start="2024-01-01",
+    test_end="2024-12-31",
+    save_dir="results",
+    save_format="parquet",      # results/<model>.parquet/
+    save_coefficients=False,    # optional: coefficients written as [], everything else as it is
+)
+```
+
+<FileTree>
+
+- results/
+    - ols.manifest.json
+    - ols.lock
+    - ols.parquet/
+        - _catalog.jsonl
+        - year=2024/
+            - part-20241231T101500-3f2a9c1d-000001.parquet
+
+</FileTree>
+
+- **Parts.** Records are buffered per year of their `run_date` (converted to columns in the background as they come) and written
+  as a part (zstd, rows sorted by `run_date`, `hour`, `horizon`) when a buffer reaches 200,000 rows, is 5 minutes old, and when the
+  run ends; the environment variables `PARQUET_ROWS_PER_PART`, `PARQUET_FLUSH_SECONDS` and `PARQUET_MAX_BUFFERED_ROWS` (1,000,000,
+  all of a writer's buffers together) change those. So how records split into parts depends on when buffers were written, and two
+  identical runs give the same records in other part files (other names, sizes and sha256): compare results by their records
+  (`epf results convert --to jsonl` and sorted lines, or a report), never by their files.
+- **Done once on disk.** A forecast counts as done (for `forecast_counts()`, and for what the next run skips) once its part is
+  committed, as a JSONL forecast once its line is written. A write that fails (a full disk) raises from the run, at the latest when
+  it ends, and the keys whose part wasn't committed are forecast again by the next run. After a failed write the store writes
+  nothing more, so what a short write left half-written stays the last line, which readers skip and the next run cuts off.
+- **The catalog.** A part is written under a temporary name, synced and renamed, and only then gets its line in `_catalog.jsonl`
+  (file, rows, bytes, first and last run date, its sha256, and a CRC-32 of the line). Readers read the parts the catalog lists and
+  nothing else, so a crash leaves at most an orphan file that no reader sees: the next run forecasts its keys again, `epf results
+  verify` reports it and `epf results compact` removes it. A catalog line a crash left half-written is skipped with a warning and
+  cut off by the next writer, with or without the lock, as a JSONL line is. Each part, the catalog and the directories are synced
+  after a write, so a committed line never names a part a power cut lost. A part the catalog lists that is missing (deleted by hand,
+  a disk error) makes every read and resume of the model's results raise, naming `epf results verify`, which lists it.
+- **The same records.** One column per record key (dates as dates, `hour`, `horizon`, `revision` as small integers, `prediction`
+  and `actual` as float64, `coefficients` and `member_predictions` as lists of float64, `freq`, `window`, `status` as dictionary
+  strings), and a column `_keys` with each record's keys in their order, so that a record converts both ways exactly: its keys in
+  its order, a `null` where it had one and no key where it had none, floats bit for bit. A record with a key the schema has no
+  column for raises when it is saved, rather than losing it.
+- **The same rules.** One record per key `(hour, horizon, run_date)`, the highest `revision`, a forecast over skip records, the first
+  forecast in catalog order; forecasts alone by default; a repeat with the same forecast warns, one with another raises. Resuming,
+  the lock (`<model>.lock`, the same file for both formats), skip records and the manifest work as for JSONL. The manifest records
+  `save_format: "parquet"`, as provenance. Many models written by one writer (as one process writing a group of models does) share
+  a lock file of that writer's, `.writer-<pid>-<random>.lock`, whose name each model's lock file holds; a killed writer's stays
+  behind, harmless. An epftoolbox2 older than these Parquet results doesn't read those names, so two library versions writing one
+  `save_dir` at once is unsupported.
+- **One format per model.** A run with `save_format="jsonl"` into a `save_dir` where a model has Parquet results raises before any
+  fit, and the other way round, naming the command that converts them. [Array tasks](/epftoolbox2/workflow/overview/#slurm-arrays-one-model-or-a-block-per-task)
+  write Parquet with `model_pipeline.save_format: parquet`, and `report()` / `epf report` read either format.
+- **Coefficients.** `save_coefficients=False` writes `coefficients` as `[]`, as a training window list's records have them, and
+  changes no other key of a record: no table reads them. The manifest records `save_coefficients: false` (no key with the default)
+  and compares it on resume: a run into such results with the default raises `ManifestMismatchError` (and the other way round),
+  since the file would mix records with and without coefficients that nobody could tell apart; `allow_manifest_mismatch=True`
+  resumes anyway. A study of 10,000 models over a year of hourly forecasts with 140 coefficients a record is 271 GB of JSONL.
+- **Weights.** A neural network run with `save_weights=True` also writes each fit to `<model>.weights/` next to its
+  results, in either format, which the manifest doesn't record: see
+  [Trained weights](/epftoolbox2/models/neural-networks/#trained-weights).
+
+Three commands work on a `save_dir` (`--model NAME` for one model):
+
+```bash
+epf results convert results --to parquet   # or --to jsonl: every record, compared before the old results are removed
+epf results compact results                # each (model, year)'s parts into one; orphans and superseded parts removed
+epf results verify results                 # catalog CRCs, part checksums, orphans, repeated keys; exit 1 on an error
+```
+
+`convert` takes each model's lock, writes the new results beside the old ones, reads them back and compares them record for record
+with the old ones before removing those and recording the format in the manifest, so JSONL converted to Parquet and back gives the
+same lines byte for byte. `compact` keeps every record, in its order, and compacting twice changes nothing. An ensemble's file is
+always JSONL: every run and report computes it again.
+
+Reading the parts with another tool (pyarrow, DuckDB, polars) gives every record of the committed parts: keep the files the
+catalog lists and no later line supersedes, and apply the rule above (the highest `revision` per key, `status` `"ok"`), or skip
+records and superseded revisions come in.
+
 ---
+
+An [ensemble](/epftoolbox2/model-pipeline/ensembles/#results-on-disk-and-slurm-arrays) has a results file and a manifest next to its members', but it is never resumed: both are recomputed from the members' results every time.
 
 ## The Manifest
 
@@ -63,15 +230,27 @@ directory can't make an unrelated date look already computed.
 of them: whatever the model returns from its `_model_kwargs`), the predictors' per-`(period, horizon)`
 order (not just which names are used: a reordering changes what stored coefficients mean, and a hash of
 the ordered layout tells `["price_d-1", "price_d-2"]` apart from `["price_d-{horizon}"]`), target, horizon,
-freq, training window, a content hash of the data columns used up to `test_end` (rows after `test_end`
+freq, training window (an int, `"expanding"` or a [list](/epftoolbox2/model-pipeline/training-windows/#resuming-and-yaml) as normalised), a content hash of the data columns used up to `test_end` (rows after `test_end`
 don't affect any forecast in this run, so appending them between runs isn't a mismatch), and the data's own
 time zone (converting the same instants to a different zone keeps the same hash, since it's over each
-value's own representation, not the zone label): everything that defines what a forecast in the file
-actually *is*. It also records provenance (package version, git SHA if available, when it was first and
-last written) and the
+value's own representation, not the zone label), how the training rows are chosen (`training_cut`), and for a model an
+[engine group](/epftoolbox2/model-pipeline/engine/) fits from shared statistics `fit_path: "engine-2"`
+(those forecasts agree with the model path's within its tolerances, not to the bit), and with
+[checks before export](/epftoolbox2/model-pipeline/checks/) the `checks` (no key without them): everything that defines what a
+forecast in the file actually *is*. A manifest without `training_cut` was [made with counted rows](/epftoolbox2/model-pipeline/time-and-calendars/#results-made-with-counted-rows)
+and is refused; results accepted anyway are marked unverified, for good. It also records provenance (the package version, and the git SHA of an epftoolbox2 that runs from its repository, of
+the last run that added a forecast, read once at the start of a pipeline
+run so that its model and ensemble manifests name the code the process runs, a SHA that can't be read being tried again at the
+next manifest; `version_history`, a list of `{"package_version", "git_sha"}` in the order first used, once the file's forecasts were
+made with more than one; when it was first and last written, and for [`LEARModel`](/epftoolbox2/models/lear/#kernels) the backend of its kernels, `kernels`, a list once a resume
+used the other, whose two agree within 1e-9 and not to the bit, so a resume warns while a file mixes them; for a model an engine
+group fits from shared statistics, `engine`, the counts of the last run that fitted anything, not of the whole file) and the
 [information set](/epftoolbox2/model-pipeline/information-set/) settings, but neither is compared: a
 version bump or a new commit does not by itself invalidate a results directory, and the information set
 gates which predictors are allowed before fitting rather than changing what a fitted model predicts.
+A run that reads an input with a [vintage class](/epftoolbox2/model-pipeline/information-set/#vintage-classes) records each
+input's class as `vintages`, never compared either; a run whose inputs have none has no such key. A resume under the same
+information set keeps the rows of inputs only an earlier run read, and under other rules this run's rows replace them.
 
 Before resuming, the pipeline compares a manifest built from the current run to the one on disk. If they
 disagree, it raises rather than silently mixing forecasts made under two configurations:
@@ -95,6 +274,26 @@ report = pipeline.run(
 )
 ```
 
+A [predictor function of `ctx`](/epftoolbox2/model-pipeline/predictor-functions/#results) has no fixed list to compare: resuming compares each stored forecast's list and binary columns with what a fresh run would give it, and each record stores its list's hash.
+
+Every run also records `column_hashes`, a hash of each column it reads (its predictors, the target and what a predictor function reads through `ctx`) on its own, with numbers as float64, and `frame_hash`, a hash of the whole frame, over the same rows up to `test_end`. They never refuse a resume, so a change in a column the run doesn't read still resumes. They are what an [ensemble](/epftoolbox2/model-pipeline/ensembles/#what-is-refused) compares between its members. Manifests written before them load, and an ensemble then warns.
+
+The hash ends at `test_end`, but a stored `actual` can lie after it. So resuming also raises when a stored `actual` has a number where this run's frame has the row and no value: a price an [`ImputeTransformer`](/epftoolbox2/transformers/impute/#a-filled-target-is-no-actual) filled, which a run reads as missing, or one that has been withdrawn since. A frame that ends earlier says nothing about it and resumes.
+
+These hashes describe the frame of the last run. Where resuming didn't compare it with what the stored forecasts read, on an override with `allow_manifest_mismatch=True` that accepted other data or on results with no manifest, the manifest also records `data_unverified: true`, for good, and an ensemble warns by name.
+
+A model with the default `binary_mask` reads each fit's binary columns from its own rows and adds `"binary_mask": "fit"` to `training_cut` (without `refit`), and no `binary_masks`, as a fit's mask follows from its rows, which the data hash covers. Results written up to 2.3, whose `training_cut` has no `binary_mask`, read their masks on the test's first day: resuming them under the default raises `ManifestMismatchError`, which says to pass `binary_mask="first_day"` to resume them as they were written.
+
+A run with [validation](/epftoolbox2/model-pipeline/validation-and-test/#resuming) adds to the manifest its windows and segments (`windows`), a digest of the binary columns per window under `binary_mask="first_day"` (`binary_masks`, under each list for a function, a test mask under the key a plain run gives it) and a hash of the target up to the last day a stored `actual` reads (`actuals`). A plain run's manifest has none of them, except, under `"first_day"`, `binary_masks` for fixed lists where a column with no value on the test's first day was [read on a later day](/epftoolbox2/models/scalers/#binary-columns) and that changed its mask: results of such a run whose manifest has no digests were scaled before that rule, and resuming them raises `ManifestMismatchError` ("the scaling rule changed"). Resuming compares each stored forecast's window and mask with what a fresh run would give it, and the data on what the stored forecasts read, so a run with a test period can follow one with only a validation period.
+
+A model with [`refit`](/epftoolbox2/model-pipeline/time-and-calendars/#refitting-on-a-calendar) adds `refit` (such as `"7D"`) and
+`refit_epoch` (`"1970-01-05"`) to `training_cut`, and only then, so changing `refit` raises `ManifestMismatchError`. Its manifest has
+no `binary_masks`, as a fit's mask is read from its own rows, which the data hash covers. Resuming compares each stored forecast's
+`refit_anchor` with the one a fresh run would give it, for fixed lists too. A fit with pending forecasts is made again and only the
+pending forecasts are written: they are bit for bit a fresh run's.
+
+A model with an [`"expanding"` window](/epftoolbox2/model-pipeline/training-windows/#expanding) (alone or in a list) adds `expanding_from`, the frame's first local date, to `training_cut`, so a resume with a frame that starts on another day raises.
+
 **A `.jsonl` file with no `.manifest.json` next to it** is not
 a mismatch: by default it is accepted with a warning, and a manifest is written from then on. Pass
 `require_manifest=True` to refuse them instead, if you want the stricter guarantee for every results
@@ -104,8 +303,130 @@ directory you resume into:
 report = pipeline.run(..., save_dir="results", require_manifest=True)
 ```
 
+**A manifest that can't be read** raises `ValueError` naming the file. A run writes its manifests whole or not at all, so one it was
+killed at stays as it was; a file damaged in another way (a full disk, a partial copy, a version before this rule) needs one of these:
+
+- put back a copy of the file, or run into a new `save_dir`;
+- only if neither the pipeline nor its data changed since the results were made, delete the manifest and run again. The results are then
+  accepted as files with no manifest are, with a warning and marked unverified. For an ensemble delete its `.jsonl` too: both are
+  computed again from the members.
+
+In a [live directory](/epftoolbox2/operations/live/) don't delete it: a live call compares its configuration with this file alone, and
+without one it takes any. Put back a copy, or issue into a new directory.
+
 <Aside type="caution">
-  A `training_window`, predictor list, model hyperparameter, or the data itself changing between runs into
-  the same `save_dir` raises by default. Extending `test_start`/`test_end` to cover more days does not,
-  that's the normal way to grow a resumable run.
+  A `training_window`, `refit`, predictor list, model hyperparameter, or the data itself changing between runs into
+  the same `save_dir` raises by default. Moving `test_start` does not. Moving `test_end` does in a plain run, since the data
+  hash reaches up to it; a run with [windows](/epftoolbox2/model-pipeline/validation-and-test/#resuming) may go on past where
+  the stored forecasts end.
 </Aside>
+
+## Live Records
+
+A live pipeline, which forecasts each morning for real, writes into a **live directory** of its own, never into a backtest's
+`save_dir`. Its records are the records above, but a key has a record per **revision**: each call for an issue day writes a new
+revision of every model's forecasts, and a revision becomes visible only once it is committed.
+
+<FileTree>
+
+- live/de_price/
+    - live.json
+    - live.lock
+    - ols.jsonl
+    - ols.manifest.json
+    - issues.jsonl
+    - delivered.jsonl
+    - issues/
+        - 2026-10-21/
+            - r1/
+            - r2/
+
+</FileTree>
+
+- `live.json` makes the directory a live one (`"mode": "live"`, and what the live calls record: the issue zone, the deadline, the
+  configuration it was made for).
+- `live.lock` is held by every call that writes into the directory (forecast, refit, mark-delivered). A call that finds it held
+  raises `LiveBusyError` (status `busy`, exit code 75) and writes nothing. Each model's own `<model>.lock` is held beneath it.
+- `<model>.jsonl` (or `<model>.parquet`) holds every revision's records, append-only. A live record ends with three more keys after
+  `revision`: `issued_at` (UTC), `mode` `"live"` and `snapshot` (the hash of the inputs the revision read):
+
+```json
+{"run_date": "2026-10-21", "target_date": "2026-10-22", "run_weekday": 2, "hour": 3, "horizon": 1, "day_in_test": 0, "prediction": 72.41, "actual": null, "coefficients": [0.16, -0.75], "freq": "1h", "status": "ok", "list_hash": "6fc96c3892ad", "refit_anchor": "2026-10-19", "revision": 2, "issued_at": "2026-10-21T09:20:00+00:00", "mode": "live", "snapshot": "9b1f..."}
+```
+
+In Parquet these are three more columns of a part with live records; a backtest's parts are written as before, without them.
+
+- `issues.jsonl` has one line per call: `issue`, `call`, `started`, `finished`, `status`, `exit_code`, `revision`, `committed`,
+  and for a committed revision its `issued_at`, `snapshot` and the call's `deadline`; before it, a line with status `"begun"`
+  for each revision the call starts.
+- `delivered.jsonl` has one line per delivery: `issue`, `revision`, `delivered_at`, `receipt_sha256` and `receipt_path`.
+- `issues/<issue>/r<n>/` holds a revision's own files. It is made before anything else of the revision.
+
+**Revisions and commits.** A call for issue day D takes revision 1 + the highest revision any line of D carries, committed or not
+(a call line, a revision folder; the records of D in every model's results only for a day without any folder, such as files
+written by hand). Its `"begun"` line and its folder are written first, so a number is taken before any of its records is written
+and is never taken again, whatever a crash leaves or a hand removes of one of them. A record read whose `issued_at` or `snapshot`
+isn't what its revision's commit line says (another call's records under a number taken again, a hand edit) raises. The call writes every model's records, then the revision's files, and last one line in `issues.jsonl`
+with `committed: true`, appended and synced: only that line makes the revision visible. A crash before it, or a half-written
+commit line (skipped with a warning, cut off by the next call), leaves records no reader sees, so a crash between two models
+never mixes two revisions into one curve. A commit after the deadline its call was given is refused (`LiveLateError`), and a
+commit that raised, for whatever reason, can't be retried: the revision is failed or abandoned, and the next call writes a new one.
+A revision left unfinished when its call ends, by an error or not, is abandoned before `live.lock` is let go.
+
+**Reading.** Each issue day of a model's results is read from **one revision**: the highest one the reader sees that has a record of
+that day in the model's file. A key that revision has no record of, or only a skip record, has no forecast, even where an earlier
+revision had one, so a day's curve never mixes two revisions. Which revisions a reader sees is decided per issue day, among those
+committed (the line's `finished`) at or before its **cut-off**:
+
+| `policy` | What is read on each issue day |
+|----------|-------------------------------|
+| `"latest"` (the default) | the newest committed revision |
+| `"first"` | the first committed revision |
+| `"delivered"` | the newest delivered revision; nothing on a day without a delivery |
+
+The cut-off is `"deadline"` by default: the deadline `live.json` records (`deadline`, `"HH:MM"` in its `issue_timezone`) on each
+issue day; a revision committed after the deadline its own call recorded is left out too. Where `live.json` records no deadline,
+only revisions whose call recorded a deadline and committed by it are read: the default fails closed, never open. `None` reads
+every committed revision; an instant, `"HH:MM"`, a function of the issue day (its `None`: no cut-off that day) or a mapping give
+other cut-offs. A mapping's keys are issue days however written (`"2026-10-21"`, a `date`, a `Timestamp`), and a day it doesn't
+name sees nothing. A `ModelResultRef` whose cut-off leaves out committed revisions of its days warns with how many, so a
+reader that fails closed never does so silently. An uncommitted revision, or one committed after the cut-off, is never read: for a
+[chained](/epftoolbox2/data-sources/forecast/#a-live-upstream) model that would be a look-ahead.
+
+```python
+from epftoolbox2.results import ModelResultRef
+
+ref = ModelResultRef(
+    "ols", "live/de_price/ols.jsonl", count=0, test_start="2026-10-21", test_end="2026-10-27", horizon=1,
+    policy="delivered",   # or "latest" (the default in a live directory), "first"
+    cutoff="deadline",    # the default; None for every committed revision, "11:30" for another time of each day
+)
+delivered = list(ref.iter_records())
+```
+
+**Deliveries.** Sending a revision to a platform is yours; `mark_delivered` records that you did, with the platform's answer saved
+as a file:
+
+```python
+from epftoolbox2.pipelines import ModelPipeline
+
+pipeline = ModelPipeline(issue_time="11:45", issue_timezone="Europe/Berlin")
+line = pipeline.mark_delivered("live/de_price", issue="2026-10-21", revision=2, receipt="receipts/2026-10-21.json")
+```
+
+It stores the receipt's sha256 and absolute path under `live.lock`. `issue` is a date (or `"2026-10-21"`); an aware instant is
+read as a date of `live.json`'s `issue_timezone` (23:30 UTC on 10-21 is 10-22 in Berlin), and raises without one. A revision that isn't committed (its call crashed or failed) or
+doesn't exist raises `ValueError`, a missing receipt `FileNotFoundError`. `dry_run=True` checks the same and writes nothing, not
+even the lock file.
+
+**Kept apart.** `run()` and `report()` into a live directory raise `LiveDirectoryError`, before anything is read or written, and so
+does a backtest's store opened there. A live directory is never made where a backtest's results, manifests or zone index are, and
+a live revision's store refuses a directory without `live.json`. A reader of a live directory's records must say what it may see
+(`ModelResultRef` does, by its policy); one that doesn't raises, as does a live record found in a backtest's file or a backtest's
+record in a live one. `epf results convert`, `compact` and `verify` work on a live directory under its `live.lock`, every record
+of every revision kept, and leave `issues.jsonl` and `delivered.jsonl` alone.
+
+**Live manifests.** `<model>.manifest.json` in a live directory has `"mode": "live"` and compares the configuration (today's
+compared fields, each chained column's upstream, and what decides when an input is known in the information set: issue time and
+zone, rules without their notes, assumptions, defaults), not `data_columns_hash`, which grows every day; each revision's inputs
+are hashed in its `snapshot` instead. A backtest run refuses a live manifest and a live call a backtest's.

@@ -15,6 +15,12 @@ from pathlib import Path
 TRANSIENT_RULES = "F401,F841"
 
 
+def in_a_checkout(path: Path) -> bool:
+    """Whether the file belongs to this repository: the session's checkout or any other worktree of it."""
+    top = next((parent for parent in path.parents if (parent / ".git").exists()), None)
+    return top is not None and (top / "epftoolbox2" / "__init__.py").is_file()
+
+
 def main() -> int:
     payload = json.load(sys.stdin)
     file_path = (payload.get("tool_input") or {}).get("file_path") or ""
@@ -22,11 +28,10 @@ def main() -> int:
         return 0
 
     project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
-    try:
-        Path(file_path).resolve().relative_to(project)
-    except ValueError:
-        return 0  # not a project file
+    if not in_a_checkout(Path(file_path).resolve()):
+        return 0
 
+    # Run from the session's project: its environment has ruff, and ruff reads the pyproject.toml nearest the file.
     ruff = ["uv", "run", "--frozen", "--quiet", "ruff"]
     subprocess.run([*ruff, "format", "--quiet", file_path], cwd=project, capture_output=True)
     lint = subprocess.run(

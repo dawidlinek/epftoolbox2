@@ -1,10 +1,12 @@
 """`epf data` → CSV → `epf model` must give the same forecasts as running in-process (review H6)."""
 
 import json
+import sys
 
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 from epftoolbox2 import cli
 from epftoolbox2._frame_csv import load_frame_csv, save_frame_csv
@@ -15,6 +17,7 @@ from epftoolbox2.data.transformers import (
     ResampleTransformer,
     TimezoneTransformer,
 )
+from epftoolbox2.information_set import Availability, InformationSet
 from epftoolbox2.models import OLSModel
 from epftoolbox2.pipelines import ModelPipeline
 from epftoolbox2.pipelines.data_pipeline import DataPipeline
@@ -36,9 +39,11 @@ def local_data():
     return df
 
 
-def model_args(tmp_path, data_path, **overrides):
+def model_args(tmp_path, data_path, engine="off", **overrides):
+    """`epf model`'s arguments over a pipeline YAML of one OLS. `engine="off"` by default: `in_process` runs `OLSModel.run`
+    (the model path) and is compared bit for bit with the CLI's records; None leaves it out of the YAML, the default."""
     yaml_path = tmp_path / "mp.yaml"
-    ModelPipeline().add_model(OLSModel(MODEL_PREDICTORS, training_window=45, name="OLS")).save(yaml_path)
+    ModelPipeline(engine=engine).add_model(OLSModel(MODEL_PREDICTORS, training_window=45, name="OLS")).save(yaml_path)
     parser = cli.build_parser()
     argv = ["model", str(yaml_path), "--data", str(data_path), "--test-start", "2023-03-24", "--test-end"]
     argv += ["2023-03-27", "--horizon", "2", "--save-dir", str(tmp_path / "out")]
@@ -60,7 +65,7 @@ def in_process(df):
 
 def from_cli(tmp_path):
     lines = (tmp_path / "out" / "ols.jsonl").read_text().splitlines()
-    return keyed(json.loads(line) for line in lines)
+    return keyed(r for r in map(json.loads, lines) if r["status"] == "ok")  # not the skip records
 
 
 def test_csv_round_trip_keeps_the_local_time_zone_and_exact_values(tmp_path, local_data):
@@ -101,6 +106,27 @@ def test_cli_round_trip_equals_the_in_process_run(tmp_path, local_data):
     assert from_cli(tmp_path) == expected
 
 
+def test_cli_on_the_default_engine_equals_the_in_process_pipeline(tmp_path, local_data):
+    """A pipeline YAML without `engine` runs the default, the engine, through `epf model` too: its records are those of
+    `ModelPipeline()` run in process, to the bit, its manifest says `fit_path: "engine-2"`, and they are within OLS's engine
+    tolerance (1e-8) of the model path's."""
+    path = tmp_path / "data.csv"
+    save_frame_csv(local_data, path)
+    args = model_args(tmp_path, path, engine=None)
+    assert "engine" not in yaml.safe_load((tmp_path / "mp.yaml").read_text())
+
+    cli.cmd_model(args)
+
+    pipeline = ModelPipeline().add_model(OLSModel(MODEL_PREDICTORS, training_window=45, name="OLS"))
+    report = pipeline.run(local_data, test_start="2023-03-24", test_end="2023-03-27", horizon=2)
+    expected = keyed(report.refs["OLS"]._results)
+    assert len(expected) > 180 and from_cli(tmp_path) == expected
+    assert json.loads((tmp_path / "out" / "ols.manifest.json").read_text())["fit_path"] == "engine-2"
+    model_path = in_process(local_data)
+    assert model_path.keys() == expected.keys()
+    assert max(abs(expected[key][0] - model_path[key][0]) for key in expected) <= 1e-8
+
+
 def test_cmd_data_writes_the_zone(tmp_path, local_data, monkeypatch):
     class StubPipeline:
         def run(self, start, end, cache):
@@ -138,7 +164,7 @@ def _run_data_pipeline_cli_round_trip(tmp_path, monkeypatch, transformers):
 
     data_path = tmp_path / "data.csv"
     data_args = cli.build_parser().parse_args(
-        ["data", "dp.yaml", "--start", "2024-03-29", "--end", "2024-04-05", "--output", str(data_path)]
+        ["data", "dp.yaml", "--start", "2024-03-27", "--end", "2024-04-05", "--output", str(data_path)]
     )
     cli.cmd_data(data_args)
 
@@ -279,3 +305,122 @@ def test_tui_asks_for_the_zone_of_a_csv_without_a_zone_name(tmp_path, local_data
     assert len(asked) == 1
     assert str(loaded.index.tz) == "Europe/Warsaw"
     assert loaded.index.equals(local_data.index)
+
+
+# ---------------------------------------------------------------------------
+# epf verify
+# ---------------------------------------------------------------------------
+
+VERIFY_RULES = {
+    "load": Availability.published("10:00", 7),
+    "wind": Availability.published("10:00", 7),
+    "load_actual": Availability.realised("1h"),
+    "is_weekend": Availability.static(),
+    "is_weekday": Availability.static(),
+}
+
+
+@pytest.fixture
+def verify_files(tmp_path, local_data):
+    """Saves the data once and returns a function that saves a pipeline of one model and gives its `epf verify` argv."""
+    data_path = tmp_path / "data.csv"
+    save_frame_csv(local_data.assign(load_actual=local_data["load"]), data_path)
+
+    def argv(predictors, *extra, information_set=None, name="OLS"):
+        yaml_path = tmp_path / "mp.yaml"
+        pipeline = ModelPipeline(information_set=information_set or InformationSet(rules=VERIFY_RULES))
+        pipeline.add_model(OLSModel(predictors, training_window=45, name=name)).save(yaml_path)
+        return ["verify", str(yaml_path), "--data", str(data_path), "--test-start", "2023-03-01", "--test-end"] + [
+            "2023-03-20",
+            "--days",
+            "1",
+            *extra,
+        ]
+
+    return argv
+
+
+def exit_code(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["epf", *argv])
+    try:
+        cli.main()
+    except SystemExit as stop:
+        return stop.code
+    return 0
+
+
+def test_epf_verify_exits_0_when_the_pipeline_is_clean(monkeypatch, capsys, verify_files):
+    assert exit_code(monkeypatch, verify_files(MODEL_PREDICTORS)) == 0
+    out = capsys.readouterr().out
+    assert "control moved" in out
+    assert "Verification passed" in out
+
+
+def test_epf_verify_exits_1_on_a_leak(monkeypatch, capsys, verify_files):
+    assert exit_code(monkeypatch, verify_files(PREDICTORS + ["load_actual"])) == 1
+    out = capsys.readouterr().out
+    assert "OLS: leak on" in out
+    assert "(period, horizon) [(10, 1)" in out
+    assert "Verification failed" in out
+
+
+def test_epf_verify_exits_1_when_inconclusive_unless_the_control_is_skipped(monkeypatch, capsys, verify_files):
+    calendar = ["is_weekend_d+{horizon}", "is_weekday_d+{horizon}"]
+    assert exit_code(monkeypatch, verify_files(calendar)) == 1
+    assert "inconclusive" in capsys.readouterr().out
+
+    assert exit_code(monkeypatch, verify_files(calendar, "--no-positive-control")) == 0
+
+
+def test_epf_verify_needs_an_information_set_and_takes_one_from_the_flags(monkeypatch, capsys, tmp_path, local_data):
+    data_path = tmp_path / "data.csv"
+    save_frame_csv(local_data, data_path)
+    yaml_path = tmp_path / "mp.yaml"
+    ModelPipeline().add_model(OLSModel(["price_d-1"], training_window=45, name="OLS")).save(yaml_path)
+    argv = [
+        "verify",
+        str(yaml_path),
+        "--data",
+        str(data_path),
+        "--test-start",
+        "2023-03-01",
+        "--test-end",
+        "2023-03-20",
+    ]
+    argv += ["--days", "1"]
+
+    assert exit_code(monkeypatch, argv) == 1
+    assert "needs to know when forecasts are issued" in capsys.readouterr().out
+
+    # The default rules cover the model's columns; the data's other columns have no rule and it doesn't use them.
+    assert exit_code(monkeypatch, [*argv, "--issue-time", "11:45", "--issue-timezone", "Europe/Warsaw"]) == 0
+
+
+def test_epf_verify_passes_its_options_on(monkeypatch, capsys, verify_files):
+    argv = verify_files(MODEL_PREDICTORS, "--horizon", "2", "--seed", "3", "--models", "OLS")
+    assert exit_code(monkeypatch, argv) == 0
+    assert " 48 " in capsys.readouterr().out  # 24 forecasts of each of 2 horizons
+
+    assert exit_code(monkeypatch, verify_files(MODEL_PREDICTORS, "--models", "Nope")) == 1
+    assert "Unknown model(s)" in capsys.readouterr().out
+
+    assert exit_code(monkeypatch, verify_files(MODEL_PREDICTORS, "--days", "0")) == 1
+
+
+def test_epf_verify_exits_1_without_its_data(monkeypatch, capsys, verify_files):
+    argv = verify_files(MODEL_PREDICTORS)
+    argv[argv.index("--data") + 1] = "no_such_file.csv"
+    assert exit_code(monkeypatch, argv) == 1
+    assert "Data file not found" in capsys.readouterr().out
+
+
+def test_epf_model_refuses_forecast_only_into_a_save_dir(tmp_path, local_data, capsys):
+    data_path = tmp_path / "data.csv"
+    save_frame_csv(local_data, data_path)
+    args = model_args(tmp_path, data_path)
+    args.forecast_only = True
+    with pytest.raises(SystemExit) as exit_:
+        cli.cmd_model(args)
+    assert exit_.value.code == 1
+    assert "--forecast-only with --save-dir" in capsys.readouterr().out
+    assert not (tmp_path / "out").exists()

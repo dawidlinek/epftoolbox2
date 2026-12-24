@@ -1,3 +1,4 @@
+import contextlib
 from datetime import date, datetime
 from typing import List, Optional, Tuple, Union, Dict, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -5,10 +6,10 @@ import hashlib
 import json
 import os
 import re
+import warnings
 import numpy as np
 import pandas as pd
 from pathlib import Path
-import yaml
 import importlib
 
 from epftoolbox2.data._market_timezone import bind as _bind_timezone
@@ -18,6 +19,7 @@ from epftoolbox2.data.transformers.timezone import TimezoneTransformer
 from epftoolbox2.data.validators.base import Validator
 from epftoolbox2.data.validators.result import ValidationResult
 from epftoolbox2.data.cache_manager import (
+    no_source_cache_writes,
     CACHE_FORMAT_VERSION,
     CacheManager,
     align_to_local_days,
@@ -30,8 +32,15 @@ from epftoolbox2.data.cache_manager import (
     without_ranges,
     without_settled_until,
 )
+from epftoolbox2.data.refresh import Refresh, RefreshError, RefreshRecord, SourceRefresh, last_valid, redact
+from epftoolbox2.data.sources import _http
+from epftoolbox2.data.sources._http import SourceTimeout
 from epftoolbox2.logging import get_logger
-from epftoolbox2._date_utils import _DATE_PATTERN
+from epftoolbox2._attrs import carry_attrs
+from epftoolbox2._clock import current_clock, wall_time
+from epftoolbox2._date_utils import _DATE_PATTERN, epoch_ns
+from epftoolbox2._frame_csv import EXACT_FLOATS
+from ._yaml import check_keys, dump_yaml, is_path_param, portable_path, read_mapping, to_yaml_value
 
 logger = get_logger(__name__)
 
@@ -48,6 +57,12 @@ COMPONENT_REGISTRY = {
         "CsvSource": "epftoolbox2.data.sources.csv",
         "CalendarSource": "epftoolbox2.data.sources.calendar",
         "EpftoolboxBenchmarkSource": "epftoolbox2.data.sources.benchmark",
+        "PseSource": "epftoolbox2.data.sources.pse",
+        "EnergyChartsSource": "epftoolbox2.data.sources.energy_charts",
+        "ForecastSource": "epftoolbox2.data.sources.forecast",
+        "ArchiveSource": "epftoolbox2.data.sources.archive",
+        "FuelSource": "epftoolbox2.data.sources.fuel",
+        "EcmwfForecastSource": "epftoolbox2.data.sources.ecmwf",
     },
     "transformers": {
         "TimezoneTransformer": "epftoolbox2.data.transformers.timezone",
@@ -56,8 +71,12 @@ COMPONENT_REGISTRY = {
         "DSTNormalizeTransformer": "epftoolbox2.data.transformers.dst_normalize",
         "DailyProfileTransformer": "epftoolbox2.data.transformers.daily_profile",
         "DailyStatsTransformer": "epftoolbox2.data.transformers.daily_stats",
+        "PeriodStatsTransformer": "epftoolbox2.data.transformers.period_stats",
         "LambdaTransformer": "epftoolbox2.data.transformers.lambda_transformer",
         "ImputeTransformer": "epftoolbox2.data.transformers.impute",
+        "SolarGeometryTransformer": "epftoolbox2.data.transformers.solar_geometry",
+        "RollingStatsTransformer": "epftoolbox2.data.transformers.rolling_stats",
+        "FuelCostTransformer": "epftoolbox2.data.transformers.fuel_cost",
     },
     "validators": {
         "EdaValidator": "epftoolbox2.data.validators.eda",
@@ -136,6 +155,8 @@ class DataPipeline:
         self.timezone = timezone
         self.on_invalid = on_invalid
         self.validation_results: Dict[str, ValidationResult] = {}
+        # What the last `run` did, source by source (`RefreshRecord`); None before a run.
+        self.last_refresh: Optional[RefreshRecord] = None
         self._validate_settings()
 
     def _validate_settings(self) -> None:
@@ -151,8 +172,8 @@ class DataPipeline:
     def _bind_component_timezones(self) -> None:
         """Make ``self.timezone`` the single place the market zone needs to be written.
 
-        Every ``TimezoneTransformer``/``CalendarSource``/``OpenMeteoSource`` whose own zone (``target_tz`` /
-        ``timezone``) is left unset inherits ``self.timezone`` instead, resolved through
+        Every ``TimezoneTransformer``/``CalendarSource``/``OpenMeteoSource``/``EcmwfForecastSource`` whose own zone
+        (``target_tz`` / ``timezone``) is left unset inherits ``self.timezone`` instead, resolved through
         ``_market_timezone.bind``: the component's private ``_pipeline_timezone`` attribute is set (never the
         public one, so ``save()`` keeps writing the value the user gave, and a YAML round trip re-resolves the
         same way given the same ``DataPipeline.timezone``); an explicitly set, different zone still raises.
@@ -171,7 +192,10 @@ class DataPipeline:
         """
         from epftoolbox2.data.sources.benchmark import EpftoolboxBenchmarkSource
         from epftoolbox2.data.sources.calendar import CalendarSource
+        from epftoolbox2.data.sources.ecmwf import EcmwfForecastSource
+        from epftoolbox2.data.sources.energy_charts import EnergyChartsSource
         from epftoolbox2.data.sources.entsoe import EntsoeSource
+        from epftoolbox2.data.sources.fuel import FuelSource
         from epftoolbox2.data.sources.open_meteo import OpenMeteoSource
 
         for transformer in self.transformers:
@@ -181,7 +205,7 @@ class DataPipeline:
                 )
 
         for source in self.sources:
-            if isinstance(source, (OpenMeteoSource, CalendarSource)):
+            if isinstance(source, (OpenMeteoSource, CalendarSource, FuelSource, EcmwfForecastSource)):
                 _bind_timezone(source, source.timezone, self.timezone, f"{type(source).__name__}.timezone", owner=self)
                 # A source built with `locations` fetches through its own private per-location instances (see
                 # OpenMeteoBase._configure_locations); their own `timezone` was copied from this source's at
@@ -193,6 +217,10 @@ class DataPipeline:
                 _bind_timezone(
                     source, None, self.timezone, "EntsoeSource (for its week-ahead daily values)", owner=self
                 )
+            elif isinstance(source, EnergyChartsSource):
+                # No value depends on it, so two pipelines can share the instance (no `owner`): an information set asks which clock
+                # the market is on.
+                _bind_timezone(source, None, self.timezone, "EnergyChartsSource")
             elif isinstance(source, EpftoolboxBenchmarkSource):
                 if self.timezone is not None and self.timezone != source.index_timezone:
                     raise ValueError(
@@ -208,6 +236,11 @@ class DataPipeline:
         if not isinstance(source, DataSource):
             raise TypeError("source must be a DataSource instance")
         self.sources.append(source)
+        try:
+            self._bind_component_timezones()  # now, so that rules taken from the source before a run are in this zone too
+        except ValueError:
+            self.sources.pop()
+            raise
         return self
 
     def add_transformer(self, transformer: Transformer) -> "DataPipeline":
@@ -259,13 +292,24 @@ class DataPipeline:
 
         # Without a pipeline zone a source can still say which zone its one-day values are stamped at.
         day_zone = _cache_day_zone(source, self.timezone)
-        # Held across the fetch: parallel processes wait for the one fetching this source, then read its result.
+
+        def missing() -> List[Tuple[pd.Timestamp, pd.Timestamp]]:
+            # Holes are fetched from the start of their local day, see ``align_to_local_days``.
+            return align_to_local_days(cache_manager.find_missing_ranges(cache_key, start, end), start, day_zone)
+
+        # A full hit fetches nothing, so it holds the lock only inside each of its reads, never across them. The read comes
+        # before the second look for holes: a file it finds broken leaves the metadata, and its range is then fetched.
+        if not missing():
+            cached = cache_manager.read_cached_data(cache_key, start, end)
+            if not missing():
+                logger.info(f"Cache: Full hit for {source_type} source")
+                return (cached if cached is not None else pd.DataFrame()), None
+
+        # Held around the fetch and its write: parallel processes wait for the one fetching this source, then read its
+        # result. A fetch that raises (a timeout of the refresh's budget too) releases it as it leaves the block.
         with cache_manager.lock(cache_key):
             cached = cache_manager.read_cached_data(cache_key, start, end)
-            # Holes are fetched from the start of their local day, see ``align_to_local_days``.
-            missing_ranges = align_to_local_days(
-                cache_manager.find_missing_ranges(cache_key, start, end), start, day_zone
-            )
+            missing_ranges = missing()
 
             if not missing_ranges:
                 logger.info(f"Cache: Full hit for {source_type} source")
@@ -318,7 +362,7 @@ class DataPipeline:
         if not parts:
             return pd.DataFrame(), unsettled
         # What is left of the cache and the refetched ranges are disjoint, so there are no duplicate timestamps.
-        return pd.concat(parts).sort_index(kind="stable"), unsettled
+        return pd.concat(parts, sort=False).sort_index(kind="stable"), unsettled  # columns in order of appearance
 
     def _parse_timestamp(self, ts: Union[str, date, pd.Timestamp], is_end: bool = False) -> pd.Timestamp:
         """UTC bound for ``run``. See the class docstring for how dates, keywords and timestamps are read."""
@@ -351,15 +395,71 @@ class DataPipeline:
         start: Union[str, date, pd.Timestamp],
         end: Union[str, date, pd.Timestamp],
         cache: Union[bool, str] = False,
+        *,
+        budget: Optional[float] = None,
+        deadline: Union[None, str, datetime, pd.Timestamp] = None,
+        timeout: Optional[float] = None,
+        retries: Optional[int] = None,
+        on_failure: str = "raise",
+        cache_writes: bool = True,
     ) -> pd.DataFrame:
+        """The sources' joined output for ``[start, end)`` (see ``resolve_range``), transformed and validated.
+
+        Args:
+            start, end: The range; see the class docstring for dates, keywords and timestamps.
+            cache: ``False``, ``True`` (one cache per source, ``.cache/sources/``) or a path (one file for the whole
+                source output); see the caching page of the docs.
+            budget: Seconds the sources may take, from now on the clock (``epftoolbox2.clock``). The sources are asked
+                one after another, each within what is left of it and of ``deadline``: a request is sent only while time
+                is left, with its timeout cut to what is left, and a wait (a retry's backoff, a Retry-After, a rate
+                limit) that would end at or after the deadline is never started. The source then raises
+                ``SourceTimeout`` (``epftoolbox2.data.refresh``).
+            deadline: An instant the sources must be done by; a naive one is a time of ``timezone`` (UTC without one).
+            timeout: Seconds every HTTP request may take, in place of each source's own (60 for most).
+            retries: How many times a failed HTTP request is asked again, in place of each source's own (0: once).
+            on_failure: ``"raise"`` (the default): a source's error, a ``SourceTimeout`` included, is raised.
+                ``"cache"`` (needs ``cache=True``): a source that failed, ran out of time or got no time at all gives
+                only what its cache holds, which is settled rows, never the last two days before now or a tail the
+                source declared unsettled; its recent cells are missing, never filled with an older value. The run goes
+                on and ``last_refresh`` says what happened.
+            cache_writes: ``False`` reads the per-source and single-file caches and writes nothing to them (no file, lock
+                or directory), nor to a source's own response cache (``EnergyChartsSource``): what isn't cached is fetched and
+                not recorded. ``EpftoolboxBenchmarkSource`` still saves its one-time, md5-checked Zenodo download. For a dry
+                run (``ModelPipeline.forecast(dry_run=True)``).
+
+        Without ``budget``, ``deadline``, ``timeout``, ``retries`` and ``on_failure`` a run is what it was before
+        they existed: the same requests, waits and frame. ``last_refresh`` holds a ``RefreshRecord`` of the run, each
+        source's status, time, requests and retries, redacted error, rows and last valid timestamp per column; it is
+        set when a source raised, too. Retry settings are arguments of the run, not of the sources, so no YAML file or
+        cache key moves.
+        """
+        self.last_refresh = None
         if not self.sources:
             raise ValueError("At least one data source is required")
         self._validate_settings()  # settings (e.g. timezone) may have changed via add_transformer since __init__
+        if on_failure == "cache" and cache is not True:
+            raise ValueError(
+                "on_failure='cache' gives a source that failed its rows from the per-source cache: pass cache=True"
+            )
+        refresh = Refresh(
+            clock=current_clock(),
+            budget=budget,
+            deadline=deadline,
+            timeout=timeout,
+            retries=retries,
+            on_failure=on_failure,
+            cache="sources" if cache is True else "file" if isinstance(cache, (str, os.PathLike)) else "none",
+            timezone=self.timezone,
+        )
 
         start, end = self.resolve_range(start, end)
         self.validation_results = {}
 
-        result = self._load_or_fetch_sources(start, end, cache)
+        try:
+            with contextlib.nullcontext() if cache_writes else no_source_cache_writes():
+                result = self._load_or_fetch_sources(start, end, cache, refresh, cache_writes)
+        finally:
+            self.last_refresh = refresh.record(start, end)
         if result.empty:
             return result
 
@@ -371,14 +471,40 @@ class DataPipeline:
         return result
 
     def _load_or_fetch_sources(
-        self, start: pd.Timestamp, end: pd.Timestamp, cache: Union[bool, str, os.PathLike]
+        self,
+        start: pd.Timestamp,
+        end: pd.Timestamp,
+        cache: Union[bool, str, os.PathLike],
+        refresh: Refresh,
+        cache_writes: bool = True,
     ) -> pd.DataFrame:
         if isinstance(cache, (str, os.PathLike)):
-            return self._run_sources_with_file_cache(start, end, cache)
-        return self._run_sources(start, end, cache)[0]
+            if not cache_writes:
+                return self._read_file_cache(start, end, cache, refresh)
+            return self._run_sources_with_file_cache(start, end, cache, refresh)
+        return self._run_sources(start, end, cache, refresh, cache_writes)[0]
+
+    def _read_file_cache(
+        self, start: pd.Timestamp, end: pd.Timestamp, cache: Union[str, os.PathLike], refresh: Refresh
+    ) -> pd.DataFrame:
+        """`_run_sources_with_file_cache` writing nothing (`cache_writes=False`): the file's frame when it is fresh, else the
+        sources' output, not recorded; no directory or lock is made."""
+        fingerprint = self._sources_fingerprint(start, end)
+        digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()[:16]
+        path = _resolve_cache_file(cache, digest)
+        meta = _read_json(path.with_name(path.name + ".meta.json"))
+        if path.exists() and meta.get("fingerprint") == digest and not _is_file_cache_stale(meta, end):
+            try:
+                result = _read_frame(path, meta)
+                for name in self._source_names():
+                    refresh.add(SourceRefresh(name, "ok"))
+                return result
+            except Exception as e:  # noqa: BLE001 - an unreadable cache file is a cache miss
+                logger.warning(f"Cache: cannot read {path} ({type(e).__name__}: {e}); fetching again")
+        return self._run_sources(start, end, cache=False, refresh=refresh)[0]
 
     def _run_sources_with_file_cache(
-        self, start: pd.Timestamp, end: pd.Timestamp, cache: Union[str, os.PathLike]
+        self, start: pd.Timestamp, end: pd.Timestamp, cache: Union[str, os.PathLike], refresh: Refresh
     ) -> pd.DataFrame:
         """Cache the combined source output in one file, reused only for the same sources, dates and settledness
         (see ``_is_file_cache_stale``), which includes the instant from which a source declared its rows
@@ -389,7 +515,8 @@ class DataPipeline:
         path.parent.mkdir(parents=True, exist_ok=True)
         meta_path = path.with_name(path.name + ".meta.json")
 
-        with hold_lock(make_file_lock(path.with_name(path.name + ".lock")), str(path)):
+        # The lock's wait keeps to the refresh's time (`hold_lock`); each source's fetch opens its own limits inside.
+        with _http.limits(refresh.deadline), hold_lock(make_file_lock(path.with_name(path.name + ".lock")), str(path)):
             meta = _read_json(meta_path)
             fresh = path.exists() and meta.get("fingerprint") == digest
             stale = fresh and _is_file_cache_stale(meta, end)
@@ -398,6 +525,9 @@ class DataPipeline:
                 try:
                     result = _read_frame(path, meta)
                     logger.info(f"Cache: Loading source data from {path}")
+                    # No source is asked: each is ok, with what it gave the file unknown.
+                    for name in self._source_names():
+                        refresh.add(SourceRefresh(name, "ok"))
                     return result
                 except Exception as e:  # noqa: BLE001 - an unreadable cache file is a cache miss
                     logger.warning(f"Cache: cannot read {path} ({type(e).__name__}: {e}); fetching again")
@@ -409,14 +539,14 @@ class DataPipeline:
             elif path.exists():
                 logger.info(f"Cache: {path} holds data for {_describe_mismatch(meta, fingerprint)}; fetching again")
 
-            result, settled_until = self._run_sources(start, end, cache=False)
+            result, settled_until = self._run_sources(start, end, cache=False, refresh=refresh)
             if not result.empty:
                 # Invalidate first: a crash between the two writes must not pair old metadata with new data.
                 meta_path.unlink(missing_ok=True)
                 atomic_write(path, lambda tmp: _write_frame(result, tmp, path))
                 meta = {
                     "fingerprint": digest,
-                    "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
+                    "created_at": current_clock().now().isoformat(),
                     "settled_at": unsettled_boundary().isoformat(),
                     # None when every source's rows were settled up to `end`.
                     "settled_until": settled_until.isoformat() if settled_until is not None else None,
@@ -440,41 +570,146 @@ class DataPipeline:
             "sources": [_component_fingerprint(source) for source in self.sources],
         }
 
+    def _source_names(self) -> List[str]:
+        """``"<class> #<position>"`` of every source, its name in warnings and in ``last_refresh``."""
+        return [f"{type(source).__name__} #{number}" for number, source in enumerate(self.sources, start=1)]
+
     def _run_sources(
-        self, start: pd.Timestamp, end: pd.Timestamp, cache: Union[bool, str]
+        self,
+        start: pd.Timestamp,
+        end: pd.Timestamp,
+        cache: Union[bool, str],
+        refresh: Refresh,
+        cache_writes: bool = True,
     ) -> Tuple[pd.DataFrame, Optional[pd.Timestamp]]:
         """The sources' joined output for ``[start, end)`` and the earliest instant from which any source declared
-        its rows unsettled (``None`` if none did)."""
-        cache_manager = CacheManager() if cache is True else None
+        its rows unsettled (``None`` if none did). Each source's part goes into ``refresh``."""
+        cache_manager = CacheManager(read_only=not cache_writes) if cache is True else None
         labelled = []
         unsettled_from = []
+        secrets = _secrets(self.sources)
+        failures: List[str] = []
 
-        for number, source in enumerate(self.sources, start=1):
-            if cache_manager is not None:
-                df, settled_until = self._fetch_with_cache(source, start, end, cache_manager)
-            else:
-                df, settled_until = self._fetch_source(source, start, end)
+        for name, source in zip(self._source_names(), self.sources):
+            began = refresh.began()
+            df, settled_until, status, failure, counted = self._refresh_source(
+                name, source, start, end, cache_manager, refresh
+            )
+            error = None if failure is None else redact(f"{type(failure).__name__}: {failure}", secrets)
+            if failure is not None and (refresh.on_failure == "raise" or not _http.is_unavailable(failure)):
+                refresh.add(
+                    SourceRefresh(
+                        name,
+                        status,
+                        seconds=refresh.began() - began,
+                        requests=counted.requests if counted is not None else 0,
+                        retries=counted.retried if counted is not None else 0,
+                        error=error,
+                    )
+                )
+                raise failure
+            if failure is not None:
+                logger.warning(f"Pipeline: {name} {status} ({error}); it gives only the settled rows its cache holds")
+                failures.append(f"{name} {status} ({error})")
+                if df is None or df.empty:
+                    columns = getattr(source, "output_columns", None)
+                    named = f" ({', '.join(columns())})" if callable(columns) else ""
+                    warnings.warn(
+                        f"{name} {status} and its cache holds no row of [{start}, {end}): its columns{named} are "
+                        f"missing from the frame ({error})",
+                        RuntimeWarning,
+                        stacklevel=4,
+                    )
             if settled_until is not None:
                 unsettled_from.append(settled_until)
-            if df is None or df.empty:
-                continue
             # Sources may return rows outside the request (ENTSO-E load from start - 1 day, Open-Meteo up to
             # end + horizon); every path returns exactly [start, end) so cached and uncached runs agree.
-            df = clip_to_range(df, start, end)
-            if not df.empty:
-                labelled.append((f"{type(source).__name__} #{number}", df))
+            if df is not None and not df.empty:
+                df = clip_to_range(df, start, end)
+            refresh.add(
+                SourceRefresh(
+                    name,
+                    status,
+                    seconds=refresh.began() - began,
+                    requests=counted.requests if counted is not None else 0,
+                    retries=counted.retried if counted is not None else 0,
+                    error=error,
+                    rows=0 if df is None else len(df),
+                    last_valid=last_valid(df),
+                )
+            )
+            if df is not None and not df.empty:
+                labelled.append((name, df))
 
         unsettled = min(unsettled_from) if unsettled_from else None
+        if not labelled and failures:
+            raise RefreshError(f"no source gave a row of [{start}, {end}): {'; '.join(failures)}")
         if not labelled:
             logger.warning("Pipeline: No data returned from any source")
             return pd.DataFrame(), unsettled
 
         _check_unique_columns(labelled)
-        return pd.concat([df for _, df in labelled], axis=1), unsettled
+        frames = [df for _, df in labelled]
+        # Frames on different indexes are joined on their sorted union and aligned ones keep their order, as pandas did
+        # by default for DatetimeIndex frames before 3.1 deprecated it. The columns follow the sources in order. Aligned
+        # means the same zone and instants, whatever the datetime unit (`Index.equals` says no across units).
+        first = frames[0].index
+        aligned = all(
+            df.index.tz == first.tz and np.array_equal(epoch_ns(df.index), epoch_ns(first)) for df in frames[1:]
+        )
+        return pd.concat(frames, axis=1, sort=not aligned), unsettled
+
+    def _refresh_source(
+        self,
+        name: str,
+        source: DataSource,
+        start: pd.Timestamp,
+        end: pd.Timestamp,
+        cache_manager: Optional[CacheManager],
+        refresh: Refresh,
+    ) -> Tuple[Optional[pd.DataFrame], Optional[pd.Timestamp], str, Optional[Exception], Optional[_http.Limits]]:
+        """One source's fetch within the refresh's limits: its frame, the instant it declared its rows unsettled from,
+        its status, what it raised (None when ok) and its request counts. A source that raised, or got no time, has the
+        rows its cache holds (``on_failure="cache"``: settled ones only, see ``_cached_rows``)."""
+
+        def fetch() -> Tuple[Optional[pd.DataFrame], Optional[pd.Timestamp]]:
+            if cache_manager is not None:
+                return self._fetch_with_cache(source, start, end, cache_manager)
+            return self._fetch_source(source, start, end)
+
+        fetched, status, failure, counted = refresh.ask(fetch)
+        if failure is None:
+            return (*fetched, status, None, counted)
+        # Only a source out of reach for now is answered from its cache; an invalid key, a missing file or a bug is raised.
+        if refresh.on_failure == "raise" or not _http.is_unavailable(failure):
+            return None, None, status, failure, counted
+        with _http.limits(refresh.deadline):  # the cache lock's wait keeps to what is left too
+            try:
+                cached = self._cached_rows(source, start, end, cache_manager)
+            except SourceTimeout:
+                logger.warning(f"Pipeline: {name}'s cache is locked by another process; it gives no row")
+                cached = pd.DataFrame()
+        return cached, None, status, failure, counted
+
+    @staticmethod
+    def _cached_rows(
+        source: DataSource, start: pd.Timestamp, end: pd.Timestamp, cache_manager: Optional[CacheManager]
+    ) -> pd.DataFrame:
+        """What the source's per-source cache holds of ``[start, end)``: only settled rows, as the cache records
+        nothing of the last ``UNSETTLED_PERIOD`` before now and nothing from a ``settled_until`` a source declared. Its
+        recorded ranges are read after the failed fetch let go of the lock, so a range it wrote before failing counts."""
+        config = source.get_cache_config() if cache_manager is not None else None
+        if config is None:
+            return pd.DataFrame()
+        cached = cache_manager.read_cached_data(
+            cache_manager.get_cache_key(config, _qualified_name(source)), start, end
+        )
+        return cached if cached is not None else pd.DataFrame()
 
     def _run_transformers(self, df: pd.DataFrame) -> pd.DataFrame:
         for transformer in self.transformers:
-            df = transformer.transform(df)
+            # What a transformer recorded about the frame stays with it through a transformer that builds a new one.
+            df = carry_attrs(df, transformer.transform(df))
         return df
 
     def _run_validators(self, df: pd.DataFrame, validators: List[Validator], stage: str) -> None:
@@ -508,18 +743,18 @@ class DataPipeline:
         refs = getattr(component, "_yaml_refs", {})
         params = {}
         for key, value in vars(component).items():
-            if key.startswith("_") or key in _RUNTIME_ATTRIBUTES:
+            if key.startswith("_") or key in _RUNTIME_ATTRIBUTES or _left_at_default(component, key, value):
                 continue
             where = f"{class_name}.{key}"
-            plain = _to_yaml_value(value, where)
+            plain = to_yaml_value(value, where)
             ref = refs.get(key)
             unchanged = ref is not None and ref["value"] == plain
             if unchanged and _ENV_REF.search(str(ref["raw"])):
                 params[key] = ref["raw"]  # written back as ${VAR}, as it was in the loaded YAML
             elif key in _SECRET_ATTRIBUTES and value and not include_secrets:
                 params[key] = "${" + _secret_env_var(component, key) + "}"
-            elif _is_path_param(key) and isinstance(plain, str) and plain:
-                params[key] = _portable_path(plain, base_dir, was_relative=unchanged and ref["relative"])
+            elif is_path_param(key) and isinstance(plain, str) and plain:
+                params[key] = portable_path(plain, base_dir, was_relative=unchanged and ref["relative"])
             else:
                 params[key] = plain
         return {"class": class_name, "params": params}
@@ -550,8 +785,7 @@ class DataPipeline:
         """
         path = Path(path)
         config = self.to_dict(include_secrets=include_secrets, base_dir=path.parent)
-        with open(path, "w") as f:
-            yaml.safe_dump(config, f, default_flow_style=False, sort_keys=False)
+        path.write_text(dump_yaml(config))
         logger.info(f"Pipeline: Saved configuration to {path}")
 
     @classmethod
@@ -570,7 +804,7 @@ class DataPipeline:
         for key, raw in raw_params.items():
             value = _expand_env(raw, f"{class_name}.{key}")
             relative = False
-            if base_dir is not None and _is_path_param(key) and isinstance(value, str) and value:
+            if base_dir is not None and is_path_param(key) and isinstance(value, str) and value:
                 local = os.path.expanduser(value)
                 if not os.path.isabs(local):
                     value = os.path.normpath(os.path.join(os.path.abspath(base_dir), local))
@@ -592,9 +826,7 @@ class DataPipeline:
         """Build a pipeline from a configuration dict as written by ``to_dict``; relative file paths are resolved
         against ``base_dir`` (``load`` passes the YAML file's directory)."""
         config = config or {}
-        unknown = set(config) - set(_PIPELINE_KEYS)
-        if unknown:
-            raise ValueError(f"Unknown DataPipeline setting(s) {sorted(unknown)}; expected {list(_PIPELINE_KEYS)}")
+        check_keys(config, PIPELINE_KEYS, "DataPipeline")
 
         def build(section: str, registry_section: str) -> list:
             return [cls._load_component(registry_section, c, base_dir) for c in config.get(section) or []]
@@ -611,22 +843,21 @@ class DataPipeline:
     @classmethod
     def load(cls, path: Union[str, Path]) -> "DataPipeline":
         path = Path(path)
-        with open(path, "r") as f:
-            config = yaml.safe_load(f)
-
-        pipeline = cls.from_dict(config, base_dir=path.parent)
+        pipeline = cls.from_dict(read_mapping(path, "DataPipeline"), base_dir=path.parent)
         logger.info(f"Pipeline: Loaded configuration from {path}")
         return pipeline
 
 
-_PIPELINE_KEYS = ("timezone", "on_invalid", "sources", "source_validators", "transformers", "validators")
+# The keys of a pipeline file, which a workflow's `data_pipeline` section takes inline too.
+PIPELINE_KEYS = ("timezone", "on_invalid", "sources", "source_validators", "transformers", "validators")
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _now(tz: Optional[str]) -> pd.Timestamp:
-    """Current time in ``tz``, or naive machine-local time when ``tz`` is None."""
-    return pd.Timestamp.now(tz=tz) if tz else pd.Timestamp.now()
+    """Current time in ``tz``, or naive machine-local time when ``tz`` is None, on the current clock
+    (``epftoolbox2.clock``)."""
+    return wall_time(tz if tz else None)
 
 
 def _cache_day_zone(source: DataSource, timezone: Optional[str]) -> Optional[str]:
@@ -658,6 +889,17 @@ def _calendar_day(text: str, tz: Optional[str]) -> Optional[pd.Timestamp]:
     except ValueError:
         return None
     return ts if ts.tzinfo is None and ts == ts.normalize() else None
+
+
+def _secrets(components: List[Any]) -> List[str]:
+    """Every secret value of the components (``_SECRET_ATTRIBUTES``), for redaction."""
+    found = []
+    for component in components:
+        for key in _SECRET_ATTRIBUTES:
+            value = getattr(component, key, None)
+            if isinstance(value, str) and value:
+                found.append(value)
+    return found
 
 
 def _check_unique_columns(labelled: List[Tuple[str, pd.DataFrame]]) -> None:
@@ -700,22 +942,6 @@ def _expand_env(value: Any, where: str) -> Any:
     return value
 
 
-def _is_path_param(name: str) -> bool:
-    return name == "path" or name.endswith(("_path", "_file", "_dir"))
-
-
-def _portable_path(value: str, base_dir: Optional[Path], was_relative: bool) -> str:
-    """Absolute paths stay absolute; relative ones (to the working directory, or to the YAML they were loaded from)
-    are written relative to the directory of the YAML being saved."""
-    local = os.path.expanduser(value)
-    if base_dir is None or (os.path.isabs(local) and not was_relative):
-        return value
-    try:
-        return Path(os.path.relpath(os.path.abspath(local), os.path.abspath(base_dir))).as_posix()
-    except ValueError:  # e.g. different drives on Windows
-        return os.path.abspath(local)
-
-
 def _secret_env_var(component: Any, key: str) -> str:
     """Environment variable a secret is read from: ``api_key_env`` on the class, else e.g. ENTSOE_API_KEY."""
     explicit = getattr(type(component), f"{key}_env", None)
@@ -725,33 +951,6 @@ def _secret_env_var(component: Any, key: str) -> str:
     if name.endswith("Source") and len(name) > len("Source"):
         name = name[: -len("Source")]
     return f"{name.upper()}_{key.upper()}"
-
-
-def _to_yaml_value(value: Any, where: str) -> Any:
-    """Plain YAML-safe value (numpy scalars and arrays, tuples, ranges and paths converted); raises otherwise."""
-    if value is None or isinstance(value, (bool, str)):
-        return value
-    if isinstance(value, int) and not isinstance(value, bool):
-        return int(value)
-    if isinstance(value, float):
-        return float(value)
-    if isinstance(value, np.generic):
-        return _to_yaml_value(value.item(), where)
-    if isinstance(value, np.ndarray):
-        return _to_yaml_value(value.tolist(), where)
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, (list, tuple, range)):
-        return [_to_yaml_value(v, where) for v in value]
-    if isinstance(value, dict):
-        if not all(isinstance(k, (str, int)) for k in value):
-            raise TypeError(f"Cannot save {where}: dictionary keys must be strings or integers")
-        return {k: _to_yaml_value(v, f"{where}.{k}") for k, v in value.items()}
-    kind = "a callable" if callable(value) else f"a {type(value).__name__}"
-    raise TypeError(
-        f"Cannot save {where}: it is {kind}, which YAML cannot represent "
-        "(use str, int, float, bool, None, list or dict)"
-    )
 
 
 def _qualified_name(obj: Any) -> str:
@@ -777,11 +976,21 @@ def _fingerprint_value(value: Any) -> Any:
     return repr(value)
 
 
+def _left_at_default(component: Any, key: str, value: Any) -> bool:
+    """Whether `key` is a parameter its class writes only when set (`_WRITTEN_WHEN_SET`, as `BaseModel`'s) and is at that
+    default: a file saved now then loads in versions from before the parameter, and a fingerprint stays what it was."""
+    written_when_set = getattr(type(component), "_WRITTEN_WHEN_SET", {})
+    return key in written_when_set and value == written_when_set[key]
+
+
 def _component_fingerprint(component: Any) -> Dict[str, Any]:
     params = {
         key: _fingerprint_value(value)
         for key, value in vars(component).items()
-        if not key.startswith("_") and key not in _RUNTIME_ATTRIBUTES and key not in _SECRET_ATTRIBUTES
+        if not key.startswith("_")
+        and key not in _RUNTIME_ATTRIBUTES
+        and key not in _SECRET_ATTRIBUTES
+        and not _left_at_default(component, key, value)
     }
     fingerprint = {"class": _qualified_name(component), "params": params}
     # A component may inherit its market zone from DataPipeline.timezone (a private attribute, so it is not in
@@ -792,6 +1001,11 @@ def _component_fingerprint(component: Any) -> Dict[str, Any]:
         fingerprint["market_timezone"] = market_timezone
     if isinstance(component, DataSource):
         fingerprint["cache_config"] = _fingerprint_value(component.get_cache_config())
+        # What a source reads that its parameters don't say (`DataSource.content_digest`): another pipeline's results, say.
+        # No key for a source that has none, so every other fingerprint is what it was.
+        content = component.content_digest()
+        if content is not None:
+            fingerprint["content"] = content
     return fingerprint
 
 
@@ -825,7 +1039,7 @@ def _write_frame(df: pd.DataFrame, tmp: Path, path: Path) -> None:
 def _read_frame(path: Path, meta: Dict[str, Any]) -> pd.DataFrame:
     if _is_parquet(path):
         return pd.read_parquet(path)
-    df = pd.read_csv(path, index_col=0, float_precision="round_trip")
+    df = pd.read_csv(path, index_col=0, **EXACT_FLOATS)
     df.index = pd.to_datetime(df.index, utc=True)
     df.index.name = meta.get("index_name")
     # CSV loses column names (duplicates get ".1") and dtypes (an all-null column comes back as float).

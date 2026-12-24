@@ -30,7 +30,7 @@ report = pipeline.run(
     test_end="2024-03-01",
     target="price",
     horizon=7,
-    freq="1h",                   # Optional. Allows sub-hourly testing like "15min"
+    freq="1h",                   # Optional. "15min" for sub-hourly testing, "1D" for one row a day
     save_dir="results",
 )
 ```
@@ -48,6 +48,12 @@ report = pipeline.run(
 
 <CardGrid>
   <LinkCard title="MAEEvaluator" description="Mean Absolute Error" href="/epftoolbox2/evaluators/mae/" />
+  <LinkCard title="RMSEEvaluator" description="Root Mean Squared Error" href="/epftoolbox2/evaluators/rmse/" />
+  <LinkCard title="rMAEEvaluator" description="MAE relative to a base model" href="/epftoolbox2/evaluators/rmae/" />
+  <LinkCard title="BiasEvaluator" description="Mean error" href="/epftoolbox2/evaluators/bias/" />
+  <LinkCard title="DMEvaluator" description="MAE ratio, interval and DM test against a benchmark" href="/epftoolbox2/evaluators/dm/" />
+  <LinkCard title="MCSEvaluator" description="Model confidence set" href="/epftoolbox2/evaluators/mcs/" />
+  <LinkCard title="EconomicEvaluator" description="Battery profit from the forecasts" href="/epftoolbox2/evaluators/economic/" />
 </CardGrid>
 
 ### Exporters
@@ -56,6 +62,10 @@ report = pipeline.run(
   <LinkCard title="TerminalExporter" description="Console output" href="/epftoolbox2/exporters/terminal/" />
   <LinkCard title="ExcelExporter" description="Excel file" href="/epftoolbox2/exporters/excel/" />
 </CardGrid>
+
+Every exporter runs, whatever the others do. When one fails (a workbook that is open in Excel gives `PermissionError`), `run()` and
+`report()` return the report all the same and give one warning that names each exporter that failed and why. The failures are in
+`report.export_errors`, a list of (exporter, exception): once the cause is gone, call `exporter.export(report)` again.
 
 ---
 
@@ -105,8 +115,19 @@ Predictors can be specified in four ways:
     ```
 
     <Aside type="caution">
-      Callables cannot be serialized to YAML. If you need to save the pipeline with `save()` or use `Workflow`, replace callables with `"{horizon}"` string templates.
+      Callables cannot be serialized to YAML: `save()` raises a `TypeError` naming the model. If you need to save the pipeline or use `Workflow`, replace callables with `"{horizon}"` string templates.
     </Aside>
+  </TabItem>
+  <TabItem label="Function of ctx">
+    A function with one parameter named `ctx` returns the whole list for one forecast, chosen by its horizon, period, day or whether an input is out at the issue time. See [Predictor Functions](/epftoolbox2/model-pipeline/predictor-functions/).
+
+    ```python
+    def by_period(ctx):
+        x = ["price_d-1", "load_forecast_d+{horizon}"]
+        if 6 <= ctx.period <= 20:
+            x.append("generation_solar_forecast_d+{horizon}")
+        return x
+    ```
   </TabItem>
   <TabItem label="Loop Generation">
     Use list comprehensions for many features:
@@ -125,22 +146,22 @@ Predictors can be specified in four ways:
 
 ## Parallelism
 
-Models use a **process pool with inner thread pools**. Each worker process handles one forecast day (24 hours × horizon), keeping results consistent and progress tracking stable.
+Models use a **process pool**. Each worker process handles whole forecast days (24 hours × horizon), `THREADS_PER_PROCESS` tasks at a time, and runs each task's BLAS and OpenMP code on one thread, which it sets itself: `OMP_NUM_THREADS` and the like are not needed. While the pools exist your own process's OpenBLAS runs on one thread too, so the workers inherit that count and start no idle OpenBLAS threads; it gets its count back after the last model ([Environment Variables](/epftoolbox2/getting-started/installation/#environment-variables)).
 
 | Variable | Default | Description |
 |---|---|---|
-| `MAX_PROCESSES` | `cpu_count // THREADS_PER_PROCESS` | Worker processes |
-| `THREADS_PER_PROCESS` | `16` | Threads per process |
+| `MAX_PROCESSES` | usable CPUs `// THREADS_PER_PROCESS` | Worker processes |
+| `THREADS_PER_PROCESS` | `1` | Tasks each process runs at once, on threads |
 
 ```python
 import os
 
-# Must be set before any imports
-os.environ["PYTHON_GIL"] = "0"            # Enable free-threading (Python 3.13t+)
+# Read when a model runs; both optional
 os.environ["MAX_PROCESSES"] = "4"
-os.environ["THREADS_PER_PROCESS"] = "16"  # → 4 × 16 = 64 cores
-os.environ["OMP_NUM_THREADS"] = "1"       # Prevent BLAS oversubscription
+os.environ["THREADS_PER_PROCESS"] = "1"  # more only helps with the GIL off (free-threaded build, PYTHON_GIL=0)
 ```
+
+Both are whole numbers of at least 1; anything else raises `ValueError` naming the variable, and an empty one counts as unset.
 
 See [Installation](/epftoolbox2/getting-started/installation/#parallel-model-training) for full setup including platform notes.
 
@@ -152,7 +173,7 @@ Models scale each task's data with a scaler fitted on that task's training rows 
 
 <Steps>
 
-1. **Numeric features** are standardized (mean=0, std=1)
+1. **Numeric features** are standardized (mean=0, std=1). A predictor that is constant, also up to rounding noise, is set to 0 in the training data
 
 2. **Binary features (0/1)** are auto-detected and skipped
 
@@ -160,7 +181,7 @@ Models scale each task's data with a scaler fitted on that task's training rows 
 
 </Steps>
 
-Set a model's `scaler` parameter to `"asinh"` or `"npit"` to use a variance-stabilising transformation instead, which damps price spikes and handles negative prices. See [Scalers and VSTs](/epftoolbox2/models/scalers/).
+Set a model's `scaler` parameter to `"asinh"`, `"mlog"`, `"poly"` or `"npit"` to use a variance-stabilising transformation instead, which damps price spikes and handles negative prices. See [Scalers and VSTs](/epftoolbox2/models/scalers/).
 
 ---
 
@@ -169,13 +190,23 @@ Set a model's `scaler` parameter to `"asinh"` or `"npit"` to use a variance-stab
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `data` | DataFrame | Required | Input data with DatetimeIndex |
-| `test_start` | str | Required | Test period start |
-| `test_end` | str | Required | Test period end |
+| `test_start` | str | `None` | Test period start; or `test` |
+| `test_end` | str | `None` | Test period end; or `test` |
 | `target` | str | `"price"` | Target column name |
-| `horizon` | int | `7` | Max forecast horizon (days) |
-| `freq` | str | `"1h"` | Forecasting frequency (e.g., `"15min"`) |
+| `horizon` | int | `None` | Every horizon from 1 to it (days); 7 if neither it nor `horizons` is given |
+| `freq` | str | `"1h"` | Forecasting frequency: `"1h"`, `"15min"`, or `"1D"` for a frame with one row per local date at one time of day. See [Daily frames](/epftoolbox2/model-pipeline/time-and-calendars/#daily-frames) |
 | `save_dir` | str | `None` | Directory for incremental results |
-| `forecast_only` | bool | `False` | Skip evaluators/exporters. `test_start`/`test_end` default to `"today"` if omitted |
+| `forecast_only` | bool | `False` | Skip evaluators/exporters. `test_start`/`test_end` default to `"today"` if omitted: the issue zone's date with an information set, else the host's. With a `save_dir` it raises: a rerun into the directory would resume the earlier forecast and return it as today's |
+| `validation` | tuple \| str | `None` | Validation period `(start, end)`, or `"previous_year"`. Alone it forecasts only those days. See [Validation and Test](/epftoolbox2/model-pipeline/validation-and-test/), and [Ensembles](/epftoolbox2/model-pipeline/ensembles/) for what can choose on it |
+| `test` | tuple | `None` | Test period `(start, end)`, the same as `test_start` and `test_end`; giving both raises |
+| `horizons` | sequence | `None` | Only these horizons, e.g. `[1, 3, 7]` or `range(3, 10)`, in place of `horizon`; giving both raises. See [Some horizons only](/epftoolbox2/model-pipeline/time-and-calendars/#some-horizons-only) |
+| `issue_days` | sequence | `None` | Forecast only on these weekdays, e.g. `["friday"]` (names in any case; all seven, or `None`, are every day). Training is untouched. See [Some weekdays only](/epftoolbox2/model-pipeline/time-and-calendars/#some-weekdays-only) |
+| `allow_manifest_mismatch` | bool | `False` | Resume into `save_dir` even if its manifest disagrees with this run's configuration (overwrites the manifest); otherwise `ManifestMismatchError` |
+| `require_manifest` | bool | `False` | Refuse results in `save_dir` that have no manifest, instead of accepting them with a warning |
+| `save_format` | str | `"jsonl"` | `"parquet"` writes each model's results as a directory of Parquet parts. See [Parquet results](/epftoolbox2/model-pipeline/caching/#parquet-results) |
+| `save_coefficients` | bool | `True` | `False` writes each record's `coefficients` as `[]`; the manifest records it and a resume with the other setting raises |
+| `validation_every` | int | `1` | Issue on every k-th day of a fixed `validation=(start, end)` window alone; the test window is never thinned. See [Fewer validation days](/epftoolbox2/model-pipeline/hyperparameter-search/#fewer-validation-days-validation_every) |
+| `save_weights` | bool | `False` | `True` writes each neural network's trained fits to `<save_dir>/<name>.weights/`; no forecast, record or manifest changes. See [Trained weights](/epftoolbox2/models/neural-networks/#trained-weights) |
 
 Model names must be unique: they name the result files in `save_dir`.
 
@@ -185,10 +216,12 @@ Model names must be unique: they name the result files in `save_dir`.
 
 Before any model is fitted, `run()` checks every model's input and raises `ValueError` with a description of the problem:
 
-- **Resolution:** rows must be `freq` apart, with one row per local day and period (hour, or quarter-hour for `freq="15min"`). Only the hour repeated when clocks fall back may occur twice. Data finer than `freq` would put the issue day's prices into the training set. Resample it first (`ResampleTransformer`) or pass the matching `freq`.
+- **Rows:** the data has at least one.
+- **Resolution:** rows must be `freq` apart, with one row per local day and period (hour, or quarter-hour for `freq="15min"`). Only the hour repeated when clocks fall back may occur twice. Data finer than `freq` would mix several times of day in one period. Resample it first (`ResampleTransformer`) or pass the matching `freq`. Gaps (missing days, periods or scattered rows) are allowed, but rows off the `freq` grid are not, and neither is more than a day of rows evenly spaced at a multiple of `freq`, e.g. hourly prices before 15-minute ones with `freq="15min"`: that would train the quarter-hour periods on far fewer days than the full hours. The spacing is checked only on the days a run can read, from `test_start` minus `training_window + horizon + 1` days (the largest window of a list; the whole frame with `"expanding"`, see [Training Windows](/epftoolbox2/model-pipeline/training-windows/#expanding)) to `test_end` plus `horizon + 1` days, so hourly history before the switch doesn't block a run that stays inside the 15-minute part. If the run does reach it, bring those rows to one grid with `ResampleTransformer(freq="15min")` or shorten the training window. Duplicates and several rows in one slot are refused anywhere in the frame. At `freq="1D"` the rule is at most one row per local date, every row at one time of day, and finer data is refused: see [Daily frames](/epftoolbox2/model-pipeline/time-and-calendars/#daily-frames).
 - **Timestamps:** no duplicates. Rows are sorted by time.
 - **Names:** the data must not contain the model's target columns (`{target}_d+1` … `{target}_d+{horizon}`, e.g. from a `LagTransformer` with negative lags on the target) or columns named `hour` or `day`, which the model uses internally (use `CalendarSource(prefix=...)` for its `hour` column).
 - **Predictors:** every expanded predictor (for every hour and horizon) must exist, be numeric, and must not be one of the model's targets.
+- **History:** the data must start early enough for the first forecast's whole training window, its horizon and its predictors' deepest lag. The error names the day ([A frame that starts too late](/epftoolbox2/model-pipeline/training-windows/#a-frame-that-starts-too-late)).
 
 Only the target and the predictors are used, so other columns (e.g. text columns such as `holiday_name`) can stay in the data.
 
@@ -201,13 +234,18 @@ The checks above don't know *when* a forecast is issued, so they can't tell a le
 `issue_time` to `ModelPipeline` to add that check:
 
 ```python
-pipeline = ModelPipeline(issue_time="11:45", issue_timezone="Europe/Brussels")
+pipeline = ModelPipeline(issue_time="11:45", issue_timezone="Europe/Brussels")                       # listed
+pipeline = ModelPipeline(issue_time="11:45", issue_timezone="Europe/Brussels", availability="raise")  # refused
 ```
 
-This raises `InformationSetError` before any fit if a predictor (or the newest training target) is not known
-at issue time, using built-in availability rules for the shipped sources (ENTSO-E prices/load/generation,
-Open-Meteo weather, calendar). See [Information Set](/epftoolbox2/model-pipeline/information-set/) for the
-full rule reference, custom rules, and the empirical `leakage_probe`.
+Before any fit, a predictor (or the newest training target) not known at issue time is listed in `report.availability()`, a
+warning, the terminal exporter and the manifest, and the run goes on. With `availability="raise"` it raises
+`InformationSetError` instead. The rules are built in for the shipped sources (ENTSO-E prices/load/generation,
+Open-Meteo weather, calendar). A rule can also say what the archive of its column holds (a [vintage class](/epftoolbox2/model-pipeline/information-set/#vintage-classes),
+which moves no number) and on which days it holds, for a lag that changed. See [Information Set](/epftoolbox2/model-pipeline/information-set/) for the
+levels, the full rule reference, custom rules, `pipeline.explain()` and the empirical `leakage_probe`, and
+[Verifying a Pipeline](/epftoolbox2/model-pipeline/verification/) for `pipeline.verify()`, which runs it on sampled
+issue days.
 
 ---
 
@@ -218,6 +256,8 @@ The pipeline returns an `EvaluationReport`:
 ```python
 report.summary()           # Overall metrics, with a `forecasts` count per model
 report.forecast_counts()   # Planned vs produced forecasts and skip reasons
+report.availability()      # Inputs not known at the issue time or without a rule
+report.vintages()          # What the archive of each input holds (its rule's vintage class)
 report.by_hour()           # Breakdown by hour
 report.by_horizon()        # Breakdown by horizon
 report.by_hour_horizon()   # Combined breakdown

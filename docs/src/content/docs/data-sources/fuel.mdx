@@ -1,0 +1,256 @@
+---
+title: FuelSource
+description: Gas, carbon, coal, oil and FX prices from free providers (no key), each column as known at the forecast's issue time
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Loads fuel, carbon and exchange-rate prices from free public providers (THE, MIBGAS, Yahoo Finance, Instrat/EEX, the ECB, the World Bank, the IMF, Eurostat, ARP and the EC Weekly Oil Bulletin). **No API key.** Unlike most sources, its columns are **already as known at the issue time**: they need no `_d-1` shift.
+
+<Aside type="caution" title="Attribution and licences">
+  Each provider has its own terms. Name the sources wherever you publish a result built on them; the exact wording per provider is in [Attribution](#attribution). THE's disclaimer in particular asks for THE's consent to copy data and for THE to be named as the source. The source logs the attribution of every provider it uses at `INFO`.
+</Aside>
+
+## Basic Usage
+
+```python
+import os
+
+from epftoolbox2.pipelines import DataPipeline
+from epftoolbox2.data.sources import EntsoeSource, FuelSource
+from epftoolbox2.data.transformers import TimezoneTransformer, ResampleTransformer
+
+pipeline = (
+    DataPipeline(timezone="Europe/Berlin")
+    .add_source(EntsoeSource(country_code="DE_LU", api_key=os.environ["ENTSOE_API_KEY"], type=["price"]))
+    .add_source(FuelSource(["the_gas", "eua_auction", "ecb_usd", "wb_coal_au"]))
+    .add_transformer(TimezoneTransformer())
+    .add_transformer(ResampleTransformer(freq="1h"))
+)
+df = pipeline.run("2023-01-01", "2023-03-01")
+# price, fuel_the_gas, fuel_the_gas_age, fuel_eua_auction, fuel_eua_auction_age,
+# fuel_ecb_usd, fuel_ecb_usd_age, fuel_wb_coal_au, fuel_wb_coal_au_age
+
+predictors = ["price_d-1", "price_d-2", "fuel_the_gas", "fuel_eua_auction", "fuel_wb_coal_au"]
+```
+
+The fuel columns go into `predictors` as they are. `fuel_the_gas_d-1` is the value as known at the issue time on the previous day.
+
+## Parameters
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `series` | str \| list[str] | Yes | - | Series ids from the [catalogue](#series). An unknown or repeated id raises |
+| `issue_time` | str | No | `"11:45"` | `"HH:MM"` in the market zone at which the forecast is issued. Must not be later than the model's `InformationSet` issue time |
+| `timezone` | str \| None | No | `None` | Market zone whose local days D the rows belong to. `None` inherits `DataPipeline.timezone`; standalone use needs it |
+| `freq` | str | No | `"1h"` | Row spacing (`"1h"`, `"15min"`, or `"1D"` for daily-row models); every row of D carries D's value |
+| `prefix` | str | No | `"fuel"` | Columns are `{prefix}_{series}`; `""` gives `{series}` |
+| `age` | bool | No | `True` | Also emit `{prefix}_{series}_age` |
+| `max_age` | int \| dict \| None | No | `None` | Staleness limit in days: `None` = each series' default (table below), one int for all, or a dict by series id |
+| `release` | dict \| None | No | `None` | Per-series override of the release model, e.g. `{"the_gas": {"days_after": 1, "time": "11:00", "zone": "Europe/Berlin"}}` (fields of `Release`: `kind`, `days_after`, `time`, `zone`, `months_after`, `day_of_month`, `note`) |
+
+`output_columns()` lists the names `fetch` returns, per series the value and, with `age`, its `_age`.
+
+## What a column holds
+
+On every row of the market's local day D:
+
+- `fuel_<id>` is the **newest observation of the series that was released at or before `issue_time` on D**. A weekend, a holiday, the January EUA break or the rest of a month carry the newest released value.
+- `fuel_<id>_age` is the age of that observation in days: D minus the last day of the observation's period (for a monthly series the last day of the month).
+- Once the age exceeds the series' `max_age`, the value is NaN (with a warning that names the days) until a newer one is released, and so is its `_age` (an age past the limit would depend on how far back the source read). A feed that stops is never carried forward for ever.
+- Values are in the provider's **native unit** (table below), never converted. Convert with the `ecb_*` series, for instance in [FuelCostTransformer](/epftoolbox2/transformers/fuel-cost/).
+
+**Why no `_d-1`.** The release model of each series says from which instant an observation counts as known, and the column is built from it. So the column is leak-free unshifted, and `x_d-1` is the value as known at the issue time on D-1. Its availability rule is `Availability.published(issue_time, 0)` in the market zone (class `snapshot` or `latest_revision`, from the provider): known at the issue time on the row's own day. So a model issued earlier than the source's `issue_time` is refused, and a lead such as `fuel_the_gas_d+1` from `LagTransformer(lags=[-1])` (the value as known on D+1) is refused too. `Workflow` applies the rule automatically; with a plain `ModelPipeline` pass `InformationSet(...).with_source_rules(pipeline.sources)`. See [Information Set](/epftoolbox2/model-pipeline/information-set/).
+
+## Release models
+
+The release model of a series is the instant at which an observation counts as known: either a time on the period's date plus `days_after` days (`after_day`), or a day of the month `months_after` months after the period (`monthly`). `series_catalogue()` lists each default, and the rule's note carries the evidence.
+
+- **The defaults are conservative**: the latest plausible release, not the typical one, backed by dates the notes name (a file's `Last-Modified`, a news item's date, a Wayback capture).
+- **They assume today's publication practice also held in the past.** A provider that published later years ago makes a backtest see a value too early. Nothing in the data can show that.
+- **`release=` overrides** replace fields of the default (`Release.with_overrides`). The override is logged and recorded in the rule's note ("user override of the default ..."), and enters the cache key.
+- **Tighten a model only with measured first-seen times**, collected over weeks, not with a single observation. Loosening (a later release) is always safe.
+
+```python
+from epftoolbox2.data.sources import FuelSource
+
+source = FuelSource(
+    ["the_gas"],
+    timezone="Europe/Berlin",
+    release={"the_gas": {"days_after": 3}},   # one more day of margin than the default
+)
+```
+
+## Series
+
+Generated from `series_catalogue()` (a DataFrame with these columns plus the description). `release` reads "day X" for a daily period X and "month M" for a monthly one; `max_age` is in days. The vintage `latest_revision` means the provider may restate history (see [Revisions](#revisions-and-caching)).
+
+### Gas
+
+| Id | Provider | Unit | Period | History | Release | max_age | Vintage |
+|----|----------|------|--------|---------|---------|---------|---------|
+| `the_gas` | THE | EUR/MWh | day | 2021-10-01 | known 06:00 Europe/Berlin on X+2 | 10 | latest_revision |
+| `mibgas_es` | MIBGAS | EUR/MWh | day | 2015-12-16 | known 00:00 Europe/Madrid on X+1 | 10 | latest_revision |
+| `wb_gas_eu` | World Bank | USD/MMBtu | month | 1960-01-01 | known 00:00 UTC on day 10 of M+1 | 75 | latest_revision |
+| `imf_gas_eu` | IMF | USD/MMBtu | month | 1992-01-01 | known 00:00 UTC on day 15 of M+1 | 75 | latest_revision |
+
+### Carbon
+
+| Id | Provider | Unit | Period | History | Release | max_age | Vintage |
+|----|----------|------|--------|---------|---------|---------|---------|
+| `eua_auction` | Instrat (EEX) | EUR/tCO2 | day | 2012-10-26 | known 00:00 Europe/Brussels on X+1 | 35 | snapshot |
+| `eua_etc` | Yahoo (CO2.L) | EUR/unit | day | 2021-10-18 | known 06:00 Europe/Brussels on X+1 | 10 | latest_revision |
+
+### Coal
+
+| Id | Provider | Unit | Period | History | Release | max_age | Vintage |
+|----|----------|------|--------|---------|---------|---------|---------|
+| `api2_front` | Yahoo (MTF=F) | USD/t | day | 2010-12-17 | known 06:00 Europe/Brussels on X+1 | 10 | latest_revision |
+| `wb_coal_au`, `wb_coal_za` | World Bank | USD/t | month | 1970-01-01 / 1984-01-01 | known 00:00 UTC on day 10 of M+1 | 75 | latest_revision |
+| `imf_coal_au`, `imf_coal_za` | IMF | USD/t | month | 1992-01-01 | known 00:00 UTC on day 15 of M+1 | 75 | latest_revision |
+| `eurostat_coal_uv_de`, `eurostat_coal_uv_pl` | Eurostat Comext | EUR/t | month | 1988-01-01 | known 00:00 UTC on day 25 of M+3 | 130 | latest_revision |
+| `arp_pscmi1`, `arp_pscmi2` | ARP | PLN/t | month | 2011-01-01 | known 00:00 UTC on day 5 of M+2 | 75 | latest_revision |
+| `arp_pscmi1_gj`, `arp_pscmi2_gj` | ARP | PLN/GJ | month | 2011-01-01 | known 00:00 UTC on day 5 of M+2 | 75 | latest_revision |
+
+### Oil
+
+| Id | Provider | Unit | Period | History | Release | max_age | Vintage |
+|----|----------|------|--------|---------|---------|---------|---------|
+| `brent_front` | Yahoo (BZ=F) | USD/bbl | day | 2007-07-30 | known 06:00 Europe/Brussels on X+1 | 10 | latest_revision |
+| `wb_brent` | World Bank | USD/bbl | month | 1960-01-01 | known 00:00 UTC on day 10 of M+1 | 75 | latest_revision |
+| `imf_brent` | IMF | USD/bbl | month | 1992-01-01 | known 00:00 UTC on day 15 of M+1 | 75 | latest_revision |
+| `oil_bulletin_diesel`, `oil_bulletin_heating_oil` | EC Weekly Oil Bulletin | EUR/1000 l | day (Monday) | 2005-01-03 | known 00:00 Europe/Brussels on X+4 | 28 | latest_revision |
+| `oil_bulletin_fuel_oil` | EC Weekly Oil Bulletin | EUR/t | day (Monday) | 2005-01-03 | known 00:00 Europe/Brussels on X+4 | 28 | latest_revision |
+
+### FX (units of the currency per EUR)
+
+| Id | Provider | Unit | Period | History | Release | max_age | Vintage |
+|----|----------|------|--------|---------|---------|---------|---------|
+| `ecb_usd`, `ecb_gbp`, `ecb_pln`, `ecb_czk`, `ecb_huf`, `ecb_ron`, `ecb_sek`, `ecb_nok`, `ecb_dkk`, `ecb_chf` | ECB | `<CCY> per EUR` | day (TARGET business day) | 1999-01-04 | known 00:00 Europe/Berlin on X+1 | 10 | snapshot |
+
+Descriptions are in `series_catalogue()["description"]`. `FuelSource(["ecb_usd"], timezone="Europe/Berlin")` and `series_catalogue()` need no network.
+
+## Providers: what to know
+
+### Gas
+
+- **THE (`the_gas`).** The VTP daily average price of the German market area (report "Final imbalance energy" of THE's DataExport API). Labelled with the **gas day** X, which runs 06:00 on X to 06:00 on X+1 Berlin. History starts 2021-10 (the THE market area); GASPOOL and NCG archives are not offered. Gas day X counts as final from 06:00 Berlin on X+2, so with an issue time from 06:00, D uses X up to D-2. THE publishes no time; the first-seen times measured are on the series' rule note. THE's disclaimer requires THE's consent to copy data and names THE as the source ([Attribution](#attribution)).
+- **MIBGAS (`mibgas_es`).** The last price of the day-ahead product `GDAES_D+1` at the Spanish PVB, labelled with the **trading day** T. The product delivers on T+1, so D uses T up to D-1 (whose gas is delivered on D). History from 2015-12-16 (yearly files: the xlsx up to 2021, the CSV after). A day without a trade (early years) has no price and carries the previous one, with a growing age. MIBGAS trades every calendar day.
+- **World Bank / IMF (`wb_gas_eu`, `imf_gas_eu`).** Monthly averages in USD/MMBtu, not daily prices. See [Monthly series](#monthly-series).
+
+### Carbon
+
+- **Instrat EUA (`eua_auction`).** The EEX **primary auction** clearing price of EUAs (phase 3/4, index `t3pa` only), mirrored by the Instrat energy API, labelled with the Berlin date of the auction. On a day with two auctions (2012 and 2013) the value is the volume-weighted mean price. EEX holds no auctions for some weeks in January, so the column carries the December value with a growing `_age` (e.g. 2021-01-19 to 2021-01-29) and turns NaN only after `max_age` (35 days). Primary auctions are not the secondary-market price. The release (00:00 Brussels on X+1) is a conservative guess: Instrat's mirror latency is unmeasured.
+- **`eua_etc`.** The SparkChange Physical Carbon EUA ETC on the LSE (Yahoo `CO2.L`, in EUR), a spot proxy: one unit is backed by about one EUA less the product fee. History from 2021-10-18. Its unit is `EUR/unit`, not `EUR/tCO2`; it is not interchangeable with `eua_auction` in a cost formula.
+
+### Coal
+
+- **`api2_front`.** The Rotterdam API2 CIF ARA front-month future (Yahoo `MTF=F`), thinly traded and rolling at expiry. **Yahoo has no value after 2025-12-26**, so the column is frozen there and from 2026-01-06 the staleness limit makes it NaN (with a warning).
+- **Eurostat (`eurostat_coal_uv_de`, `_pl`).** The German or Polish import **unit value** of bituminous coal (CN 27011900, all origins): value over quantity, EUR/t. A **rough proxy** of a coal price, noisy in a month with a small quantity. Detailed monthly data appear about 10 weeks after the month, so the release model is day 25 of M+3 and `max_age` is 130.
+- **ARP PSCMI (`arp_pscmi1`, `arp_pscmi2` and the `_gj` variants).** The Polish steam-coal price indices of Agencja Rozwoju Przemysłu (polskirynekwegla.pl). The plain series are in PLN/t, the `_gj` series are the quality-adjusted PLN/GJ. The site serves an incomplete TLS chain; the library ships the missing intermediate certificate (Certum DV TLS G2 R39 CA) and adds it to certifi's bundle, and certificate verification stays on. The required attribution wording is in [Attribution](#attribution).
+- **World Bank / IMF coal.** Australian and South African thermal coal, monthly averages in USD/t. See below.
+
+### Oil
+
+- **World Bank / IMF Brent.** Monthly averages. `wb_brent` and `imf_brent` are different benchmark compilations and can differ.
+- **`brent_front`.** The NYMEX Brent front-month future (Yahoo `BZ=F`). It **rolls to the next month at expiry**, so the level jumps (117.64 to 104.77 over the 2026-10-30 roll).
+- **Oil Bulletin.** The EC Weekly Oil Bulletin, EU-27 weighted average prices **net of duties and taxes** (so excise or VAT changes do not appear as level jumps), labelled with the price date (a Monday). The default is price date X known at 00:00 Brussels on X+4 (Friday); the bulletin is mailed on Thursdays.
+
+### Monthly series
+
+`wb_*`, `imf_*`, `eurostat_*` and `arp_*` are **monthly averages** (or index values), labelled with the month and released after it ends (day 10 and 15 of M+1, day 25 of M+3, day 5 of M+2). Within a month the column is constant and its `_age` grows from about 10 to about 40 days. These providers **restate history**: the archive holds the latest revision, so the value in a backtest is the revised one, not always the first published (class `latest_revision`). A model that reads one is better informed than it would have been live.
+
+### FX
+
+- **ECB (`ecb_*`).** The ECB euro reference rates, fixed at 14:15 CET on the reference day and published about 16:00 CET the same day. The default uses a rate **from the next day** (00:00 Berlin on X+1), so an issue at 11:45 on D uses the rate of the previous TARGET business day. Days without a fixing (TARGET holidays) carry the previous one.
+
+### Yahoo (`brent_front`, `api2_front`, `eua_etc`)
+
+- Each value is the close of a daily bar, labelled with the **exchange-local trading date** (NYMEX bars at 00:00 New York, LSE bars at 08:00 London). The UTC date of Yahoo's timestamp is not the trading date, and the source maps it with the exchange's own zone.
+- The bar in progress is never returned.
+- The newest complete bar first holds the **last trade**, which Yahoo replaces by the **settlement** later. That is why the vintage is `latest_revision` and the cache refetches the last days.
+- Front-month futures jump at each roll. Treat the level as a front-month series, not as a continuous price.
+- **TTF=F has no daily history on Yahoo any more**, so there is no `ttf_front` series. Use `the_gas`, or your own licensed TTF data ([below](#licensed-data-you-have)).
+
+## Revisions and caching
+
+A series with the vintage `latest_revision` may be restated by its provider. Its recent rows are marked **not settled** (`df.attrs["settled_until"]`), so the [per-source cache](/epftoolbox2/data-pipeline/caching/) fetches them again instead of keeping them. The window is 7 days for a daily series (21 for the Oil Bulletin) and 120 days for a monthly one (400 for the Eurostat unit values). Rows older than that are cached as recorded, and a restatement after it is not seen until the cache is cleared.
+
+A `snapshot` series is not restated, but its provider, like any, can publish late (a mirror that is some days behind). The rows then hold the older value, with a growing `_age`, although the release model counts the missing one as known. So the last 7 days of a `snapshot` series are not settled either, and a run after the provider has caught up reads the same values as an uncached one.
+
+`get_cache_config()` holds the series, `issue_time`, the market zone, `freq`, `prefix`, `age`, the resolved `max_age` and the resolved release models, and a schema version, so a change of any of them is a new cache entry. A fetch of a sub-range reads back far enough (the longest `max_age` plus 40 days) to find the same value as a fetch of a larger range.
+
+### Your own archive
+
+The only record of what a provider really showed on a day is one you make yourself. A [snapshot archive](/epftoolbox2/operations/snapshots/) records the source's columns as fetched, and [ArchiveSource](/epftoolbox2/data-sources/archive/) replays them. A fuel column on day D already is the value as known on D, so replay it with **`days_before=0`** and a `known_at` no earlier than your recording: the row of D then holds what D's own recording showed. With the default `days_before=1` it holds what the recording of D-1 showed for D, which is one day older.
+
+```python
+from epftoolbox2.data.sources import ArchiveSource
+
+fuel = ArchiveSource(
+    "archive", source="FuelSource", known_at="11:45", days_before=0, timezone="Europe/Warsaw"
+)   # archive_fuel_the_gas, ...: known 11:45 Warsaw on D, for a model issued at 11:45 or later
+```
+
+## Availability rule
+
+For each column (and its `_age`) of the source `InformationSet.with_source_rules` gives `Availability.published(issue_time, 0)` in the market zone, class from the series' vintage, and a note that names the release model. A model whose `InformationSet` issue time is earlier than the source's `issue_time` reads the columns as late and is refused at `availability="raise"`. The rule moves with every day shift: `fuel_the_gas_d-1` is judged on the previous day's issue time, and `fuel_the_gas_d+1` on the next day's, so it is refused.
+
+## Licensed data you have
+
+Free providers do not publish daily TTF, API2 or EUA futures settlements, or power futures. If you hold such data (licensed), load it with [CsvSource](/epftoolbox2/data-sources/csv/) and give it a rule that says when it is known. A settlement for trading day X is known after the close, so give it `Availability.daily_close(...)` and use it **shifted**: `_d-1` is the previous day's settlement, which is known at any morning issue time.
+
+```python
+from epftoolbox2.data.sources import CsvSource
+from epftoolbox2.information_set import Availability, InformationSet
+
+source = CsvSource(file_path="data/ttf_settlement.csv", datetime_column="datetime", prefix="ttf")
+
+information_set = InformationSet(
+    "11:45", "Europe/Brussels",
+    rules={"ttf_settlement": Availability.daily_close("18:00")},   # trading day X is known at 18:00 on X
+)
+predictors = ["ttf_settlement_d-1"]
+```
+
+## Comparing models
+
+The history of a series limits the sample: `the_gas` starts 2021-10, `eua_etc` 2021-10-18, a missing predictor skips the forecast. A model with fuel columns therefore produces fewer forecasts than one without. Compare models **on identical forecast keys** (`report.forecast_counts()` shows planned, produced and missing per model) and report how many forecasts each produced. A comparison of a model with fuel columns against a baseline on the baseline's longer sample is not a comparison of the same days.
+
+## Attribution
+
+The strings below are the `attribution` of each provider, as logged:
+
+| Provider | Attribution |
+|----------|-------------|
+| THE | Trading Hub Europe GmbH (tradinghub.eu), DataExport API report 'Final imbalance energy'. THE's website disclaimer: content is THE's copyright; copying data needs THE's prior written consent and names THE as the source |
+| MIBGAS | MIBGAS (mibgas.es) |
+| Instrat | EEX primary auction results via Instrat energy-api (energy.instrat.pl) |
+| ECB | European Central Bank (ECB Data Portal) |
+| World Bank | World Bank Commodity Price Data (The Pink Sheet), CC BY 4.0 |
+| IMF | International Monetary Fund, Primary Commodity Price System (PCPS); (c) IMF, all rights reserved |
+| Eurostat | Eurostat, Comext international trade in goods (DS-045409), CC BY 4.0 |
+| ARP | Agencja Rozwoju Przemysłu S.A., portal polskirynekwegla.pl (PSCMI coal price indices) |
+| Yahoo | Yahoo Finance (finance.yahoo.com), chart data; exchange prices delayed |
+| EC Oil Bulletin | European Commission, Weekly Oil Bulletin (reproduction authorised provided the source is acknowledged) |
+
+## YAML
+
+```yaml
+sources:
+- class: FuelSource
+  params:
+    series:
+    - the_gas
+    - eua_auction
+    - ecb_usd
+    issue_time: '11:45'
+    timezone: null
+    freq: 1h
+    prefix: fuel
+    age: true
+    max_age: null
+    release: null
+```
+
+`timezone: null` inherits `DataPipeline.timezone`.

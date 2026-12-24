@@ -3,6 +3,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from ..._attrs import carry_attrs
 from ._daily import (
     as_column_list,
     check_index,
@@ -43,6 +44,10 @@ class DailyProfileTransformer(Transformer):
         self.freq = freq
         self._step = parse_step(freq)
 
+    def lookback_days(self) -> int:
+        """Its output on a row reads the row's own local day only."""
+        return 0
+
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
         index = check_index(df, "DailyProfileTransformer")
         n_slots = pd.Timedelta(days=1) // self._step
@@ -67,4 +72,4 @@ class DailyProfileTransformer(Transformer):
             table = np.full((len(unique_days), n_slots), np.nan)
             table[day_pos[first], slots[first]] = df[column].to_numpy(dtype=float)[first]
             blocks.append(pd.DataFrame(table[day_pos], index=df.index, columns=names[column]))
-        return pd.concat([df, *blocks], axis=1)
+        return carry_attrs(df, pd.concat([df, *blocks], axis=1))

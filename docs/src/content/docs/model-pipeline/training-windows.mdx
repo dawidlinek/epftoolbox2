@@ -1,0 +1,160 @@
+---
+title: Training Windows
+description: training_window as days, "expanding", or a list of windows averaged inside one model
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Every model that fits something (`OLSModel`, `LassoCVModel`, `RidgeModel`, `LEARModel`) takes `training_window` in one of three forms:
+
+| Value | A forecast issued on D trains on |
+|---|---|
+| `365` (an int from 1, the default) | the rows dated in the 365 days before its newest target, D-365-h to D-1-h at horizon h |
+| `"expanding"` | every row from the frame's first local date up to the same last row |
+| `[56, 84, 728, "expanding"]` (a list) | each window on its own, and the forecast is their mean |
+
+Which rows a window holds, around clock changes and with `newest_target` or `refit`, is on
+[Time and Calendars](/epftoolbox2/model-pipeline/time-and-calendars/#which-rows-a-forecast-reads).
+
+## A list of windows
+
+A list fits one model per window, its **members**, and averages their forecasts inside the model:
+
+```python
+from epftoolbox2.models import LassoCVModel
+
+model = LassoCVModel(
+    predictors=["price_d-1", "price_d-2", "price_d-7", "load_forecast_d+{horizon}"],
+    training_window=[56, 84, 728, "expanding"],
+    name="LassoCV_CWA",
+)
+```
+
+- **Each member is the model with that window alone, to the bit.** It reads its own rows, fits its own
+  [scaler](/epftoolbox2/models/scalers/) on them, finds its own binary 0/1 columns (left unscaled) in them, as a model with that
+  window alone does (in each fit's own rows by default, on the window's first day with
+  [`binary_mask="first_day"`](/epftoolbox2/model-pipeline/time-and-calendars/#binary-columns-and-test_start)), and is transformed back on
+  its own. So a member's forecast equals the forecast of
+  `LassoCVModel(..., training_window=56)` with every other setting the same, at every horizon, issue day, frequency and refit rule.
+- **The forecast is the mean of the members in target units**: `math.fsum(member_predictions) / M`, which is exactly rounded, so
+  the order of the members can't change a bit. Each member counts equally.
+- **A key is forecast only when every member forecasts it.** Otherwise it is skipped with the first failing member's reason and
+  window, such as `no_finite_training_rows: window 56`, and counted once in `forecast_counts()`. A mean of whichever members
+  fitted would be another estimator on some keys.
+- **A list is normalised like `horizons=`**: ints ascending, then `"expanding"`. `[84, 56]` is `[56, 84]`, and a list of one is
+  that window in everything (`[365]` is `365` in the records, the manifest and YAML), so the list form never changes a
+  single-window run. A repeat, an empty list, a bool, a float, another string or a value below 1 raises.
+
+With `refit`, each member is fitted once per refit day, each on its own rows, and a forecast averages its members' fits of the
+same refit day. With [`refit="auto"`](/epftoolbox2/model-pipeline/time-and-calendars/#refitauto) each member has its own refit day: a
+window of up to 84 days is fitted on the issue day, a longer one or `"expanding"` on the Monday on or before it. Ensembles average models; a list averages windows inside one model, so it is one name in `report()` and one file
+of results.
+
+## A frame that starts too late
+
+An int window is a promise: `training_window=365` trains every forecast on 365 days of rows. A frame that starts too late for
+that raises `ValueError` before any fit, since the first forecasts would otherwise train on whatever is there, and models with
+different windows could be the same model without a word. The frame must start W + h days before the first issue day (the
+validation window's, if there is one), h the largest horizon, and the predictors' deepest lag before that: with
+`training_window=365`, `horizon=1` and `price_d-7`, 373 days. With a list of windows the longest one decides, and with
+[`refit`](/epftoolbox2/model-pipeline/time-and-calendars/) the first refit day does.
+
+The error names the day and the ways out:
+
+- **Start the frame earlier**, on the day it names.
+- **Issue the first forecast later**, by at least as many days as the frame is short.
+- **Give a window that fits**, the longest one the error offers.
+- **`training_window="expanding"`** trains on every row the frame has, however few, and is never refused for them. This is the way to
+  forecast a young market, or live with `forecast_only=True` on a short history.
+
+What counts is the first day whose rows are whole:
+
+- **A lag counts for as long as it is empty.** In a frame built from its first day `price_d-7` is empty for a week, so those rows
+  don't train. A frame cut a week or more after its lags were built, or by `dropna()`, has them on every row and needs W + h days
+  alone. Every lag in a name counts: `price_d-7_h05` and `price_d-7_day_mean` look back 7 days, and `wind_d+1_d-7`, a lag of a
+  forecast, 7 days too. An hour or minute lag counts the dates it reaches into from midnight: `load_h-24` one, and two across the
+  23-hour day of the spring clock change, which the day the error names allows for.
+- **A [rolling statistic](/epftoolbox2/transformers/rolling-stats/) looks back over its whole window**: `price_roll7mean_d-1`
+  7 days, `price_d-7_roll7mean_d-1` 14. With `min_days` it has a value sooner and the frame may start later. That is what
+  `min_days` asks for, but the first windows then hold fewer days, so those rows' values, and the forecasts trained on them, can
+  differ from a longer frame's. Leave `min_days` out to have such a frame refused.
+- **A first date that starts late in the day isn't a day.** Data fetched from midnight UTC starts at 01:00 or 02:00 in Warsaw, so
+  midnight has no row on that date. Give the `DataPipeline` its `timezone`, or start a day earlier.
+
+Two settings accept shorter fits, each for its own reason, and warn instead: `ResidualModel(warmup=...)`, for its base and for
+a learner whose window is longer than the warm-up, and `ShapeModel(min_native_days=...)`, except in a
+[search](/epftoolbox2/model-pipeline/hyperparameter-search/), which refuses the latter.
+
+The check reads where the frame starts, not every row. A column that is empty for longer than it looks back, such as a price that
+starts later than the load, and a gap further on still shorten the fits that reach into them without an error: check for those with
+a [`CoverageValidator`](/epftoolbox2/validators/coverage/).
+
+## `"expanding"`
+
+An expanding window starts on the frame's first local date, whatever the issue day: a forecast issued on D trains on every row
+from that date up to the row its newest target allows. So **where the frame starts is part of the model**:
+
+- Dropping the frame's first day changes every expanding forecast (and no int-window forecast whose window doesn't reach it). The
+  manifest records the date as `training_cut["expanding_from"]`, so a resume with a frame that starts on another day refuses and
+  says why.
+- The data checks read the whole frame, not only the days a test can reach: an expanding window trains on all of it. A 15-minute
+  run over a frame whose early history is hourly (as ENTSO-E's DE_LU prices before 2025-10-01) is refused with `"expanding"`, and
+  accepted with a window that stays inside the 15-minute part. Cut the frame where its resolution changes.
+- Under an availability rule that changes over time (a rule with `valid_from`, or a list of rules), the issue-time checks judge
+  every training row the frame has, from its first date on. A rule that starts on the frame's first date passes; one that starts
+  inside the frame refuses an expanding window, whose rows before the rule's first day are never known: start the frame where the
+  rule begins.
+
+## What each record holds
+
+A record of a model with a list has `member_predictions`, each member's forecast in target units in member order, and
+`coefficients: []`: per-member coefficients would be several times a record's size for every forecast.
+
+```json
+{"run_date": "2017-03-01", "target_date": "2017-03-02", "run_weekday": 2, "hour": 12, "horizon": 1, "day_in_test": 0,
+ "prediction": 41.37, "member_predictions": [40.92, 41.18, 41.66, 41.72], "actual": 40.1, "coefficients": [], "freq": "1h",
+ "status": "ok", "list_hash": "2a5b7c0f9e31", "refit_anchor": "2017-03-01", "revision": 1}
+```
+
+It ends with the four keys every record has ([Results File Format](/epftoolbox2/model-pipeline/caching/#results-file-format)).
+
+A model with one window writes the records it always wrote: its coefficients, and no `member_predictions`.
+
+## Resuming and YAML
+
+The manifest records `training_window` as the normalised list, so a resume with the same windows in another order continues, and
+one with other windows refuses. Under `binary_mask="first_day"` each member's binary-column mask has its own digest, under the key
+of the (period, horizon) with `@` and the window (`12-1@56`); by default (and with `refit`) there are none, as each fit reads its
+mask from its rows. YAML writes the list as it is normalised:
+
+```yaml
+models:
+- class: LassoCVModel
+  params:
+    predictors:
+    - price_d-1
+    - price_d-2
+    - price_d-7
+    - load_forecast_d+{horizon}
+    training_window:
+    - 56
+    - 84
+    - 728
+    - expanding
+    name: LassoCV_CWA
+```
+
+The interactive builder (`epf` without a command) asks for a window as `56,84,728,expanding`.
+
+## Not supported yet
+
+- **`Use(list, train_on="matching")`** in a [predictor function](/epftoolbox2/model-pipeline/predictor-functions/) of a model whose
+  window is a list or `"expanding"` raises before any fit, naming the model: matching days are counted and checked per window.
+- **`NaiveModel`** fits nothing and has no training window; setting one raises.
+- Weights other than equal ones, and choosing a window instead of averaging them.
+
+## See Also
+
+- [Time and Calendars](/epftoolbox2/model-pipeline/time-and-calendars/): which rows a window holds
+- [Ensembles](/epftoolbox2/model-pipeline/ensembles/): averaging models rather than windows
+- [Incremental Training](/epftoolbox2/model-pipeline/caching/): the manifest and resuming

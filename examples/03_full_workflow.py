@@ -8,7 +8,6 @@ This example demonstrates a complete electricity price forecasting workflow:
 
 import os
 
-os.environ["THREADS_PER_PROCESS"] = "16"
 os.environ["MAX_PROCESSES"] = "2"
 
 from pathlib import Path
@@ -30,6 +29,7 @@ def main(
     data_end="2024-04-01",
     test_start="2024-02-01",
     test_end="2024-03-01",
+    training_window=365,
     output_dir=".",
 ):
     output = Path(output_dir)
@@ -85,18 +85,20 @@ def main(
     ]
 
     # Forecasts are issued at 11:45, before the 12:00 CET day-ahead gate closure
-    information_set = InformationSet("11:45", "Europe/Warsaw").with_source_rules(data_pipeline.sources)
+    information_set = InformationSet("11:45", "Europe/Warsaw").with_source_rules(
+        [*data_pipeline.sources, *data_pipeline.transformers]
+    )
 
     model_pipeline = (
         ModelPipeline(information_set=information_set)
         .add_model(
             OLSModel(
                 predictors=predictors,
-                training_window=365,
+                training_window=training_window,
                 name="OLS",
             )
         )
-        .add_model(LassoCVModel(predictors=predictors, training_window=365, cv=7, name="LassoCV"))
+        .add_model(LassoCVModel(predictors=predictors, training_window=training_window, cv=7, name="LassoCV"))
         .add_evaluator(MAEEvaluator())
         .add_evaluator(RMSEEvaluator())
         .add_exporter(TerminalExporter())

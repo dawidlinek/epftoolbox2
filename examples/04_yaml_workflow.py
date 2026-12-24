@@ -13,12 +13,12 @@ be serialized. Use "col_d+{horizon}" template syntax instead of lambdas.
 
 main() runs phase 1 only, which needs no network: it writes the three YAML files to output_dir.
 Call main(run=True) to run phase 2 as well, which downloads the data and trains the models.
+
+On a free-threaded Python (3.13t+) start the script with the GIL off: PYTHON_GIL=0 python examples/04_yaml_workflow.py.
+Setting os.environ["PYTHON_GIL"] inside the script would be too late for the interpreter that runs it.
 """
 
 import os
-
-os.environ["PYTHON_GIL"] = "0"
-
 from pathlib import Path
 
 from epftoolbox2.pipelines import DataPipeline, ModelPipeline, Workflow
@@ -37,6 +37,7 @@ def main(
     data_end="2024-04-01",
     test_start="2024-02-01",
     test_end="2024-03-01",
+    training_window=365,
     output_dir=".",
     run=False,
 ):
@@ -100,8 +101,8 @@ def main(
     (
         # Forecasts are issued at 11:45, before the 12:00 CET day-ahead gate closure
         ModelPipeline(issue_time="11:45", issue_timezone="Europe/Warsaw")
-        .add_model(OLSModel(predictors=predictors, training_window=365, name="OLS"))
-        .add_model(LassoCVModel(predictors=predictors, training_window=365, cv=5, name="LassoCV"))
+        .add_model(OLSModel(predictors=predictors, training_window=training_window, name="OLS"))
+        .add_model(LassoCVModel(predictors=predictors, training_window=training_window, cv=5, name="LassoCV"))
         .add_evaluator(MAEEvaluator())
         .add_evaluator(RMSEEvaluator())
         .add_exporter(TerminalExporter())
@@ -120,7 +121,7 @@ def main(
         model_target="price",
         model_horizon=6,  # as far ahead as the weather forecasts go
         max_processes=4,
-        threads_per_process=8,
+        threads_per_process=1,
     ).save(output / "experiment.yaml")
 
     # -----------------------------------------------------------------------

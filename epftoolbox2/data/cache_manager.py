@@ -18,16 +18,19 @@ half-written file.
 import hashlib
 import json
 import os
-import uuid
 from collections import Counter
+import contextvars
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 from filelock import FileLock, SoftFileLock, Timeout
 
+from epftoolbox2._clock import settled_now
+from epftoolbox2._files import atomic_write
+from epftoolbox2.data.sources._http import SourceTimeout, time_left
 from epftoolbox2.logging import get_logger
 
 # Bump when the on-disk layout or the meaning of cached ranges changes: every existing cache is then ignored.
@@ -56,7 +59,9 @@ logger = get_logger(__name__)
 
 
 def _now() -> pd.Timestamp:
-    return pd.Timestamp.now(tz="UTC")
+    """The instant the cache settles against (`epftoolbox2._clock.settled_now`: the clock's now, never later than the
+    machine's), UTC."""
+    return settled_now()
 
 
 def unsettled_boundary(period: pd.Timedelta = UNSETTLED_PERIOD, timezone: Optional[str] = None) -> pd.Timestamp:
@@ -82,27 +87,27 @@ def unsettled_boundary(period: pd.Timedelta = UNSETTLED_PERIOD, timezone: Option
     return (local_midnight - pd.DateOffset(days=int(days)) - remainder).tz_convert("UTC")
 
 
-def atomic_write(path: Path, write: Callable[[Path], None]) -> None:
-    """Call ``write(tmp_path)`` and rename the result onto ``path``; readers see the old or the new file, never a
-    partial one. The temporary file is removed if ``write`` fails."""
-    path = Path(path)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        write(tmp)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
-
-
 @contextmanager
 def hold_lock(lock: FileLock, description: str) -> Iterator[None]:
-    """Acquire an inter-process file lock (re-entrant for the same lock object), logging when we have to wait."""
+    """Acquire an inter-process file lock (re-entrant for the same lock object), logging when we have to wait.
+
+    Inside a refresh with a deadline (`DataPipeline.run(..., budget=, deadline=)`) the wait lasts only as long as the
+    refresh's time (`_http.time_left`), and then raises `SourceTimeout`: the other process may hold the lock for its whole
+    fetch. That wait is on real time (another process's), the seconds left being read on the clock."""
     try:
         lock.acquire(timeout=0)
     except Timeout:
         logger.info(f"Cache: waiting for another process that is writing {description}")
-        lock.acquire()
+        left = time_left()
+        if left is None:
+            lock.acquire()
+        else:
+            try:
+                lock.acquire(timeout=left)
+            except Timeout:
+                raise SourceTimeout(
+                    f"Cache: no time is left to wait for the cache lock of {description}, held by another process"
+                ) from None
     try:
         yield
     finally:
@@ -254,16 +259,51 @@ def _still_published_tail_cap(df: pd.DataFrame, now: pd.Timestamp) -> Optional[p
             continue
         if len(valid_index) == 1:
             continue  # no diff to estimate this column's own step from; it can't tighten the cap
-        diffs = list(valid_index[1:] - valid_index[:-1])
+        # The last diff's local step reads only the `_STEP_WINDOW` diffs before it: take those alone, not every diff of the
+        # column (a 15-minute column of a quarter of a year is 9,000 Timedeltas and 9,000 Counters for one step).
+        tail = valid_index[-(_STEP_WINDOW + 2) :]
+        diffs = list(tail[1:] - tail[:-1])
         step = _local_steps(diffs)[-1]
         caps.append(last_valid + step)
     return min(caps) if caps else None
 
 
+# Whether a source may write a response cache of its own (`EnergyChartsSource`'s): False inside `no_source_cache_writes()`, which
+# `DataPipeline.run(cache_writes=False)` (a dry run's refresh) holds around its sources. Per context, so another thread's runs
+# keep writing theirs.
+_SOURCE_CACHE_WRITES: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "epftoolbox2_source_cache_writes", default=True
+)
+
+
+def source_cache_writes() -> bool:
+    """Whether a source may write its own response cache now (see `no_source_cache_writes`)."""
+    return _SOURCE_CACHE_WRITES.get()
+
+
+@contextmanager
+def no_source_cache_writes() -> Iterator[None]:
+    """Inside, a source reads its own response cache and writes nothing to it."""
+    token = _SOURCE_CACHE_WRITES.set(False)
+    try:
+        yield
+    finally:
+        _SOURCE_CACHE_WRITES.reset(token)
+
+
 class CacheManager:
-    def __init__(self, cache_dir: str = ".cache/sources", unsettled_period: pd.Timedelta = UNSETTLED_PERIOD):
+    def __init__(
+        self,
+        cache_dir: str = ".cache/sources",
+        unsettled_period: pd.Timedelta = UNSETTLED_PERIOD,
+        read_only: bool = False,
+    ):
         self.cache_dir = Path(os.path.expanduser(os.path.expandvars(str(cache_dir))))
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        # `read_only`: reads what is cached and writes nothing, not a lock, a directory or a dropped entry (a dry run's
+        # refresh, `DataPipeline.run(cache_writes=False)`); what isn't cached is fetched and not recorded.
+        self.read_only = read_only
+        if not read_only:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.unsettled_period = pd.Timedelta(unsettled_period)
         self.logger = get_logger(__name__)
         self._locks: Dict[str, FileLock] = {}
@@ -276,7 +316,10 @@ class CacheManager:
 
     @contextmanager
     def lock(self, cache_key: str) -> Iterator[None]:
-        """Inter-process lock for one cache key. Re-entrant within a thread."""
+        """Inter-process lock for one cache key. Re-entrant within a thread. None in a read-only manager, which writes nothing."""
+        if self.read_only:
+            yield
+            return
         if cache_key not in self._locks:
             self._locks[cache_key] = make_file_lock(self._get_cache_path(cache_key) / ".lock")
         with hold_lock(self._locks[cache_key], f"cache {cache_key}"):
@@ -284,7 +327,8 @@ class CacheManager:
 
     def _get_cache_path(self, cache_key: str) -> Path:
         path = self.cache_dir / cache_key
-        path.mkdir(parents=True, exist_ok=True)
+        if not self.read_only:
+            path.mkdir(parents=True, exist_ok=True)
         return path
 
     def _get_metadata_path(self, cache_key: str) -> Path:
@@ -306,6 +350,9 @@ class CacheManager:
         return metadata
 
     def _write_metadata(self, cache_key: str, metadata: Dict):
+        if self.read_only:
+            return
+
         def write(tmp: Path):
             with open(tmp, "w") as f:
                 json.dump(metadata, f, indent=2)
@@ -508,6 +555,8 @@ class CacheManager:
 
         Rows outside a recorded range are not stored. Each new range replaces any overlapping part of older ranges.
         """
+        if self.read_only:
+            return None
         if df is None or df.empty:
             return None
         ranges = self.covered_ranges(df, start, end, timezone, settled_until)

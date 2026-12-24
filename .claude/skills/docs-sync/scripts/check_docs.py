@@ -35,17 +35,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 
+from epftoolbox2._extras import MissingExtraError  # noqa: E402  (after the path above)
+
 DOCS_DIR = ROOT / "docs" / "src" / "content" / "docs"
 LLMS = ROOT / "llms.txt"
 README = ROOT / "README.md"
 EXAMPLES = ROOT / "examples"
 
-# (category, package, base class name, docs sub-directory, registry module, TUI list name)
+# (category, package, base class name, docs sub-directory, registry module, TUI list name or None if the TUI has none)
 CATEGORIES = [
     ("sources", "epftoolbox2.data.sources", "DataSource", "data-sources", "data_pipeline", "_SOURCES"),
     ("transformers", "epftoolbox2.data.transformers", "Transformer", "transformers", "data_pipeline", "_TRANSFORMERS"),
     ("validators", "epftoolbox2.data.validators", "Validator", "validators", "data_pipeline", "_VALIDATORS"),
     ("models", "epftoolbox2.models", "BaseModel", "models", "model_pipeline", "_MODELS"),
+    ("ensembles", "epftoolbox2.ensembles", "Ensemble", "model-pipeline", "model_pipeline", None),
     ("evaluators", "epftoolbox2.evaluators", "Evaluator", "evaluators", "model_pipeline", "_EVALUATORS"),
     ("exporters", "epftoolbox2.exporters", "Exporter", "exporters", "model_pipeline", "_EXPORTERS"),
 ]
@@ -103,6 +106,12 @@ def normalize(value: str) -> str:
     value = re.split(r"\s|=", value, maxsplit=1)[0] if value else value
     value = value.strip("'\"").lower().rstrip(".")
     return "none" if value == "" else value
+
+
+def window_members(value: str) -> list[str]:
+    """A training-window default as its members: the TUI's "56,84,728,expanding" and the constructor's
+    `(56, 84, 728, "expanding")` are the same."""
+    return [v.strip().strip("'\"").lower() for v in value.strip().strip("[]()").split(",")]
 
 
 def code_blocks(path: Path) -> list[tuple[int, str]]:
@@ -226,6 +235,8 @@ def check_registry(components: list[Component]) -> list[Finding]:
                     where,
                 )
             )
+        if tui_list is None:
+            continue
         if comp.name not in getattr(tui, tui_list, []):
             findings.append(
                 Finding("registry", "warning", comp.name, f"not offered in the TUI ({tui_list})", "epftoolbox2/tui.py")
@@ -258,7 +269,11 @@ def check_registry(components: list[Component]) -> list[Finding]:
             code_default = comp.params.get(field["name"])
             if field["name"] == "name" or code_default is None or field.get("default") is None:
                 continue  # the TUI proposes display names ("OLS") on purpose
-            if normalize(str(field["default"])) != normalize(code_default):
+            if field.get("kind") == "window":
+                differs = window_members(str(field["default"])) != window_members(code_default)
+            else:
+                differs = normalize(str(field["default"])) != normalize(code_default)
+            if differs:
                 findings.append(
                     Finding(
                         "registry",
@@ -364,6 +379,8 @@ def check_imports() -> list[Finding]:
                 location = f"{rel(path)}:{start + offset}"
                 try:
                     module = importlib.import_module(module_name)
+                except MissingExtraError:
+                    continue  # a module of an extra this environment lacks: its job checks it (as tests/test_docs_code.py)
                 except ImportError as exc:
                     findings.append(
                         Finding("imports", "error", module_name, f"module doesn't import ({exc})", location)
@@ -373,6 +390,8 @@ def check_imports() -> list[Finding]:
                     continue
                 try:
                     importlib.import_module(f"{module_name}.{name}")
+                except MissingExtraError:
+                    continue
                 except ImportError:
                     findings.append(
                         Finding("imports", "error", f"{module_name}.{name}", "name doesn't exist", location)

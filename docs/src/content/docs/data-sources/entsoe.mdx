@@ -44,6 +44,7 @@ df = source.fetch(
 | `prefer_15min` | bool | No | Defaults to `False`. Selects the grid of the `price` column: `False` gives hourly prices, `True` gives 15-minute prices. See [Price resolution](#price-resolution). |
 | `neighbours` | List[str] or str | With `transfer_capacity` | Defaults to `None`. Neighbouring bidding zones for `transfer_capacity`, e.g. `["DE_LU", "CZ"]` or `"DE_LU,CZ"`. Required with that type and rejected without it. |
 | `prefix` | str | No | Defaults to `""`. Prepended to every column as `f"{prefix}_{column}"`, so several zones can be combined in one pipeline. |
+| `price_exaa` | bool | No | Defaults to `False`. `True` adds the EXAA auction as a second column `price_exaa`. Only for `"AT"` and `"DE_LU"`, and `type` must include `"price"`; any other zone raises `ValueError`. `"DE_AT_LU"` (Germany before 2018-10-01) has no EXAA position 2: ENTSO-E returned none for it (checked live 2026-11-18), so it raises too. See [Early auctions](#early-auctions-exaa-and-switzerland). |
 
 ## Returned range
 
@@ -101,11 +102,17 @@ pipeline = (
 (`fi_load_forecast_daily_min`) automatically too. See
 [TimezoneTransformer](/epftoolbox2/transformers/timezone/).
 
+The information set reads these columns the same way: the built-in rule publishes on Friday at 10:00 Brussels the
+Monday-to-Sunday week that follows, a week of the data's local dates that never starts before Brussels' own, and `with_source_rules` (which `Workflow` calls) gives this source's
+columns the week of the zone it stamps them at (see
+[Built-in Availability Rules](/epftoolbox2/model-pipeline/information-set/#built-in-availability-rules)).
+
 ### Price Data (`type=["price"]`)
 
 | Column | Document | Description |
 |--------|----------|-------------|
-| `price` | A44 | Day-ahead price of the single day-ahead coupling (SDAC) in the bidding zone (EUR/MWh) |
+| `price` | A44 | Day-ahead price of the single day-ahead coupling (SDAC) in the bidding zone (EUR/MWh). For `"CH"`, which is not in SDAC, the Swiss day-ahead auction |
+| `price_exaa` | A44, position 2 | With `price_exaa=True` (AT, DE_LU): the EXAA auction, on the same grid as `price` |
 
 #### Price resolution
 
@@ -123,9 +130,79 @@ are treated the same way.
 <Aside type="caution">
   **Only the SDAC price is returned.** For DE_LU and AT the API also publishes a second, 15-minute series
   (`classificationSequence` 2, a separate auction) on the same timestamps. It differs from the coupling price by
-  up to several hundred EUR/MWh and is ignored. Before 2025-10-01, `prefer_15min=True` therefore gives the hourly
-  SDAC price step-filled to 15 minutes, not the 15-minute auction.
+  up to several hundred EUR/MWh and is ignored in `price`; `price_exaa=True` returns it as its own column.
+  Before 2025-10-01, `prefer_15min=True` therefore gives the hourly SDAC price step-filled to 15 minutes, not the
+  15-minute auction.
 </Aside>
+
+#### Early auctions: EXAA and Switzerland
+
+Two day-ahead auctions close before SDAC's 12:00 CET gate, so a forecast issued before noon on D can already see
+their results for D+1:
+
+| Column | Auction | Gate on D-1 (local) | Built-in rule |
+|---|---|---|---|
+| `price_exaa` (`price_exaa=True`, AT, DE_LU) | EXAA, 15-minute products | 10:15 | `published("11:15", 1)` in Vienna or Berlin (legal bound: one hour after the gate, Art. 12.1.d) |
+| `price` of `"CH"` | Swiss day-ahead auction | 11:00 | `published("12:00", 1)` in Zurich (legal bound) |
+
+Both rules are `snapshot`s. Both times are the **legal bounds, not measured first-seen times.** EXAA was seen at about 10:35
+in the one check made, the Swiss auction is assumed to be out about 11:05 to 11:30, and neither was measured over a
+period. A forecast issued between the gate and the legal bound (EXAA from 10:15, Switzerland from 11:00) is refused
+by the information set, which is conservative. A forecast issued at 11:45 relies on Switzerland's 12:00 bound being
+too late: **measure first-seen times before relying on that**, or issue at 12:00 or later.
+
+**DE_AT_LU** (Germany before 2018-10-01) has no EXAA: asked for position 2 on 2018-01-15 and 2018-07-15, ENTSO-E answered
+"No matching data found" (checked live 2026-11-18), so `price_exaa=True` with it raises `ValueError`.
+
+A `Workflow` gives the Swiss `price` its 12:00 Zurich rule from the source, and a prefixed `ch_price` too. A bare `InformationSet` or
+`ModelPipeline(issue_time=...)` has only the built-in rules. `price_exaa` and any `<prefix>_price_exaa` (`de_price_exaa`) are built in (11:15).
+An unprefixed Swiss `price` gets the generic `price` rule there, 13:00 Brussels (13:00 Zurich), an hour later than the legal bound and so safe,
+but it refuses a 12:00 issue. A prefixed `ch_price` has **no built-in rule**, and a column without a rule counts as known at the default
+`availability="warn"`, with a warning at the start of the run that names it. So with a bare set use `Workflow` or declare `Availability.published("12:00", 1, timezone="Europe/Zurich")` for it, and
+pass `availability="raise"` to have a column without a rule refused.
+
+`price_exaa` is requested with `classificationSequence_AttributeInstanceComponent.position=2` in a second A44 request
+per chunk; the plain request is unchanged and keeps SDAC only, so a source without `price_exaa` returns exactly what it
+returned before. The column follows `prefer_15min` like `price`: a 15-minute auction is averaged into hours (an hour
+with a missing quarter-hour stays empty) or kept as published. A zone that publishes no position 2 for a period leaves
+the column empty there. The Swiss `price` is not the SDAC price and has no SDAC twin: combine `"CH"` with SDAC zones
+knowing that it is another auction (give it a `prefix`, e.g. `prefix="ch"`).
+
+**Serve-time lesson: build a model that works without the column.** In earlier projects a missing EXAA value at serving
+time raised the DE error from 15.23 to 38.44 (a model that had always been trained with the column). So don't put
+`price_exaa` into a fixed predictor list. Make the model a [function of `ctx`](/epftoolbox2/model-pipeline/predictor-functions/)
+that adds the EXAA columns only when `ctx.published(...)` says they are out, and keep the base list as the fallback:
+
+```python
+from epftoolbox2 import presets
+from epftoolbox2.data.sources import EntsoeSource
+from epftoolbox2.information_set import InformationSet
+from epftoolbox2.models import LassoCVModel
+from epftoolbox2.pipelines import ModelPipeline
+
+source = EntsoeSource("DE_LU", api_key=key, type=["price"], price_exaa=True, prefix="de")  # de_price, de_price_exaa
+# After DailyProfileTransformer(columns=["de_price", "de_price_exaa"]) the frame has de_price_exaa_h00 ...
+
+base = presets.lear_predictors([], price="de_price")
+
+
+def lear_with_exaa(ctx):
+    x = list(base)
+    exaa = presets.exaa_profile(prefix="de")  # de_price_exaa_h00_d+{horizon} .. de_price_exaa_h23_d+{horizon}
+    if ctx.published(exaa):  # False before 11:15 on D-1, at horizon 2 and above (D+2 is out on D+1), and where missing
+        x += exaa
+    return x
+
+
+info = InformationSet("11:45", "Europe/Berlin")  # price_exaa and <prefix>_price_exaa have a built-in rule
+pipeline = ModelPipeline(information_set=info, availability="raise").add_model(  # "raise": a column without a rule is refused
+    LassoCVModel(predictors=lear_with_exaa, training_window=728, name="LEAR_exaa")
+)
+```
+
+The forecasts that find the column missing use `base`, which is the list a model without EXAA would have used; the
+others use both. Report how many forecasts used each list (`ModelPipeline` prints the distinct lists), and compare it
+with a run on `base` alone on the same keys.
 
 <Aside type="caution">
   **Bidding zones:** prices are published per bidding zone. For Germany use `"DE_LU"` (since 2018-10-01,
@@ -196,6 +273,16 @@ Installed generation capacity per production type (A68, year-ahead) in MW, as `i
 same type names as generation (e.g. `installed_capacity_solar`, `installed_capacity_wind_onshore`). There is one
 value per year, stamped at local midnight of 1 January. If that lies before `start`, the value is reported at
 `start`. A `ResampleTransformer(freq="1h")` after `TimezoneTransformer` carries each value forward over its year.
+Its built-in information-set rule reads the value of a date as published at 00:00 seven days before it, both in the data's
+zone, with the vintage class `latest_revision`: A68 is due one week before the end of the year before (Art. 14(1)(a)), so
+every row of a year holds a value published before that year began, a lead of up to 7 days (`installed_capacity_solar_d+7`)
+is known, and a longer lead, which on a day in late December reads next year's value before it is due, is refused at
+`availability="raise"` and listed at `"warn"`. The API serves the newest revision of each year's value, which may have been
+revised after the forecast it feeds was issued. Through `with_source_rules` (every `Workflow`) the source's columns, prefixed
+(`pl_installed_capacity_solar`) or not, get the same rule in the dates and clock of its market's zone (`_daily_zone`, as the
+week-ahead load's week): the year's value is stamped at the market's 1 January, so on a frame west of the market (UTC, New York)
+the hours of 24 December that are already 1 January there don't read next year's value a day before it is due. For a capacity that follows growth within the year, see the capacity proxy of
+[Generation Targets](/epftoolbox2/model-pipeline/generation/).
 
 ### Combining zones with `prefix`
 
@@ -229,17 +316,26 @@ as produced by `LagTransformer` (`x_d-1` is yesterday, `x_d+1` tomorrow):
 | Column | Publication deadline (543/2013) | Safe as a predictor for a forecast issued on D |
 |---|---|---|
 | `price` | No later than 1 hour after gate closure (Art. 12) | `price` (delivery D, cleared on D-1) and `_d-k`. `price_d+1` is the target |
+| `price_exaa` (AT, DE_LU) | No later than 1 hour after the EXAA gate at 10:15 (Art. 12.1.d): 11:15 | `_d+1` for a forecast issued at or after 11:15; `_d+2` and later never |
+| `price` of `CH` | No later than 1 hour after the Swiss gate at 11:00: 12:00 | `_d+1` for a forecast issued at or after 12:00 (the first-seen time of 11:05 to 11:30 is unmeasured) |
 | `load_actual` | No later than 1 hour after the operating period (Art. 6) | `_d-1` and older only. Unlagged `load_actual` is look-ahead for the hours after the issue time |
-| `load_forecast` | 2 hours before gate closure (10:00 CET) on the day before delivery, updated when significant changes occur (Art. 6) | `load_forecast` and `_d+1` if the forecast is issued at or after 10:00. `_d+2` and later are published on D+1 or later: look-ahead |
-| `load_forecast_daily_min/max` | Fridays, 2 hours before gate closure, for Monday–Sunday of the following week. Updated when significant changes occur (Art. 6) | `_d+0` to `_d+2` always. `_d+3` when issued at or after 10:00 (on Friday mornings only the week up to Sunday is known). Larger horizons leak on some weekdays |
+| `load_forecast` | 2 hours before gate closure (10:00 CET) on the day before delivery, updated when significant changes occur (Art. 6). The delivery day is the area's own local day: each period starts at the area's midnight (FI, GR, PT, IE checked live) | `load_forecast` and `_d+1` if the forecast is issued at or after 10:00 Brussels. `_d+2` and later are published on D+1 or later: look-ahead, including the first hour of `_d+2` east of Brussels (Helsinki's 00:00 is 23:00 of the day before in Brussels) |
+| `load_forecast_daily_min/max` | Fridays, 2 hours before gate closure, for Monday–Sunday of the following week. Updated when significant changes occur (Art. 6) | `_d+0` to `_d+2` always. `_d+3` when issued at or after 10:00 (on Friday mornings only the week up to Sunday is known). Larger horizons leak on some weekdays. On a Friday issued at or after 10:00 `_d+3` to `_d+9` are known, which a run with `issue_days=["friday"]` can use (see [Some weekdays only](/epftoolbox2/model-pipeline/time-and-calendars/#some-weekdays-only)) |
 | `generation_*` (actual, incl. `_consumption`) | No later than 1 hour after the operational period (Art. 16) | `_d-1` and older only |
-| `generation_*_forecast` | 18:00 Brussels time on the day before delivery, updated during intraday trading with at least one update at 08:00 on the delivery day (Art. 14) | `_d+0` and older. `_d+1` is published after gate closure: not guaranteed at issue time |
+| `generation_*_forecast` | 18:00 Brussels time on the day before delivery, updated during intraday trading with at least one update at 08:00 on the delivery day (Art. 14). The delivery day is the area's own local day, as for `load_forecast` | `_d+0` and older. `_d+1` is published after gate closure: not guaranteed at issue time, not even its first hour east of Brussels |
 | `transfer_capacity_*` | "Sufficiently in advance of the allocation process" (Art. 11): before the day-ahead gate closure, no fixed hour | `_d+0` and older. `_d+1` is known before 12:00 on D but at no guaranteed hour, so borderline for an early issue time |
-| `installed_capacity_*` | Annually, no later than one week before the end of the previous year (Art. 14) | The current year's value (and `_d+h` within the same year). The API serves the latest revision |
+| `installed_capacity_*` | Annually, no later than one week before the end of the previous year (Art. 14) | The current year's value, and `_d+h` up to `_d+7` (the next year's value is out a week before it); a longer lead is refused. The API serves the latest revision |
 
 The API serves the latest revision of each series, not the version published at the deadline, so forecasts that
-are revised after the issue time (load forecasts, wind and solar forecasts) can still carry a small amount of
-look-ahead even within these limits.
+are revised after the issue time (load forecasts, wind and solar forecasts) can still carry
+look-ahead even within these limits. The built-in information set rules class `load_actual`, `load_forecast` (and its daily min and max), `generation_*` and `installed_capacity_*` as `latest_revision` and `price` as `snapshot`
+([Vintage Classes](/epftoolbox2/model-pipeline/information-set/#vintage-classes)); `installed_capacity_*` is known a week ahead,
+and `transfer_capacity_*` has no built-in rule. The built-in `load_forecast` and `generation_*_forecast` rules read the
+delivery day as the later of the data's local date and Brussels', published 10:00 or 18:00 Brussels on the date before it: never
+earlier than the Brussels day, and each area's own day east of Brussels on a frame in its zone. An unprefixed `EntsoeSource`'s rule
+(through `with_source_rules`) reads its area's own day, exact on any frame, where that is never behind Brussels or the area is PT or
+IE; other areas west of Brussels keep the Brussels day
+([Built-in Availability Rules](/epftoolbox2/model-pipeline/information-set/#built-in-availability-rules)).
 
 ---
 
@@ -320,7 +416,7 @@ and generation but have no day-ahead price.
 
 ## Caching
 
-The cache key contains the area, the types, `prefer_15min` and a schema version of the parser. Changing any of
+The cache key contains the area, the types, `prefer_15min`, `price_exaa` (only when `True`) and a schema version of the parser. Changing any of
 them uses a new cache directory under `.cache/sources/`. Directories for other values are not read and can be
 deleted.
 

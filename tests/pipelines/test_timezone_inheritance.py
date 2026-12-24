@@ -17,6 +17,7 @@ from epftoolbox2.data.sources import (
     CalendarSource,
     OpenMeteoSource,
 )
+from epftoolbox2.data import _market_timezone
 from epftoolbox2.data.sources.base import DataSource
 from epftoolbox2.data.transformers import TimezoneTransformer
 from epftoolbox2.information_set import source_rules
@@ -248,6 +249,14 @@ class TestSharedComponent:
         with pytest.raises(ValueError, match="another DataPipeline"):
             DataPipeline(sources=[source], timezone="Europe/London")
         assert source.market_timezone == "Europe/Warsaw"
+
+    def test_a_pipeline_at_the_address_of_one_that_is_gone_is_another(self, monkeypatch):
+        """The owner was told by its `id`, which Python gives again once the first pipeline is freed: now and then the second took over."""
+        monkeypatch.setattr(_market_timezone, "id", lambda one: 1, raising=False)
+        source = CalendarSource(country="PL")
+        DataPipeline(sources=[source], timezone="Europe/Warsaw")
+        with pytest.raises(ValueError, match="another DataPipeline"):
+            DataPipeline(sources=[source], timezone="Europe/London")
 
     def test_second_pipeline_with_the_same_zone_is_fine(self):
         transformer = TimezoneTransformer()

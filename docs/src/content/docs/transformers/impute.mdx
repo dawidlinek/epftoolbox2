@@ -25,7 +25,7 @@ df = transformer.transform(df)
 | `columns` | list[str] \| str | required | Column(s) to impute |
 | `method` | str | `"ffill"` | `"ffill"`, `"previous_day"` or `"previous_week"` |
 | `limit` | int \| str \| None | `None` | How long a gap may be before it is left unfilled: a positive integer number of rows, a pandas duration string (`"6h"`, `"2D"`, ...), or `None` to fill every gap the method can reach |
-| `flag` | bool | `True` | Add a `{column}_imputed` column (0/1) marking filled values |
+| `flag` | bool | `True` | Add a `{column}_imputed` column (0/1) marking filled values; a run finds the target's filled cells by it |
 | `suffix` | str | `""` | Write the filled series to `{column}{suffix}` instead of overwriting `{column}` |
 
 ## How it works
@@ -41,12 +41,46 @@ one more day or week at a time until it finds a real value.
 **`limit`** bounds how long an outage may be before it is left unfilled, measured from the last real value
 seen before the gap started: not from how far back a seasonal source had to be searched. A gap longer than
 `limit` is only partially filled, starting from its first missing row. The default, `None`, fills every gap
-the method can reach (a value between two real observations, however far apart). Pass a limit to leave long
-outages as NaN instead of masking them.
+the method can reach, however long. Pass a limit to leave long outages as NaN instead of masking them.
 
-A value is only ever filled between two real observations of its own column: nothing is invented before the
-column's first observed value, and nothing after its last one, since later rows may simply not have
-happened yet.
+**Whether a cell is filled depends only on the cells up to it**, never on a later one. A gap is filled from the last
+real value before it (within `limit`), whether or not a real value follows it in the frame, and nothing is
+invented before the column's first observed value. So a frame cut at any instant gives, for every row up to it,
+the values and the `_imputed` flags that the whole frame gives: a backtest frame and the live frame of the same
+pipeline agree. Before this rule, a gap was filled only if a real value followed it somewhere in the frame, so
+with an outage from D-1 22:00 to D 13:00 the backtest frame had `load_actual` filled at D-1 22:00 and 23:00 and
+the frame cut at the 11:45 issue time did not: the backtest made forecasts that a live run skipped. The seasonal
+methods look back as far as the frame's first day, whatever rows are missing between.
+
+A gap that runs to the end of the frame (a live frame's rows that have not happened yet, or a data outage still
+going) is filled like any other. With the default `limit=None` that repeats the last real value over every later
+row of the frame, so **give a `limit` for a column whose rows run ahead of its data**; the filled cells carry
+`{column}_imputed = 1`.
+
+## A filled target is no actual
+
+A filled value is an input, never something to score a forecast against. A run reads **every filled cell of the target** as
+missing, inside a gap as well as after the last real value: they are no `actual`, no training target, and no value of a predictor or `ctx.value()`
+under the target's own name. This holds for every model, for zones, `forecast()`, stored fits, `verify()`, `explain()` and
+`monitor()`, and gives the numbers of the frame that was never imputed. Features made from the filled column, such as a
+`price_d-1` lagged after the imputer, keep the filled values and give forecasts; those without an actual aren't scored.
+
+The run finds these cells by the flag column `{target}_imputed`. The flag of a series is named after the column it is written to, so
+this works for any `suffix`: with `suffix="_filled"` and `target="price_filled"` the flag is `price_filled_imputed`. A column of that
+name that doesn't hold numbers from 0 to 1 is not taken for a flag. With `flag=False` nothing marks the cells, a run uses them as
+real prices, and `transform` warns, naming each column it filled. A target made from a filled column, such as a daily
+`price_day_mean`, has no flag either: make it from the series you didn't fill.
+
+So a run on a day inside a gap and a later backtest of that day train on the same rows. The foundation models, which read the
+target's own history, have the gap in their context as missing values, which they mask or interpolate as on the raw frame. The
+run reads the target's flag column as 0 throughout, as if nothing had been filled, so don't use `{target}_imputed` as a predictor;
+a lag of it made in the data pipeline (`{target}_imputed_d-1`) keeps its values.
+
+A filled input isn't taken for a publication either: `ctx.published()` answers False, `forecast(wait_for=...)` goes on waiting
+for a value filled after the column's last real one (a hole with real values after it is one the publisher left, so it isn't
+waited for), and `quality.json` counts the cell in `missing` as well as in `imputed`. Each looks for the flag of
+the column it is asked about, which for `load_forecast_d+1` is `load_forecast_d+1_imputed`, or `load_forecast_imputed_d+1` if you
+lag the flag with its column.
 
 ```python
 # Fill same-hour-yesterday, but give up after a 2-day outage
@@ -57,10 +91,11 @@ ImputeTransformer(columns=["load"], limit=3, suffix="_filled")
 ```
 
 <Aside type="caution">
-  Forward fill and the seasonal methods never look at a value dated after the row being filled, and never
-  fill past a column's own last observation. If you need a method that also looks forward (interpolation,
-  backward fill), it belongs after the forecast is made, not in a feature pipeline, because it would let a
-  model see the future.
+  Forward fill and the seasonal methods never look at a value dated after the row being filled, so each is causal
+  on a full frame and on a frame cut at any row (a test holds it for every method, with and without a `limit`, across
+  both DST switches and 15-minute data). Interpolation and backward fill need a later value by nature and are
+  refused: they belong after the forecast is made, not in a feature pipeline, because they would let a model see
+  the future.
 </Aside>
 
 ## Flags and re-running

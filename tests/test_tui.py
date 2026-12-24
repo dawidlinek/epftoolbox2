@@ -32,6 +32,44 @@ def test_rmae_and_csv_exporter_can_be_built(tmp_path):
     assert exporter.extra_columns == ["is_holiday"]
 
 
+def test_new_evaluators_can_be_built():
+    dm = tui._instantiate("DMEvaluator", {"benchmark": "OLS", "correction": "none", "reps": 100})
+    assert (dm.benchmark, dm.correction, dm.reps) == ("OLS", "none", 100)
+    assert tui._instantiate("MCSEvaluator", {"statistic": "max"}).statistic == "max"
+    assert tui._instantiate("BiasEvaluator", {}).name == "Bias"
+    assert tui._instantiate("EconomicEvaluator", {}).strategy.energy_mwh == 2
+
+
+def test_the_battery_prompt_builds_the_strategy(monkeypatch):
+    class Answer:
+        def ask(self):
+            return "2, 8, 0.85"
+
+    monkeypatch.setattr(tui.questionary, "text", lambda *args, **kwargs: Answer())
+    field = next(f for f in tui.PARAM_SCHEMAS["EconomicEvaluator"] if f["name"] == "strategy")
+
+    strategy = tui._ask_field(field)
+
+    assert (strategy.power_mw, strategy.energy_mwh, strategy.efficiency) == (2, 8, 0.85)
+    assert tui._instantiate("EconomicEvaluator", {"strategy": strategy}).strategy is strategy
+
+
+@pytest.mark.parametrize(("typed", "bounds"), [("0, 1.05", (0.0, 1.05)), (",100", (None, 100.0)), ("", None)])
+def test_the_bounds_prompt_reads_either_side_open(monkeypatch, typed, bounds):
+    class Answer:
+        def ask(self):
+            return typed
+
+    monkeypatch.setattr(tui.questionary, "text", lambda *args, **kwargs: Answer())
+    field = next(f for f in tui.PARAM_SCHEMAS["OLSModel"] if f["name"] == "bounds")
+    assert tui._ask_field(field) == bounds
+    if bounds is not None:
+        model = tui._instantiate(
+            "OLSModel", {"predictors": ["load"], "bounds": bounds, "zero_when": "is_night_d+{horizon}"}
+        )
+        assert model.bounds == bounds and model.zero_when == "is_night_d+{horizon}"
+
+
 def test_issue_time_prompt_defaults_to_the_information_set_default(monkeypatch, tmp_path):
     """The wizard offers the same issue time as `InformationSet()`."""
     import pandas as pd
@@ -69,3 +107,61 @@ def test_issue_time_prompt_defaults_to_the_information_set_default(monkeypatch, 
         tui.build_model_pipeline_interactive()
 
     assert offered["issue_time"] == InformationSet().issue_time == "11:45"
+
+
+def test_the_resolution_prompt_offers_daily_frames(monkeypatch):
+    offered = {}
+
+    class Answer:
+        def ask(self):
+            return "1D"
+
+    def select(message, choices, default=None):
+        offered["choices"] = choices
+        return Answer()
+
+    monkeypatch.setattr(tui.questionary, "select", select)
+    assert tui._ask_freq() == "1D"
+    assert offered["choices"] == ["1h", "15min", "1D"]
+
+
+def test_the_networks_can_be_built_without_fitting():
+    """The TUI's fields build the three networks (no torch needed until they fit)."""
+    daily = tui._instantiate("MLPDailyModel", {"predictors": ["price_h05_d-1"], "hidden": [32], "seeds": 2})
+    assert (daily.hidden, daily.seeds, daily.output) == ([32], 2, "day")
+    hourly = tui._instantiate("MLPHourlyModel", {"predictors": ["price_d-1"], "training_window": 364})
+    assert (hourly.output, hourly.training_window) == ("period", 364)
+    generic = tui._instantiate(
+        "TorchModel", {"module": "epftoolbox2.nets:MLP", "predictors": ["a"], "module_params": {"hidden": [8]}}
+    )
+    assert generic.module_params == {"hidden": [8]} and generic.refit == "7D"
+
+
+def test_the_trees_can_be_built_without_their_packages():
+    """The TUI's fields build the three tree models (their packages are imported by the first fit)."""
+    lgbm = tui._instantiate("LightGBMModel", {"predictors": ["price_d-1", "period"], "threads": 2, "objective": "l2"})
+    assert (lgbm.threads, lgbm.objective, lgbm.periods, lgbm.refit) == (2, "l2", "pooled", "7D")
+    xgb = tui._instantiate("XGBoostModel", {"predictors": ["price_d-1"], "periods": "each", "device": "cuda"})
+    assert (xgb.periods, xgb.device, xgb.name) == ("each", "cuda", "xgb")
+    cat = tui._instantiate("CatBoostModel", {"predictors": ["price_d-1"], "iterations": 50})
+    assert (cat.iterations, cat.depth, cat.name) == (50, 8, "catboost")
+
+
+def test_a_run_from_yaml_names_what_was_not_exported(monkeypatch, capsys):
+    """The run goes on past an exporter that fails, so the menu must say it: it prints nothing else at the end of a run."""
+
+    class Finished:
+        export_errors = [("ExcelExporter('[out].xlsx')", PermissionError(13, "Permission denied"))]
+
+        def run(self):
+            return self
+
+    class Answer:
+        def ask(self):
+            return "experiment.yaml"
+
+    monkeypatch.setattr(tui.questionary, "text", lambda *args, **kwargs: Answer())
+    monkeypatch.setattr("epftoolbox2.pipelines.workflow.Workflow.load", lambda path: Finished())
+    tui._run_experiment_from_yaml()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Not exported: ExcelExporter('[out].xlsx'): PermissionError" in out

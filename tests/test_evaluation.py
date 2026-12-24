@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import tempfile
 import os
 
-from epftoolbox2.evaluators import MAEEvaluator
+from epftoolbox2.evaluators import BiasEvaluator, DMEvaluator, MAEEvaluator, RMSEEvaluator
 from epftoolbox2.results.report import EvaluationReport
 from epftoolbox2.results.ref import ModelResultRef
 from epftoolbox2.pipelines.model_pipeline import ModelPipeline
@@ -135,6 +135,18 @@ class TestModelPipeline:
         assert result is pipeline
         assert len(pipeline.evaluators) == 1
 
+    def test_add_evaluator_takes_several_and_chains(self):
+        mae, rmse, bias = MAEEvaluator(), RMSEEvaluator(), BiasEvaluator()
+        pipeline = ModelPipeline()
+        assert pipeline.add_evaluator(mae, rmse).add_evaluator(bias) is pipeline
+        assert pipeline.evaluators == [mae, rmse, bias]
+
+    def test_a_mistyped_benchmark_fails_before_any_model_runs(self, sample_data, mock_model):
+        pipeline = ModelPipeline().add_model(mock_model).add_evaluator(DMEvaluator("nope"))
+        with pytest.raises(ValueError, match="unknown benchmark 'nope'"):
+            pipeline.run(sample_data, test_start="2023-01-02", test_end="2023-01-03")
+        mock_model.run.assert_not_called()
+
     def test_add_exporter_returns_self(self):
         pipeline = ModelPipeline()
         exporter = MagicMock()
@@ -153,19 +165,22 @@ class TestModelPipeline:
         with pytest.raises(ValueError, match="At least one model is required"):
             pipeline.run(sample_data, "2024-01-05", "2024-01-10")
 
+    # engine="off": the models are MagicMocks that only the model path (model.run) calls.
     def test_run_calls_model_run(self, sample_data, mock_model):
-        pipeline = ModelPipeline().add_model(mock_model).add_evaluator(MAEEvaluator())
+        pipeline = ModelPipeline(engine="off").add_model(mock_model).add_evaluator(MAEEvaluator())
         pipeline.run(sample_data, "2024-01-05", "2024-01-10")
         mock_model.run.assert_called_once()
 
     def test_run_returns_evaluation_report(self, sample_data, mock_model):
-        pipeline = ModelPipeline().add_model(mock_model).add_evaluator(MAEEvaluator())
+        pipeline = ModelPipeline(engine="off").add_model(mock_model).add_evaluator(MAEEvaluator())
         report = pipeline.run(sample_data, "2024-01-05", "2024-01-10")
         assert isinstance(report, EvaluationReport)
 
     def test_run_calls_exporters(self, sample_data, mock_model):
         exporter = MagicMock()
-        pipeline = ModelPipeline().add_model(mock_model).add_evaluator(MAEEvaluator()).add_exporter(exporter)
+        pipeline = (
+            ModelPipeline(engine="off").add_model(mock_model).add_evaluator(MAEEvaluator()).add_exporter(exporter)
+        )
         report = pipeline.run(sample_data, "2024-01-05", "2024-01-10")
         exporter.export.assert_called_once_with(report)
 
@@ -183,7 +198,7 @@ class TestModelPipeline:
                 {"prediction": 11, "actual": 12, "hour": 0, "horizon": 1, "target_date": "2024-01-01"},
             ],
         )
-        pipeline = ModelPipeline().add_model(mock_model).add_model(model2).add_evaluator(MAEEvaluator())
+        pipeline = ModelPipeline(engine="off").add_model(mock_model).add_model(model2).add_evaluator(MAEEvaluator())
         report = pipeline.run(sample_data, "2024-01-05", "2024-01-10")
         assert "MockModel" in report.refs
         assert "MockModel2" in report.refs

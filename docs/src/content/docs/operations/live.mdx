@@ -1,0 +1,358 @@
+---
+title: Live Forecasts
+description: One live call of an issue day with ModelPipeline.forecast(); the live directory, revisions, waits, deadlines, fallbacks, statuses and exit codes, and the export grids
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A backtest answers "how good would this pipeline have been". A live call issues today's forecast with the same pipeline: it
+refreshes the data, waits for late inputs, serves every model from fits made before (or fits it now), checks the forecasts,
+falls back where a model can't deliver, and commits the result as a numbered **revision** into a live directory, with a record
+of what it read. `ModelPipeline.forecast()` is that call.
+
+**The pipeline that was backtested is the one that runs.** A forecast served live is the backtest's record of the same pipeline
+over the same frame, to the bit (but its `day_in_test`, its place in a run): the same rows, cut, lists, masks and fits, through
+the backtest's own lines. Only which fit (stored or made inline) and which frame differ. Three things it rests on:
+
+- **The same frame and history.** Over a frame equal to the backtest's the records are equal. A refreshed `DataPipeline` is
+  run over a range (`span`): by default from the oldest row a fit of the issue day reads, less the transformers' longest
+  lookback (`Transformer.lookback_days()`: a lag's days, a rolling window's) and a margin, to the last target day. A transformer
+  that can't say how far back it reads (a `LambdaTransformer`, an `ImputeTransformer` without a `limit`, one of your own) makes
+  the call warn: pass `span=(start, end)` wide enough. A statistic computed as a running sum (`RollingStatsTransformer`'s
+  mean) may differ in its last bits with the range's start, so its forecasts agree within a relative 1e-9, not to the bit.
+- **A `ResidualModel` needs a dated warm-up** (`warmup="YYYY-MM-DD"`): with a number of days, or none, its base's forecasts
+  start where its run starts, so every forecast depends on the backtest's first day and no live one can equal it. `forecast()`
+  refuses it.
+- **`binary_mask="first_day"`** reads each list's binary-column mask on the first day of a run, so its forecasts depend on
+  where the backtest started; served live, the issue day is that first day. The default (`None`, the mask of each fit) has no
+  such dependence.
+
+<Aside>
+The commands (`epf forecast`, `epf refit`, `epf mark-delivered`, `epf status`, `epf monitor`, `epf snapshot`) and the `live:`
+section of a workflow YAML are on the [CLI page](/epftoolbox2/getting-started/cli/#live-commands-forecast-refit-mark-delivered-status-monitor-snapshot)
+and in [Workflow](/epftoolbox2/workflow/overview/#the-live-section). [A week of live calls](#a-week-of-live-calls) below walks
+through every case a scheduled pipeline meets, as the library's own test runs it.
+</Aside>
+
+## One call
+
+```python
+from epftoolbox2.ensembles import FallbackEnsemble
+from epftoolbox2.models import NaiveModel, OLSModel
+from epftoolbox2.pipelines import DataPipeline, ModelPipeline
+
+data = DataPipeline.load("data_pipeline.yaml")  # ${ENTSOE_API_KEY} from the environment
+predictors = ["load_d+{horizon}", "wind_d+{horizon}", "price_d-1"]
+
+pipeline = ModelPipeline(issue_time="11:45", issue_timezone="Europe/Berlin")
+pipeline.add_model(OLSModel(predictors, training_window=364, refit="7D", name="ols"))
+pipeline.add_model(NaiveModel(["price_d-7"], name="naive"))
+pipeline.add_ensemble(FallbackEnsemble(["ols", "naive"], name="delivered"))
+
+pipeline.refit(data.run("2024-01-01", "2026-12-31"), "live/de_price", issue="today")  # the stored fits, once a block
+result = pipeline.forecast(
+    data,
+    issue="today",
+    save_dir="live/de_price",
+    wait_for={"load_d+1": "10:45"},
+    deadline="11:55",
+    budget="120s",
+    poll="5min",
+    horizon=1,
+)
+print(result.status, result.exit_code, result.revision, result.unchanged)
+result.export("out/today.csv", format="csv", grid="products")
+```
+
+What the call does, in order:
+
+1. **The lock.** It takes the directory's `live.lock` without waiting. Held by another call (a forecast, `refit` or
+   `mark_delivered`): status `busy`, exit 75, nothing written.
+2. **The issue day** is resolved in the issue zone on the clock (`epftoolbox2.clock`), so a run after midnight on a UTC host
+   labels the market's day. `ensure=True` makes the call a no-op (`noop`) when the day already has a revision with status ok or
+   fallback, committed by the deadline.
+3. **Refresh and wait.** A `DataPipeline` is run over the range the fits read (above; each refresh within `budget`, `timeout`,
+   `retries`, `on_failure`, and never past the deadline; see [Caching](/epftoolbox2/data-pipeline/caching/)); a DataFrame is
+   used as given. `wait_for={column: "HH:MM"}` polls: while the column lacks a value on a row of the issue day (its rows as the
+   models take them, by local date in the frame's zone; one an `ImputeTransformer` filled after the column's last real value is
+   lacking too) and its give-up time hasn't passed, the call sleeps `poll` on the clock
+   and refreshes again. Name the columns the models read on those rows: `load_forecast_d+1` is tomorrow's load forecast there,
+   while `load_forecast` is the issue day's own, out since the day before. A column no model reads (no fixed list, no list or
+   `ctx` question of a predictor function) makes the call warn, naming the shifted column of that name the models read.
+   `wait_for="rules"` waits for every column a model
+   may read until its rule's publication time plus `grace` (a column out only after the issue time is never waited for: no list
+   may use it). Every poll goes into `waits.json`.
+4. **Plan.** Each model's issue day is planned as a backtest of that day alone. A predictor function's `ctx.published(c)` is
+   true when the information set says `c` is known by the issue time **and** the refreshed frame holds a value now: a revision made
+   before an input is out uses the list without it, the last one the list the backtest used, and no list ever uses a column the
+   backtest couldn't (a value that came early but whose rule says after the issue time stays unused).
+5. **Serve.** OLS, Ridge, LassoCV and LEAR are served from their [stored fits](/epftoolbox2/model-pipeline/stored-fits/) (a
+   refit model's anchor; without it `fit_missing="previous"` takes the newest older fit and records its age, `"fit"` fits it now,
+   `"skip"` leaves its forecasts as `no_stored_fit` skips; a `refit=None` model fits inline, as the backtest does). With no older
+   fit either, `"previous"` leaves those skips too and [says so](#what-the-status-leaves-out); without a `save_dir` nothing is
+   ever stored, and `"previous"` fits inline as `"fit"` does. Every other model runs as a backtest of the issue day alone; one
+   without any forecast (every input missing) keeps its skip records, so a fallback moves past it. A fit made now is refused
+   (`FitTooEarlyError`) while a training target it reads isn't out by its rule, whatever the path. An issue row with a missing
+   input is a `missing_test_predictors` skip, never a NaN into a model, whatever the family. A `ValueError` a stored or inline
+   fit's model raises while it forecasts a row is that key's `fit_error` skip, with its text as `detail`, and the call goes on; a
+   model with `refit` that runs as a backtest stops the call there, as it stops its backtest.
+6. **Checks, then ensembles.** The [checks before export](/epftoolbox2/model-pipeline/checks/), if the pipeline has them, turn a
+   failing member-day into `check_failed` skips; then every ensemble, a [`FallbackEnsemble`](/epftoolbox2/model-pipeline/fallback/)
+   among them, is computed from the records as a backtest computes it. A `top=` ensemble chooses on validation, which a live call
+   can't: freeze it first (`pipeline.frozen(study_dir)`).
+7. **Commit.** Past the deadline by the clock: status `late`, exit 30, a call line and nothing else. Records identical to the latest
+   committed revision's, in full (every model's and ensemble's records, every field but the live keys: a skip's list and a
+   failed check's detail included): no revision, `unchanged`, that revision's status. So the last revision of a day is the
+   backtest's record of its frame, skips and their lists included.
+   Otherwise the next revision is written: every model's and ensemble's records, the issue's files, the live manifests, then the
+   commit line that makes it visible.
+
+An exception writes an `error` call line (exit 1) when it can and is raised: a late `ctx.value()` under `availability="raise"`
+raises live as in a backtest. `dry_run=True` does everything but write, and refuses what the call would (another issue zone or
+issue days, a live manifest of another configuration): the status and exit code the call would give, nothing in the directory
+(not even the lock file or the call line) and nothing in the per-source and single-file caches or Energy-Charts' answer cache,
+which it reads (`DataPipeline.run(cache_writes=False)`). The one thing it may still write is `EpftoolboxBenchmarkSource`'s
+one-time, md5-checked Zenodo download, if that file isn't there yet.
+
+A `noop` and an `unchanged` result hold the committed revision's records, so `frame()` and `export()` give what was committed;
+those of a `busy` or `late` one raise, naming the status.
+
+## Statuses and exit codes
+
+| Exit | `status` | Meaning |
+|---|---|---|
+| 0 | `ok` | every target day of the delivered model from rung 0; also an `ensure` no-op on such an issue and an unchanged rerun of it |
+| 10 | `fallback` | complete, some target day from a lower rung of a `FallbackEnsemble` |
+| 20 | `skipped` | a planned key of the delivered model has no forecast |
+| 30 | `late` | the deadline passed before a revision could be committed; nothing written but the call line |
+| 75 | `busy` | another call holds `live.lock` (EX_TEMPFAIL) |
+| 1 | error | an exception; the call line says so when it could be written |
+
+`epf forecast` exits with these codes (2 is a usage mistake, argparse's), `--dry-run` with the code the call would give.
+
+The **delivered** model is `deliver=` if given, else the pipeline's last ensemble, else its last model. Its planned keys are
+those the clock gives the issue day (`IssueCalendar`: 23 or 25 hours, 92 or 100 quarter-hours on switch days).
+
+### What the status leaves out
+
+A call can deliver less than its status explains in two ways. It gives one warning for each and puts the same text into
+`result.notes`, which `epf forecast` prints under its status line as `note: ...` (a `--dry-run` too). The status and the exit code
+are those of the table above. An `ensure` no-op serves no model, so it repeats the second kind alone.
+
+**No stored fit, nor an older one.** The first call into a live directory `refit` never ran on finds no fit of a `refit` model
+to serve. Under the default `fit_missing="previous"` every forecast of that model is a `no_stored_fit` skip: exit 20 when it, or
+an average over it, is delivered, 10 when a lower rung serves. The note names the models and how many forecasts each lacks. A
+stored fit of another configuration counts as none, and so does an older one past its [age
+limit](/epftoolbox2/model-pipeline/stored-fits/#serving) (a warning of its own gives its age) or without the list a predictor
+function reads today. Run `epf refit` (`ModelPipeline.refit`) for the issue day and forecast again: the next revision has the forecasts.
+Or set `fit_missing="fit"`, which fits a missing anchor in the call.
+
+**A call issued on the spring switch day.** A forecast is planned only where the clock has its period on the issue day too: there
+is no 02:00 row on the day the clocks go forward to forecast 02:00 from ([What is
+planned](/epftoolbox2/model-pipeline/time-and-calendars/#what-is-planned)). The target days do have a 02:00, so each of them has
+one product without a forecast, four at 15 minutes. Issued on 2023-03-26 with `horizon=2`, that is 02:00 of 27 and of 28 March: 46
+of 48 products have a prediction, and the call is `ok`, exit 0, because every planned key has its forecast. No model has those
+products, so no ensemble does either: a `FallbackEnsemble` serves the day from its first rung without them, `per="day"` or
+`per="key"`, and an average leaves them out as its members do. The note gives the delivery days and how many products of each have
+no forecast. If the platform needs every product, fill them in before you deliver, for example from the day before's call at one
+horizon more, which plans them (2023-03-25 at horizon 2 has 02:00 of 27 March).
+
+## The live directory
+
+```text
+live/de_price/
+  live.json                      mode "live", issue_timezone, issue_days, frozen choices: compared on every call
+  live.lock                      held by every forecast, refit and mark-delivered call
+  <model>.jsonl | .parquet       every revision's records (ensembles' are JSONL)
+  <model>.manifest.json          mode "live": the configuration, compared on every call
+  issues.jsonl                   one line per call: started, finished, status, exit_code, revision, committed, its deadline
+  delivered.jsonl                one line per mark_delivered
+  fits/<model>/<anchor>/         stored fits (refit)
+  issues/<issue>/r<n>/           inputs.parquet, quality.json, checks.json, refresh.json, waits.json, fits.json
+```
+
+A deadline is each call's own: its call line and its revision's commit line hold it (with the issue and data zones), and a
+reader's `cutoff="deadline"` reads it there. A revision's files say what it was made from: `inputs.parquet` holds every column a
+model read on the issue rows (by local date in the frame's zone, as the models read them), with each key's list hash, and its hash is the `snapshot` every record of the revision carries; `quality.json` each source's refresh status and
+each input's missing cells, how many of them an `ImputeTransformer` filled, and the time of its last value that wasn't filled; `fits.json` per model and anchor the fit used, its age, and its
+identity (a stored fit's `fit.json` sha256 and digest, with `inline_rows_sha256` for units the stored anchor lacked and the call
+fitted; an inline fit's rows and their hash). Read revisions with
+`ModelResultRef(path, ..., policy="latest" | "first" | "delivered")` (see [Caching](/epftoolbox2/model-pipeline/caching/)); a
+backtest's `run()` into a live directory, and `forecast()` into a backtest's, both raise.
+
+## Exports
+
+`result.export(path, format="csv" | "json", grid="products" | "periods")` writes the delivered model's forecasts.
+`"products"` writes one row per market product: `target_date`, `slot` (the period), `occurrence` (2 for the second occurrence
+of the repeated autumn hour), `start_utc`, `horizon`, `prediction`, `status`. So on the autumn day at 15 minutes it writes 100
+rows, the repeated hour's four quarter-hours twice, nobody forward-fills it by hand. `"periods"` writes the 96 period forecasts
+as the records hold them. Every planned key is written: one without a forecast has an empty prediction and its status
+(`"missing"` when no record of it was made, a whole target day included). A product no key is planned for, as in a [call issued on
+the spring switch day](#what-the-status-leaves-out), is a `"missing"` row without a prediction in `"products"` and no row in
+`"periods"`. Delivering the file is yours (`mark_delivered` stores the platform's receipt).
+
+## A week of live calls
+
+The test `tests/test_simulated_week.py` runs one live pipeline through seven issue days, Wednesday 2026-10-21 to Tuesday
+2026-10-27, 15-minute, issued 11:45 Berlin for the next day, so one target day (Sunday 25 October) has 100 market quarter-hours.
+It runs offline: a `FakeClock` that advances when the code sleeps, and a fake ENTSO-E server that answers the real
+`EntsoeSource` from a seeded truth by a publication schedule (prices of D+1 at 12:57 on D, EXAA at 11:08, the A65 load forecast
+at 10:12, with the week's exceptions), with 1 s per request, and during an outage 20 s and an HTTP 503. Each day has an 08:45 call
+that waits for tomorrow's load forecast and an 11:20 call that waits for EXAA:
+
+```python
+import os
+
+from epftoolbox2 import cli
+from epftoolbox2.clock import FakeClock, use_clock
+from epftoolbox2.data.sources import CalendarSource, EntsoeSource
+from epftoolbox2.data.transformers import LagTransformer, TimezoneTransformer
+from epftoolbox2.ensembles import FallbackEnsemble
+from epftoolbox2.models import NaiveModel, OLSModel
+from epftoolbox2.pipelines import DataPipeline, ModelPipeline
+from epftoolbox2.results import ForecastChecks
+
+weekdays = ["is_monday", "is_tuesday", "is_wednesday", "is_thursday", "is_friday", "is_saturday", "is_sunday"]
+data = (
+    DataPipeline(timezone="Europe/Berlin")
+    .add_source(
+        EntsoeSource(
+            "DE_LU", api_key=os.environ["ENTSOE_API_KEY"], type=["price", "load"], price_exaa=True, prefer_15min=True
+        )
+    )
+    .add_source(CalendarSource("DE", holidays=False, weekday="onehot", freq="15min"))
+    .add_transformer(TimezoneTransformer())
+    .add_transformer(LagTransformer(columns=["price"], lags=[1, 2, 6], freq="day"))
+    .add_transformer(LagTransformer(columns=["load_forecast", "price_exaa", *weekdays], lags=[-1], freq="day"))
+)
+base = ["price_d-1", "price_d-2", "price_d-6", *[f"{day}_d+1" for day in weekdays]]
+
+
+def main_predictors(ctx):
+    """EXAA where it is out: live, by its rule at the issue time and present now; in a backtest, by its rule."""
+    names = [*base, "load_forecast_d+1"]
+    return [*names, "price_exaa_d+1"] if ctx.published("price_exaa_d+1") else names
+
+
+pipeline = (
+    ModelPipeline(issue_time="11:45", issue_timezone="Europe/Berlin", checks=ForecastChecks(range=(-500, 1000)))
+    .add_model(OLSModel(main_predictors, training_window=56, refit="7D", name="main"))
+    .add_model(OLSModel(base, training_window=56, refit="7D", name="base"))
+    .add_model(NaiveModel(["price_d-6"], name="naive"))
+    .add_ensemble(FallbackEnsemble(["main", "base", "naive"], name="live"))
+)
+pipeline.information_set = pipeline.information_set.with_source_rules([*data.sources, *data.transformers])
+
+live = dict(
+    save_dir="live/de_price", deadline="11:55", poll="5min", budget="120s", timeout="30s", on_failure="cache",
+    horizon=1, freq="15min",
+)
+with use_clock(FakeClock("2026-10-21T08:45+02:00")):  # a replay; live, leave the clock alone
+    first = pipeline.forecast(data, "today", ensure=True, wait_for={"load_forecast_d+1": "10:45"}, **live)
+    print(first.status, first.exit_code, first.revision)  # ok 0 1, committed at 10:16 when A65 came
+# The same call from a scheduler, on the workflow YAML of this pipeline with a `live:` section:
+code = cli.main(
+    ["forecast", "experiment.yaml", "--issue", "today", "--wait-for", "price_exaa_d+1=11:40"],
+    clock=FakeClock("2026-10-21T11:20+02:00"),
+)
+```
+
+`wait_for` names the issue rows' columns: on the row of the issue day, `load_forecast_d+1` is tomorrow's load forecast, while
+`load_forecast` is today's, out since yesterday, so waiting for it would wait for nothing.
+
+What each call gave (times Berlin; "r" is the revision written):
+
+| Issue (target) | Event | Call | Status | Exit | Revision |
+|---|---|---|---|---|---|
+| Wed 21 (Thu 22) | none | 08:45 | ok | 0 | r1 at 10:16, the poll after A65 came at 10:12; main without EXAA |
+| | | 11:20 | ok | 0 | r2 with EXAA: every model's records are the backtest's |
+| | | `mark-delivered` r2 11:30 | | 0 | a delivered line |
+| Thu 22 (Fri 23) | EXAA late, at 11:37 | 08:45 | ok | 0 | r1 |
+| | | 11:20 | ok | 0 | r2 at 11:40 after five polls, with EXAA; the backtest's |
+| Fri 23 (Sat 24) | A65 for Saturday never published | 08:45 | fallback | 10 | r1 at 10:45 (gave up): main skipped on its 96 keys, base serves (rung 1); `quality.json`: 96 missing A65 cells |
+| | | 11:20 | fallback | 10 | r2: base serves again; main's skips now carry its list with EXAA (out at 11:08), as the backtest's do |
+| Sat 24 (Sun 25, 100 products) | every request 503 from 08:00 to 11:25 | 08:45 | fallback | 10 | r1 at 10:46: naive serves (rung 2), the cache holding settled rows only; every poll's refresh `timeout` within its 120 s; the export has 100 products |
+| | | 11:20 | ok | 0 | r2 at 11:27: the 11:20 poll timed out, the next refreshed; rung 0, the backtest's |
+| Sun 25 (Mon 26) | no 08:45 call; a hung call holds `live.lock` until 09:40 | 09:30 `--ensure` | busy | 75 | none; nothing written |
+| | | 09:45 | ok | 0 | r1 at 10:15 |
+| | | 10:30 `ensure` | ok | 0 | none (`noop`) |
+| | | 11:20, crash after main's records | error | 1 | r2's lines on file, never committed: readers see r1 |
+| | | 11:30 `ensure` | ok | 0 | none (`noop`: r1 is complete) |
+| | | 11:35 | ok | 0 | r3 with EXAA (2 is never reused); readers see r3, the backtest's |
+| | | `refit --if-due --issue tomorrow` 22:00, failing | | 1 | no fit of the 10-26 anchor |
+| Mon 26 (Tue 27) | stale fit; A65 revised at 11:05 | 08:45 | ok | 0 | r1 from the 10-19 fit, `fit_age_days` 7 |
+| | | `refit` 11:00 | | 0 | the 10-26 fit |
+| | | 11:20 | ok | 0 | r2: new fit, revised A65, EXAA; another snapshot hash; the backtest's |
+| | | 11:50 `dry_run` | ok | 0 | none; no file changed |
+| | | `mark-delivered` r2, r3, r2 `--dry-run` | | 0, 1, 0 | one delivered line |
+| | | 11:58 | late | 30 | none; one `issues.jsonl` line |
+| Tue 27 (Wed 28) | one A65 value is 1e6 | 08:45 | fallback | 10 | r1: main `check_failed` (range), base serves; `checks.json` names main and the range check |
+| | | 11:20 | fallback | 10 | r2: base serves again, but main's `check_failed` detail moved with EXAA in its list |
+| Wed 28 18:00 | | `epf monitor --windows 7 --alert` | | 3 | `delivered_below: 1.0` fires (2 of 7) |
+
+The monitor scores 668 of the 672 keys (the repeated autumn hour's four have no actual), participation 7 of 7, the final rungs
+{0: 5, 1: 2, 2: 0} and the first revisions' {0: 4, 1: 2, 2: 1}. The last revision of each day before the deadline equals a
+backtest of the same pipeline over what the server holds at the end of the week, record by record (but the actual, which a
+forecast issued at 11:45 can't have), on all seven days, skips and their lists included: the pipeline that was backtested is the
+one that ran. First revisions differ from the backtest where they had less: no EXAA yet, the outage's cache, the stale fit. The
+monitor's input-quality days are those whose `quality.json` records a missing or imputed cell or a source that failed or timed
+out: Friday in the last revisions, Friday and Saturday in the first. Tuesday's 1e6 is a value, not a missing cell: implausible
+values are the checks' business, in `checks.json` and the monitor's `check_failed` columns. The whole week run again into a fresh
+directory, in Parquet, gives the same records, snapshots and exit codes, byte for byte.
+
+## What each guard answers
+
+The guards are those a hand-built operations setup grew one lost day at a time (the pipelines of the research behind this
+feature):
+
+| What happened | The guard |
+|---|---|
+| The host booted after the 08:45 slot; cron doesn't rerun a missed slot (2 targets lost) | `--ensure` calls from a catch-up schedule: a no-op once a revision is committed; `busy` (75) while another call runs |
+| An ENTSO-E outage made each refresh take 19 to 28 minutes; posts after the gate were refused (10 target-days lost) | `budget`, `timeout`, `deadline` on every refresh; `on_failure="cache"` gives the settled cached rows; `refresh.json` records it |
+| A65 had 0 of 96 slots, and the day was forfeited | `wait_for` with a give-up time, then the fallback ladder: the member without it serves |
+| NaN fed to a model scored 96.6 against 20.6 | an issue row with a missing input is a `missing_test_predictors` skip, never a NaN into a model |
+| A persistence fallback scored far worse than skipping the day | each rung's backtest score (`report.rungs()`); `FallbackEnsemble` rungs you choose |
+| 96 values written for a 100-product day | `export(grid="products")` with occurrences, and the `periods` check |
+| A65 revised after the gate on 22 of 42 days | the input snapshot of every revision (`inputs.parquet`, its hash in every record) |
+| Stale caches left 21 of 87 features empty for weeks | no forward fill; `quality.json` names each input's missing cells and last valid timestamp |
+| A dry run rewrote the payload file, so a file proved nothing | `dry_run=True` writes nothing anywhere; `mark_delivered` stores the receipt's sha256 |
+| Several submissions a day, earlier ones overwritten | numbered revisions, append-only, read by policy (`latest`, `first`, `delivered`) |
+| A rerun returned yesterday's stale forecast | revisions and `unchanged`; `run(forecast_only=True, save_dir=...)` raises |
+| Posts after the gate got HTTP 422 | `deadline`: no revision is committed after it (`late`, 30) |
+| Control flow needed a fake clock and a dry run to test | `epftoolbox2.clock`, `cli.main(argv, clock=)`, `--as-of` with `--refresh never`, `--dry-run` |
+
+## What to schedule, and where
+
+The library schedules nothing and delivers nothing (posting the file is yours; `mark-delivered` records the receipt). Run the
+calls where the live directory and the per-source caches live, on one machine: `live.lock` is a `flock`, which a network file
+system may not honour across hosts (the lock then warns). Run `epf refit` once before the first `epf forecast`: until the
+directory holds a fit, a `refit` model has none to serve ([above](#what-the-status-leaves-out)). For the pipeline above, in the
+issue zone:
+
+| When | Command | Why |
+|---|---|---|
+| 22:00 | `epf refit experiment.yaml --if-due --issue tomorrow` | the stored fits of tomorrow's anchor, before the morning (a no-op when stored); a failed one leaves the older fit in use, with its age recorded |
+| 08:45 | `epf forecast experiment.yaml --issue today --ensure --wait-for load_forecast_d+1=10:45` | the first revision |
+| 09:00 to 11:30, every 15 min | the same with `--ensure` | a catch-up for a missed or crashed slot: a no-op once committed, `busy` while one runs |
+| 11:20 | `epf forecast experiment.yaml --issue today --wait-for price_exaa_d+1=11:40` | the revision with every input; `unchanged` when nothing moved |
+| after your delivery | `epf mark-delivered experiment.yaml --issue today --revision N --receipt receipt.json` | the delivered record |
+| evening | `epf monitor experiment.yaml --windows 7,30,90 --alert alerts.yaml` | exit 3 when an alert fires |
+| every 15 min | `epf snapshot data_pipeline.yaml --archive archive/ --budget 10min` | what each source answered, for honest backtests later ([Snapshot Archives](/epftoolbox2/operations/snapshots/)) |
+
+Act on the exit codes: 0 and 10 are a delivery (on the spring switch day without the products of the skipped hour, which a
+`note:` line names), 20 a partial one, 30 too late, 75 try again later, 1 a look at the call line
+(`epf status experiment.yaml --issue today`). The cron and systemd examples on the
+[Snapshot Archives](/epftoolbox2/operations/snapshots/#cron) page take these commands as they are; keep the key in an environment
+file, never in the crontab or the YAML.
+
+## Checking the live path
+
+`pipeline.verify(data, start, end, through="serve")` runs the leakage probe and its positive control with every forecast made by
+the live serve path (each issue day planned and fitted inline as `forecast()` fits it), so a leak in what a live call runs is
+caught as in a backtest ([Verifying a Pipeline](/epftoolbox2/model-pipeline/verification/)).
+
+## `forecast_only` with a `save_dir`
+
+`run(forecast_only=True, save_dir=...)` raises: a rerun into the same directory resumed the earlier forecast and returned it as
+today's. Use `forecast()` into a live directory, `forecast_only=True` without `save_dir`, or a backtest into `save_dir`. A
+`Workflow` YAML with both is refused when it is loaded, and `epf run` / `epf model` say so and exit 1.
