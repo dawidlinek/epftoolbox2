@@ -22,30 +22,12 @@ from epftoolbox2.models._engine_worker import _engine_init
 from epftoolbox2.models._parent_watch import end_with_parent
 from epftoolbox2.models._worker import pool_start
 from epftoolbox2.pipelines import ModelPipeline
+from tests.processes import gone, wait_until
 from tests.synthetic import PREDICTORS, make_market_data
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = Path(epftoolbox2.__file__).parent
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals and fork")
-
-
-def gone(pid):
-    """Whether process `pid` has ended (a zombie waiting for its reaper counts)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].startswith("Z")
-    except (OSError, IndexError):
-        return False
-
-
-def wait_until(condition, seconds=15.0):
-    deadline = time.monotonic() + seconds
-    while not condition() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    return condition()
 
 
 # Two workers of one of the library's initialisers, both in a two-minute task; a third task waits for them.
@@ -109,6 +91,20 @@ def test_a_pools_workers_end_with_a_parent_that_is_killed_alone(tmp_path, pool, 
         for worker in workers:
             if not gone(worker):
                 os.kill(worker, signal.SIGKILL)
+
+
+def test_a_process_reaped_while_it_is_looked_at_is_gone(monkeypatch):
+    """The helper of the test above: it once said such a worker was alive."""
+    child, read = subprocess.Popen(["sleep", "60"]), Path.read_text
+
+    def reaped_first(path):
+        child.kill()
+        child.wait(10)
+        return read(path)
+
+    assert not gone(child.pid)
+    monkeypatch.setattr(Path, "read_text", reaped_first)
+    assert gone(child.pid)
 
 
 def _initializers():
