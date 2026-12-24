@@ -21,28 +21,10 @@ import pytest
 
 from epftoolbox2.models import _device_worker
 from epftoolbox2.models._device_worker import DeviceProcess, HostDied
+from tests.processes import gone, wait_until
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals, fork and /proc")
-
-
-def gone(pid):
-    """Whether process `pid` has ended (a zombie waiting for its reaper counts)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].startswith("Z")
-    except (OSError, IndexError):
-        return False
-
-
-def wait_until(condition, seconds=10.0):
-    deadline = time.monotonic() + seconds
-    while not condition() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    return condition()
 
 
 @pytest.fixture
